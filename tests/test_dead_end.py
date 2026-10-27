@@ -15,7 +15,7 @@ CHAT = OWNER_CHAT_ID
 
 
 def envelope(text, request):
-    return json.dumps({"reply": text, "modality": "text", "work": "none", "answers": ["继续做logo"],
+    return json.dumps({"reply": text, "modality": "text", "work": "none", "answers": [],
                        "request": request}, ensure_ascii=False)
 
 
@@ -38,7 +38,7 @@ class DeadEnd(unittest.TestCase):
                 self.calls += 1
                 return Exchange(text=replies[min(self.calls, len(replies)) - 1])
         provider = Provider()
-        out = run(self.agent, [{"role": "user", "content": "继续做logo吧"}], CHAT, provider)
+        out = run(self.agent, [{"role": "user", "content": "继续画图吧"}], CHAT, provider)
         return out, provider.calls, seen
 
     def test_a_blocked_request_gets_one_more_try(self):

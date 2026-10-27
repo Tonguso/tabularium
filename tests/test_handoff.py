@@ -40,7 +40,7 @@ class Handoff(unittest.TestCase):
                                         budget_tokens=50000, allowed_paths=[str(Path(self.tmp.name) / "tiro")], _runner=self.runner)
 
     def test_the_delegate_starts_now_and_the_owner_waits_without_a_slot(self):
-        busy = self.store.start(CHAT, "fund-list expansion")["id"]        # the single slot is taken
+        self.store.start(CHAT, "fund-list expansion")        # the single slot is taken
         self.store.claim_next()
         t0 = time.time()
         out = json.loads(self.submit())
