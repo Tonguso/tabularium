@@ -81,7 +81,7 @@ class AgentRuntime(SharedHandlers):
     THREAD_STALE_DAYS   = 7
     ANTHROPIC_MODEL_DEFAULT = "claude-sonnet-5"
     OPENAI_MODEL_DEFAULT    = "gpt-6.1-sol"
-    GEMINI_MODEL_DEFAULT    = "gemini-4-carbon-medium"
+    GEMINI_MODEL_DEFAULT    = "gemini-4-carbon"         # the API name; the CLI adds an effort suffix
     CHATGPT_PLAN_MODEL      = "gpt-6.1-sol"
     ANTHROPIC_MODEL_ALIASES = {
         # Short names → latest of that family
