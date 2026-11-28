@@ -198,6 +198,36 @@ def unbacked(reply, started) -> bool:
     return getattr(reply, "work", "none") == "started" and not started
 
 
+def foreground_bounce(agent, final, chat_id, turn_started, turn_messages, seen: set):
+    """One foreground verification chain across API and subscription routes (2026-11-27). Each check fires at most once
+    per turn (`seen` records the bounce kinds already sent); returns the wire retry note or None."""
+    if getattr(agent, "BACKGROUND_TASK_ID", ""):
+        return None
+    if "unbacked_promise" not in seen and unbacked(final, agent._background.activated_since(chat_id, turn_started)):
+        seen.add("unbacked_promise")
+        return retry_note(agent, "unbacked_promise", final, UNBACKED_PROMISE)
+    if "dead_end" not in seen and dead_end(final):
+        seen.add("dead_end")
+        return retry_note(agent, "dead_end", final, DEAD_END)
+    if "unanswered_message" not in seen:
+        missing = unanswered(final, turn_messages)
+        if missing:
+            seen.add("unanswered_message")
+            return retry_note(agent, "unanswered_message", final, unanswered_note(missing))
+    if "strong_language_undecided" not in seen:
+        undecided = unconsidered(final, turn_messages)
+        if undecided:
+            seen.add("strong_language_undecided")
+            return retry_note(agent, "strong_language_undecided", final, unconsidered_note(undecided))
+    if "decision_mismatch" not in seen and (getattr(final, "question", "") or getattr(final, "decision_id", 0)):
+        from tabularium.records.task_decisions import DECISION_NOTE, declaration_error
+        error = declaration_error(agent._background, chat_id, final, int(getattr(final, "decision_task_id", 0)))
+        if error:
+            seen.add("decision_mismatch")
+            return retry_note(agent, "decision_mismatch", final, DECISION_NOTE.format(error=error))
+    return None
+
+
 def reply(value) -> Reply:
     """The reply from a structured final answer (a dict, or the JSON text of one). Raises ReplyMissing."""
     if isinstance(value, str):

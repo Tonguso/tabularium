@@ -56,13 +56,14 @@ class MemoryChecks:
         if not self.config.role.learns:
             return None
         flag = self.AGENT_DIR / "task_state" / "correction_eval_requested"
+        requested = flag.exists()
         last = correction_eval.latest(self.AGENT_DIR)
-        due = flag.exists() or last is None or time.time() - last["time"] >= self.CORRECTION_EVAL_SECONDS
+        due = requested or last is None or time.time() - last["time"] >= self.CORRECTION_EVAL_SECONDS
         if not due or self._inbox.idle_seconds() < self.CORRECTION_EVAL_QUIET:
             return None
         flag.unlink(missing_ok=True)
         self.ensure_initialised(OWNER_CHAT_ID)
-        record = correction_eval.run(self, OWNER_CHAT_ID, quiet=lambda: self._inbox.idle_seconds() > 0)
+        record = correction_eval.run(self, OWNER_CHAT_ID, quiet=lambda: self._inbox.idle_seconds() > 0, reuse=not requested)
         correction_eval.save(self.AGENT_DIR, record)
         print(f"[correction_eval] {correction_eval.summary(record)} ({record['seconds']}s)")
         return record

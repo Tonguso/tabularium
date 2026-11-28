@@ -254,5 +254,8 @@ def memory_tool_schema():
                                      'cause': {'type': 'string', 'description': 'lesson: the decision in the method that allowed the failure'},
                                      'anchor': {'type': 'string', 'description': 'lesson: the passage quoted exactly from the method; old must contain it'},
                                      'silent_at': {'type': 'string', 'description': 'lesson: where the method says nothing, when there is no anchor'},
+                                     'deletes': {'type': 'string', 'description': 'lesson: words from anchor that carried the wrong decision and do not survive in new'},
+                                     'alternatives': {'type': 'array', 'items': {'type': 'string'}, 'description': 'lesson: two distinct designs considered for an anchored rewrite'},
+                                     'siblings': {'type': 'array', 'items': {'type': 'object'}, 'description': 'lesson: edits or keep reasons for twin rules in other skills'},
                                      'explains': {'type': 'array', 'items': {'type': 'string'}, 'description': 'lesson: keys of the other open observations this cause accounts for'}},
                       'required': []}}

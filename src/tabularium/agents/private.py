@@ -16,7 +16,12 @@ from pathlib import Path
 from tabularium.core.agent_app import AgentApp, Config
 from tabularium.core.roster import ROLES
 
-PRIVATE_ALLOWED_TOOLS = frozenset({'verify_requirement', 'task_decision', 'record_fact', 'task_checkpoint', 'read_memory', 'background_task', 'edit_file', 'view_image', 'reconcile_memory', 'skill', 'web_search', 'list_images', 'search_conversations', 'read_conversation_excerpt', 'delete_memory_section', 'write_file', 'append_memory', 'speak', 'task_evidence', 'send_document', 'read_file', 'consult_advisor', 'web_fetch', 'remember'})
+PRIVATE_ALLOWED_TOOLS = frozenset({
+    'verify_requirement', 'task_decision', 'task_checkpoint', 'read_memory', 'background_task',
+    'edit_file', 'view_image', 'skill', 'web_search', 'list_images', 'search_conversations',
+    'read_conversation_excerpt', 'write_file', 'speak', 'task_evidence', 'send_document',
+    'read_file', 'consult_advisor', 'web_fetch', 'remember',
+})
 
 CONFIG = Config(
     name="private", role=ROLES["private"], display="Tacitus",

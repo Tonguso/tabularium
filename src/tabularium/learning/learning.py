@@ -135,18 +135,70 @@ def _update(root, chat, key, change):
     return result
 
 
+FORBIDDEN_CHECK_IMPORTS = frozenset({
+    'subprocess', 'socket', 'urllib', 'requests', 'http', 'httpx', 'shutil', 'ctypes', 'winreg', 'webbrowser', 'multiprocessing',
+})
+
+
+def is_check_script(root, method_path):
+    """True when `method_path` is a deterministic Python validator `<root>/skills/<skill>/checks/<name>.py`."""
+    root = Path(root).resolve()
+    p = Path(method_path)
+    p = (p if p.is_absolute() else root / p).resolve()
+    try:
+        rel = p.relative_to(root / 'skills')
+    except ValueError:
+        return False
+    return (len(rel.parts) == 3 and rel.parts[1] == 'checks' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
+            and (root / 'skills' / rel.parts[0] / 'SKILL.md').is_file())
+
+
+def validate_check_script(code: str):
+    """Check scripts cost zero prompt tokens and run before delivery; they must parse cleanly, define `check(path)`,
+    and import no network, shell or destructive modules."""
+    import ast
+    try:
+        tree = ast.parse(code or '')
+    except SyntaxError as exc:
+        raise ValueError(f'Check script has a syntax error: {exc}') from None
+    has_check = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split('.')[0]
+                if top in FORBIDDEN_CHECK_IMPORTS:
+                    raise ValueError(f'Check script cannot import {top}; keep checks pure local file inspectors.')
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split('.')[0]
+            if top in FORBIDDEN_CHECK_IMPORTS:
+                raise ValueError(f'Check script cannot import {top}; keep checks pure local file inspectors.')
+        elif isinstance(node, ast.FunctionDef) and node.name == 'check' and (len(node.args.args) >= 1 or node.args.vararg):
+            has_check = True
+    if not has_check:
+        raise ValueError('Check script must define `def check(path):` returning a list of issue strings ([] when clean).')
+
+
 def still_applies(method, p):
     """The edit still applies as Alex saw it: the passage it replaces appears exactly once. Other changes to the same
     file, sibling edits and version bumps among them, do not invalidate it (2026-11-08: ten approved edits had failed
     a whole-file hash check because other approved edits landed first)."""
-    if p.get('current_text') and Path(method).read_text(encoding='utf-8').count(p['current_text']) != 1:
+    method = Path(method)
+    if p.get('check_script') and not p.get('current_text'):
+        if method.exists():
+            raise ValueError(f'Check script {method.name} already exists; propose against its current text.')
+        return
+    if not method.is_file():
+        raise ValueError('The target method file no longer exists; propose it again.')
+    if p.get('current_text') and method.read_text(encoding='utf-8').count(p['current_text']) != 1:
         raise ValueError('The passage this edit replaces is no longer in the skill as proposed; propose it again.')
 
 
-def _skill_file(root, method_path):
+def _skill_file(root, method_path, allow_new_check=False):
     root = Path(root).resolve()
     method = Path(method_path)
     method = (method if method.is_absolute() else root / method).resolve()
+    if allow_new_check and is_check_script(root, method):
+        return method
     if not (method == root / 'SKILL.md' or method.is_relative_to(root / 'skills')) or not method.is_file():
         raise ValueError('method_path must be an existing file under this agent\'s skills folder, or its SKILL.md.')
     return method
@@ -242,7 +294,7 @@ def check_cause(method, text, cause, current_text, new_text='', root=None):
                          'each; the edit is the one chosen against the other.')
     siblings = check_siblings(root, method, anchor, cause.get('siblings')) if root is not None and anchor else []
     return {'claim': claim, 'anchor': anchor, 'silent_at': silent, 'deletes': deletes, 'alternatives': alternatives[:2],
-            'siblings': siblings, 'file_sha256': _sha(method)}
+            'siblings': siblings, 'file_sha256': _sha(method) if Path(method).is_file() else ''}
 
 
 def describe_cause(c, explained):
@@ -308,24 +360,32 @@ def check_explains(root, chat, key, method, explains, rewrite=True):
 def propose_change(root, chat, key, method_path, current_text, new_text, cause=None, explains=None):
     """Step 2: the exact edit Alex will see, with its cause (check_cause) and the observations it explains
     (check_explains). current_text must occur exactly once in the skill file; empty appends new_text as a ledger
-    entry, allowed only where the cause says the method is silent and while the ledger is under LEDGER_CAP. The
-    file's hash is kept, so the edit applied later is the edit he saw."""
-    method = _skill_file(root, method_path)
-    text = method.read_text(encoding='utf-8')
+    entry, allowed only where the cause says the method is silent and while the ledger is under LEDGER_CAP — or writes
+    a deterministic Python check script under skills/<skill>/checks/*.py (0 prompt tokens). The file's hash is kept,
+    so the edit applied later is the edit he saw."""
+    check_script = is_check_script(root, method_path)
+    method = _skill_file(root, method_path, allow_new_check=check_script)
+    text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip() and not current_text:
         raise ValueError('new_text is empty: nothing to add. A deletion quotes the passage that goes in current_text.')
     if current_text and text.count(current_text) != 1:
         raise ValueError('current_text must appear exactly once in the skill file; quote it exactly.')
-    old, new = len(' '.join(current_text.split())) if current_text else 0, len(' '.join(new_text.split()))
-    if current_text and new > old:
-        # 2026-11-14: all fourteen pending edits kept or reworded the anchored rule and added sentences after it; a
-        # rule beside the old one is a patch. A lesson never lengthens a method.
-        raise ValueError(f'A lesson never lengthens a method: the replacement ({new} characters) is longer than the '
-                         f'passage it replaces ({old}). Delete the rule that allowed the failure and write the right '
-                         'one in its place, no longer; where the method is silent, add through the ledger (silent_at).')
-    cause = check_cause(method, text, cause, current_text, new_text, root)
-    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text))
-    if not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
+    if check_script:
+        rendered = text.replace(current_text, new_text, 1) if current_text else new_text
+        if rendered.strip():
+            validate_check_script(rendered)
+    else:
+        old, new = len(' '.join(current_text.split())) if current_text else 0, len(' '.join(new_text.split()))
+        if current_text and new > old:
+            # 2026-11-14: all fourteen pending edits kept or reworded the anchored rule and added sentences after it; a
+            # rule beside the old one is a patch. A lesson never lengthens a method.
+            raise ValueError(f'A lesson never lengthens a method: the replacement ({new} characters) is longer than the '
+                             f'passage it replaces ({old}). Delete the rule that allowed the failure and write the right '
+                             'one in its place, no longer; where the method is silent, add through the ledger (silent_at).')
+    cause = check_cause(method, text, cause, current_text, new_text, None if check_script else root)
+    cause['file_sha256'] = _sha(method) if method.is_file() else ''
+    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or check_script)
+    if not check_script and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
         raise ValueError(f'The ledger of {method.name} holds {LEDGER_CAP} entries: rewrite the rule the cause anchors, '
                          'or fold proven entries into the prose first.')
 
@@ -338,19 +398,22 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
             d.setdefault('trial_history', []).append(d.pop('trial'))
         d['status'] = 'proposed'
         d['proposal'] = {'method_path': str(method), 'current_text': current_text or '', 'new_text': new_text,
-                         'file_sha256': _sha(method), 'at': time.time()}
+                         'file_sha256': _sha(method) if method.is_file() else '', 'at': time.time(),
+                         **({'check_script': True} if check_script else {})}
         d['cause'] = cause; d['explains'] = explained
         d.pop('go_blocked', None)
         case = d.get('case') or {}
         if case.get('status') == 'draft' and not case.get('requirements'):
-            case['rule'] = ' '.join(new_text.split())     # the case states the rule as the skill will carry it (2026-11-02)
+            case['rule'] = ' '.join(new_text.split())[:500]     # the case states the rule as the skill will carry it (2026-11-02)
     _update(root, chat, key, change)
     for k in explained:                                     # the proposals this one replaces leave the owner's list
         if k != key and read(root, chat, k).get('status') == 'proposed':
             _update(root, chat, k, lambda d: d.update(status='folded', folded_into=key, folded_at=time.time()))
-    shown = (f"Proposed change to {method.name} ({method.parent.name}):\n" + describe_cause(cause, explained)
+    from tabularium.learning import lesson_cases
+    lesson_cases.auto_populate(root, chat, key)
+    shown = (f"Proposed {'check script ' if check_script else 'change to '}{method.name} ({method.parent.name}):\n" + describe_cause(cause, explained)
              + ((f"REPLACE:\n{current_text}\nWITH:\n{new_text}" if new_text.strip() else f"DELETE:\n{current_text}") if current_text
-                else f"ADD AT THE END:\n{new_text}"))
+                else (f"NEW CHECK SCRIPT:\n{new_text}" if check_script else f"ADD AT THE END:\n{new_text}")))
     return {'key': key, 'status': 'proposed', 'show_owner': shown}
 
 
@@ -388,8 +451,9 @@ def record(root, chat, content, source, method_path, current_text, new_text, tas
     """One step: the lesson and the exact skill edit it proposes, registered for Alex's go. A lesson without its edit
     is not recorded (2026-11-01: 183 candidates had been recorded, and of the last 41 only 6 ever got as far as a
     draft; Alex: [quote removed]). The edit is checked before anything is saved."""
-    method = _skill_file(root, method_path)
-    text = method.read_text(encoding='utf-8')
+    check_script = is_check_script(root, method_path)
+    method = _skill_file(root, method_path, allow_new_check=check_script)
+    text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip(): raise ValueError('A lesson is recorded with its edit: new_text is empty.')
     if current_text and text.count(current_text) != 1:
         raise ValueError('current_text must appear exactly once in the skill file; quote it exactly.')
@@ -402,6 +466,7 @@ def record(root, chat, content, source, method_path, current_text, new_text, tas
 
 def proposals(root, chat):
     """Edits awaiting Alex's go, oldest first: what the dashboard shows and the weekly message carries."""
+    from tabularium.learning import lesson_cases
     out = []
     for key, d in _lessons(root, chat, ('proposed',)):
         p = d.get('proposal') or {}
@@ -417,12 +482,21 @@ def proposals(root, chat):
         shown += ((f"REPLACE:\n{p['current_text']}\nWITH:\n{p['new_text']}" if (p.get('new_text') or '').strip() else f"DELETE:\n{p['current_text']}")
                   if p.get('current_text') else f"ADD AT THE END:\n{p.get('new_text', '')}")
         if p.get('fold'): shown += '\nREMOVES ENTRIES: ' + ', '.join(p['fold'])
-        if d.get('go_blocked'): shown += '\n\nNO TRIAL POSSIBLE: ' + d['go_blocked']['reason']
+        has_cases = bool(lesson_cases.default_spec(root, chat, key, {}).get('development_cases'))
+        case_obj = d.get('case') or {}
+        case_state = case_obj.get('status')
+        gb = d.get('go_blocked') or {}
+        stale_heldout = 'Development and held-out cases must be nonempty' in str(gb.get('reason', '')) and (has_cases or case_state in ('draft', 'calibrated'))
+        block_reason = '' if stale_heldout else str(gb.get('reason', ''))
+        if not block_reason and not has_cases and case_state == 'rejected':
+            verdict_note = (case_obj.get('calibration') or {}).get('verdict') or 'rejected'
+            block_reason = f'Case calibration refused ({verdict_note}).'
+        if block_reason: shown += '\n\nNO TRIAL POSSIBLE: ' + block_reason
         if trial.get('notified') and trial.get('report'):
             try: shown += '\n\nTRIAL DONE:\n' + Path(trial['report']).read_text(encoding='utf-8')[:3000]
             except OSError: shown += '\n\nTRIAL DONE (report file missing).'
         out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, at=p.get('at') or d.get('_updated', 0), shown=shown,
-                        blocked=bool(d.get('go_blocked')), fold=bool(p.get('fold'))))
+                        blocked=bool(block_reason), fold=bool(p.get('fold'))))
     out.sort(key=lambda r: r['at'])
     return out
 
@@ -450,6 +524,8 @@ def _bump_version(text):
 
 
 def render_change(text, key, p):
+    if p.get('check_script'):
+        return text.replace(p['current_text'], p['new_text'], 1) if p.get('current_text') else p['new_text']
     edited = text.replace(p['current_text'], p['new_text'], 1) if p['current_text'] else add_entry(text, key, p['new_text'], p['at'])
     for folded in p.get('fold', []):
         edited, _ = remove_entry(edited, folded)
@@ -481,27 +557,34 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
         if skip_trial and not matched:
             d['trial_skipped'] = {'quote': quote, 'at': time.time(), 'reason': reason}
         p = d['proposal']
-        method = _skill_file(root, p['method_path'])
+        check_script = bool(p.get('check_script'))
+        method = _skill_file(root, p['method_path'], allow_new_check=check_script)
         still_applies(method, p)
-        text = method.read_text(encoding='utf-8')
+        text = method.read_text(encoding='utf-8') if method.is_file() else ''
         if p.get('fold') and _sha(method) != p['file_sha256']:
             raise ValueError('The skill changed since the fold was proposed; propose it again from the current text.')
-        if not p['current_text'] and len(ledger_entries(text)) >= LEDGER_CAP:
+        if not check_script and not p['current_text'] and len(ledger_entries(text)) >= LEDGER_CAP:
             raise ValueError(f'The ledger of {method.name} is at {LEDGER_CAP} entries; fold or retire before adding.')
         siblings = [s for s in (d.get('cause') or {}).get('siblings', []) if s.get('new_text') or s.get('delete')]
         for s in siblings:                                  # every sibling file still carries its passage, or nothing is written
             other = _skill_file(root, s['method_path'])
             if other.read_text(encoding='utf-8').count(s['current_text']) != 1:
                 raise ValueError(f'{other.name} ({other.parent.name}) changed since the proposal; propose it again from the current text.')
-        # A replacement sharpens an existing rule in place; an addition becomes one ledger entry (ACE, 2026-10-24).
-        method.write_text(render_change(text, key, p), encoding='utf-8')
+        # A replacement sharpens an existing rule in place; an addition becomes one ledger entry (ACE, 2026-10-24) or a check script.
+        method.parent.mkdir(parents=True, exist_ok=True)
+        rendered = render_change(text, key, p)
+        if check_script and not rendered.strip():
+            method.unlink(missing_ok=True)
+        else:
+            method.write_text(rendered, encoding='utf-8')
         for s in siblings:                                  # the twin rules change in the same go (2026-11-14)
             other = _skill_file(root, s['method_path'])
             other.write_text(_bump_version(other.read_text(encoding='utf-8').replace(s['current_text'], s.get('new_text') or '', 1)), encoding='utf-8')
         d['status'] = 'applied'
         d['approval'] = {'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}
-        d['applied'] = {'method_path': str(method), 'method_sha256': _sha(method), 'at': time.time(),
-                        'entry': not p['current_text'],
+        d['applied'] = {'method_path': str(method), 'method_sha256': _sha(method) if method.is_file() else '', 'at': time.time(),
+                        'entry': not p['current_text'] and not check_script,
+                        'check_script': check_script, 'created_script': check_script and not p.get('current_text'),
                         'siblings': [{'method_path': s['method_path'], 'method_sha256': _sha(Path(s['method_path']))} for s in siblings]}
         d.setdefault('helped', 0); d.setdefault('hurt', 0)
         return {'key': key, 'status': 'applied', 'skill': str(method)}
@@ -522,13 +605,12 @@ GO = re.compile(r"^Skill edit (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$
 
 
 def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt=''):
-    """Alex's verdict on a proposed edit, settled by the runtime the moment it arrives (2026-11-08: 25 edits he had
-    said "apply it" to stood on his list for a day, because applying depended on the agent running a trial that no
-    skill had cases for, then calling approve). drop: retired. apply, no trial: applied. apply: the trial runs
-    when the skill has benchmark cases and the edit returns to his list with the report; when it has none, nothing
-    is applied: the edit stays on his list with the reason and his two choices, no trial or a case first
-    (2026-11-10: until then the exception handler applied it, so a missing case was a reason to apply). Returns one
-    line for him; ValueError when nothing changed."""
+    """Alex's verdict on a proposed edit, settled immediately. drop: retired. apply, no trial: applied. apply: runs a
+    paired trial from Lesson #1 onward (approving a calibrated case or driving background case calibration first when a
+    TaskStore is present), auto-applying on a clean pass and returning to his list only when calibration or the trial
+    fails."""
+    if not system_prompt and (Path(root) / 'SKILL.md').exists():
+        system_prompt = (Path(root) / 'SKILL.md').read_text(encoding='utf-8')
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()
@@ -545,17 +627,45 @@ def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt='
         _update(root, chat, key, change)
         return (f"Skill edit {key}: a case first. The agent fills and calibrates the lesson's case; the edit comes back "
                 "to your list with the trial report. The skill is unchanged until then.")
-    from tabularium.learning import trials
-    if trials.evidence_matches(read(root, chat, key)):
+    owner_said(root, chat, source_id, quote)
+    from tabularium.learning import lesson_cases, trials
+    current = read(root, chat, key)
+    if current.get('status') != 'proposed':
+        raise ValueError('The edit is no longer pending.')
+    if trials.evidence_matches(current):
         out = approve(root, chat, key, source_id, quote)
         return f"Skill edit {key} applied to {Path(out['skill']).name} after its trial."
+    lesson_cases.auto_populate(root, chat, key)
+    current = read(root, chat, key)
+    if store is not None and (current.get('case') or {}).get('status') == 'calibrated':
+        lesson_cases.approve(root, chat, key, source_id, quote, 'case')
+    case_obj = (read(root, chat, key).get('case') or {})
+    if store is not None and not (current.get('proposal') or {}).get('fold') and case_obj.get('status') == 'draft':
+        def mark_prep(d):
+            if d.get('status') != 'proposed': raise ValueError('The edit is no longer pending.')
+            d['case_requested'] = {'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}
+            d['auto_apply'] = {'source_id': int(source_id), 'quote': quote, 'at': time.time()}
+            d.pop('go_blocked', None)
+        _update(root, chat, key, mark_prep)
+        if case_obj.get('requirements'):
+            cal = lesson_cases.calibrate(root, chat, key, store, system_prompt or 'Complete the supplied task using the supplied skill.')
+            return f"Skill edit {key}: calibrating its trial case ({len(cal['tasks'])} runs); the paired trial and adoption follow automatically."
+        store.start(chat, f"[Skill trial prep {key}] Fill the benchmark case for {key} (lesson action=case) with objective requirements and oracle_basis, then start calibration (lesson action=calibrate). Do not message Alex.", "", extra={'notify_telegram': False, 'meta': True},
+                    completion_items=[{"item": f"Benchmark case for {key} filled with objective requirements and oracle_basis",
+                                       "check": "lesson action=case accepted the case", "critical": True},
+                                      {"item": f"Calibration of {key}'s case started",
+                                       "check": "lesson action=calibrate returned its calibration runs", "critical": True}])
+        return f"Skill edit {key}: building and calibrating its trial case in the background; the paired trial runs automatically once calibrated."
     try:
-        out = trials.start(root, chat, key, {}, store, system_prompt)
-        return (f"Skill edit {key}: trial queued, {len(out['tasks'])} runs. It comes back to your list with the report; "
-                "the skill is unchanged until then.")
+        if store is None:
+            raise ValueError('No background task store available to run the trial.')
+        _update(root, chat, key, lambda d: (d.update(auto_apply={'source_id': int(source_id), 'quote': quote, 'at': time.time()}), d.pop('go_blocked', None)))
+        out = trials.start(root, chat, key, {}, store, system_prompt or 'Complete the supplied task using the supplied skill.')
+        return (f"Skill edit {key}: trial queued, {len(out['tasks'])} runs. Clean passes apply automatically; "
+                "failures return to your list with the report.")
     except ValueError as exc:
         reason = str(exc)
-    owner_said(root, chat, source_id, quote)
+        _update(root, chat, key, lambda d: d.pop('auto_apply', None))
 
     def change(d):
         if d.get('status') != 'proposed': raise ValueError('The edit is no longer pending.')
@@ -624,8 +734,17 @@ def record_check(root, chat, key, worked, evidence, task=None, receipt=None, met
         if worked:
             d['status'] = 'verified'
         elif d['status'] == 'applied':
+            applied = d.get('applied') or {}
+            if applied.get('created_script') and applied.get('method_path'):
+                Path(applied['method_path']).unlink(missing_ok=True)
+            elif applied.get('method_path') and Path(applied['method_path']).is_file():
+                method = _skill_file(Path(root).resolve(), applied['method_path'])
+                text, removed = remove_entry(method.read_text(encoding='utf-8'), key)
+                if removed:
+                    method.write_text(_bump_version(text), encoding='utf-8')
             d['status'] = 'candidate'
             d.pop('proposal', None)
+            d.pop('applied', None)
         return {'key': key, 'status': d['status'], 'helped': d['helped'], 'hurt': d['hurt']}
     return _update(root, chat, key, change)
 
@@ -647,7 +766,11 @@ def retire(root, chat, key, source_id, quote):
         dropped = d.get('status') == 'proposed'
         removed = False
         applied = d.get('applied') or {}
-        if applied.get('method_path'):
+        if applied.get('created_script') and applied.get('method_path'):
+            target = Path(applied['method_path'])
+            removed = target.exists()
+            target.unlink(missing_ok=True)
+        elif applied.get('method_path') and Path(applied['method_path']).is_file():
             method = _skill_file(root, applied['method_path'])
             text, removed = remove_entry(method.read_text(encoding='utf-8'), key)
             if removed:

@@ -32,7 +32,10 @@ def evidence_matches(lesson):
     if not expected or len(r.get("outcomes", [])) != expected:
         return False
     try:
-        return learning._sha(Path(r["folder"]) / "variant.md") == r["candidate_sha"]
+        v_file = Path(r["folder"]) / "variant.md"
+        if not v_file.exists():
+            v_file = Path(r["folder"]) / "variant.py"
+        return learning._sha(v_file) == r["candidate_sha"]
     except OSError:
         return False
 
@@ -60,8 +63,8 @@ def start(agent_root, chat, key, spec, store, system_prompt="Complete the suppli
     spec = lesson_cases.default_spec(root, chat, key, spec)      # the skill's own approved cases when none are chosen (2026-10-26)
     development, heldout = spec.get("development_cases", []), spec.get("heldout_cases", [])
     ids = development + heldout
-    if not development or not heldout or len(set(ids)) != len(ids):
-        raise ValueError("Development and held-out cases must be nonempty, distinct and disjoint.")
+    if not development or len(set(ids)) != len(ids):
+        raise ValueError("Benchmark cases must be nonempty, distinct and disjoint.")
     repetitions, steps = spec.get("repetitions", 2), spec.get("max_steps", 12)
     if type(repetitions) is not int or not 1 <= repetitions <= 5 or type(steps) is not int or not 1 <= steps <= 60:
         raise ValueError("Use 1–5 repetitions and 1–60 steps per run.")
@@ -74,18 +77,20 @@ def start(agent_root, chat, key, spec, store, system_prompt="Complete the suppli
     if any(case_identity(available[i]) in exposed for i in heldout):
         raise ValueError("Held-out inputs already exposed by this lesson; use fresh cases.")
     p = lesson["proposal"]
+    check_script = bool(p.get("check_script"))
     method = Path(p["method_path"]).resolve()
     learning.still_applies(method, p)
-    baseline = method.read_text(encoding="utf-8")
+    baseline = method.read_text(encoding="utf-8") if method.is_file() else ""
     folder = root / "task_state" / "trials" / key / uuid.uuid4().hex
     folder.mkdir(parents=True)
+    ext = ".py" if check_script else ".md"
     for arm, text in (("baseline", baseline), ("variant", learning.render_change(baseline, key, p))):
-        (folder / (arm + ".md")).write_text(text, encoding="utf-8")
+        (folder / (arm + ext)).write_text(text, encoding="utf-8")
     record = dict(version=2, proposal=proposal_id(p), folder=str(folder), cases=cases,
                   splits={i: "development" if i in development else "heldout" for i in ids},
                   exposed=[case_identity(c) for c in cases], repetitions=repetitions, max_steps=steps,
                   started=time.time(), done=False, ready=False, runs=[], system_prompt=system_prompt,
-                  baseline_sha=learning._sha(folder / "baseline.md"), candidate_sha=learning._sha(folder / "variant.md"))
+                  baseline_sha=learning._sha(folder / ("baseline" + ext)), candidate_sha=learning._sha(folder / ("variant" + ext)))
     def reserve(d):
         if d.get('status') != 'proposed' or proposal_id(d['proposal']) != record['proposal']:
             raise ValueError('Proposal changed while preparing trial.')
@@ -99,10 +104,12 @@ def start(agent_root, chat, key, spec, store, system_prompt="Complete the suppli
         for case in cases:
             for attempt in range(repetitions):
                 for arm in (("baseline", "variant") if attempt % 2 == 0 else ("variant", "baseline")):
-                    skill = folder / (arm + ".md")
+                    skill = folder / (arm + ext)
+                    prompt_for_arm = system_prompt if check_script else skill_prompt(system_prompt, baseline, skill.read_text(encoding="utf-8"))
                     trial = dict(lesson=key, cohort=str(folder), arm=arm, max_steps=steps,
                                  skill=str(skill), skill_sha=learning._sha(skill),
-                                 system_prompt=skill_prompt(system_prompt, baseline, skill.read_text(encoding="utf-8")),
+                                 checks_root=str(root),
+                                 system_prompt=prompt_for_arm,
                                  overrides={str(method): str(skill)}, fixtures=case.get("fixtures") or {})
                     row = store.start(chat, f"[Evaluation {folder.name}/{len(record['runs'])}] " + case["request"],
                                       str(case.get("context", "")), extra={"trial": trial, "notify_telegram": False})
@@ -135,6 +142,8 @@ def prepare_worker(context, folder):
             raise ValueError("Frozen trial skill changed.")
         os.environ[OVERRIDES_ENV] = json.dumps(trial["overrides"])
         os.environ[READS_ENV] = json.dumps([trial["skill"]])
+        if trial.get("checks_root"):
+            os.environ["AGENT_SKILL_CHECKS_ROOT"] = str(trial["checks_root"])
         for f in (trial.get("fixtures") or {}).get("files", []):      # declared inputs, inside the run's own folder
             target = output / "inputs" / f["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -247,6 +256,22 @@ def write_refusal(path):
 
 
 
+def clean_pass(record):
+    if record.get('scheduling_error') or not record.get('outcomes'):
+        return False
+    if any(r['status'] != 'finished' for r in record['outcomes']):
+        return False
+    for case in record.get('cases', []):
+        cid = case['id']
+        base = [r['grade'] for r in record['outcomes'] if r['case'] == cid and r['arm'] == 'baseline']
+        var = [r['grade'] for r in record['outcomes'] if r['case'] == cid and r['arm'] == 'variant']
+        if not base or not var or not all(g.get('passed') for g in var):
+            return False
+        if sum(g.get('quality', 0) for g in var) < sum(g.get('quality', 0) for g in base):
+            return False
+    return True
+
+
 def reconcile(store, send):
     db = learning.ProjectStore(store.agent_dir).connect()
     try:
@@ -254,7 +279,10 @@ def reconcile(store, send):
     finally:
         db.close()
     for row in rows:
-        record = json.loads(row['data'])['trial']
+        lesson_data = json.loads(row['data'])
+        if lesson_data.get('status') != 'proposed':
+            continue
+        record = lesson_data['trial']
         if not record.get('ready') or record.get('notified'):
             continue
         if not record.get('done'):
@@ -278,11 +306,27 @@ def reconcile(store, send):
             path.write_text(render_report(record), encoding='utf-8')
             record['report'] = str(path)
             learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
-        delivered = send(row['chat'], Path(record['report']).read_text(encoding='utf-8'))
-        if delivered is False:
-            raise OSError('Lesson comparison was not delivered')
-        record['notified'] = True
-        learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
+        auto = lesson_data.get('auto_apply')
+        report_body = Path(record['report']).read_text(encoding='utf-8')
+        if auto and clean_pass(record):
+            method_name = Path((lesson_data.get('proposal') or {}).get('method_path', 'SKILL.md')).name
+            delivered = send(row['chat'], f"Skill edit {row['key']} passed its trial and was applied to {method_name}.\n\n{report_body}")
+            if delivered is False:
+                raise OSError('Lesson comparison was not delivered')
+            record['notified'] = True
+            learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
+            try:
+                learning.approve(store.agent_dir, row['chat'], row['key'], auto['source_id'], auto['quote'])
+            except ValueError:
+                learning._update(store.agent_dir, row['chat'], row['key'], lambda d: (d.pop('auto_apply', None), d.pop('case_requested', None)))
+        else:
+            if auto:
+                learning._update(store.agent_dir, row['chat'], row['key'], lambda d: (d.pop('auto_apply', None), d.pop('case_requested', None)))
+            delivered = send(row['chat'], report_body)
+            if delivered is False:
+                raise OSError('Lesson comparison was not delivered')
+            record['notified'] = True
+            learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
 
 
 def render_report(record):

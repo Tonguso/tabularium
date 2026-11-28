@@ -195,17 +195,67 @@ def judge_call(runtime, prompt):
     return "\n".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
 
 
-def run(runtime, chat, cases=None, ask=None, judge=None, quiet=None):
+def _env_fingerprint(agent_dir, release_commit=""):
+    import hashlib
+    if not agent_dir:
+        return ""
+    root = Path(agent_dir)
+    h = hashlib.sha256(str(release_commit or "").encode("utf-8"))
+    for rel in ("routing.json", "routing_override.json", "memory.md", "SKILL.md"):
+        p = root / rel
+        if p.is_file():
+            h.update(rel.encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    skills = root / "skills"
+    if skills.is_dir():
+        for p in sorted(skills.rglob("SKILL.md")):
+            h.update(str(p.relative_to(root)).encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()
+
+
+def _case_sha(case):
+    import hashlib
+    return hashlib.sha256(json.dumps(case, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _prior_items(agent_dir, fingerprint):
+    if not agent_dir or not fingerprint:
+        return {}
+    folder = Path(agent_dir) / "task_state" / "correction_eval"
+    if not folder.is_dir():
+        return {}
+    for path in reversed(sorted(folder.glob("*.json"))):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("fingerprint") == fingerprint and not data.get("error"):
+            return {(i.get("id"), i.get("case_sha")): i for i in data.get("items", []) if i.get("case_sha")}
+    return {}
+
+
+def run(runtime, chat, cases=None, ask=None, judge=None, quiet=None, reuse=False):
     """Replay each case and judge it. ask/judge/cases are injectable for tests. quiet() False stops the run early: the
-    owner has written, and his turn comes before a rehearsal."""
+    owner has written, and his turn comes before a rehearsal. When `reuse` is True and the release, routes, memory and
+    skills are unchanged since a saved run, identical cases reuse their recorded verdict without model calls."""
     ask = ask or (lambda case: answer(runtime, chat, case))
     judge = judge or (lambda prompt: judge_call(runtime, prompt))
     started = time.time()
     from tabularium.ops.release import LOADED
-    record = {"time": started, "release": LOADED.get("commit", ""), "items": [], "error": "",
+    agent_dir = getattr(runtime, "AGENT_DIR", None)
+    commit = LOADED.get("commit", "")
+    fp = _env_fingerprint(agent_dir, commit)
+    cached_by_key = _prior_items(agent_dir, fp) if reuse else {}
+    record = {"time": started, "release": commit, "fingerprint": fp, "items": [], "cached": 0, "error": "",
               **{v: 0 for v in VERDICTS}}
     try:
-        for case in cases if cases is not None else build_cases(runtime.AGENT_DIR, chat):
+        for case in cases if cases is not None else build_cases(agent_dir, chat):
+            c_sha = _case_sha(case)
+            prior = cached_by_key.get((case["id"], c_sha))
+            if prior and prior.get("verdict") in VERDICTS:
+                record["items"].append(dict(prior))
+                record[prior["verdict"]] += 1
+                record["cached"] += 1
+                continue
             if quiet is not None and not quiet():
                 record["stopped"] = "the owner wrote; the rest waits for the next run"
                 break
@@ -216,7 +266,7 @@ def run(runtime, chat, cases=None, ask=None, judge=None, quiet=None):
             except ValueError:
                 graded = {}
             verdict = graded.get("verdict") if graded.get("verdict") in VERDICTS else "unclear"
-            record["items"].append({"id": case["id"], "said_at": case["said_at"], "correction": case["corrections"][0][:300],
+            record["items"].append({"id": case["id"], "case_sha": c_sha, "said_at": case["said_at"], "correction": case["corrections"][0][:300],
                                     "fault": str(graded.get("fault", ""))[:300], "verdict": verdict,
                                     "note": str(graded.get("note", ""))[:300], "new_reply": new[:600]})
             record[verdict] += 1

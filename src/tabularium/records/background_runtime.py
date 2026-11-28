@@ -49,10 +49,14 @@ REMOTE_RETURNED = ("completed", "partial", "blocked", "timed_out", "cancelled", 
 # Work the runtime starts about the agent's work (a correction diagnosis, a lesson trial, an eval rerun). It runs in
 # its own lane so it never holds the slot ahead of Alex's own tasks (2026-10-21: a diagnosis blocked a Tiro fix
 # for half an hour), and it is not precedent for a skill's track record.
-META_PREFIXES = ("[Correction diagnosis]", "[Method review]", "[Trial ", "[Eval ")
+META_PREFIXES = ("[Correction diagnosis]", "[Method review]", "[Trial ", "[Eval ", "[Evaluation ", "[Calibration ", "[Skill trial prep ")
 
 
-def meta(request):
+def meta(request, context=None):
+    if context:
+        from tabularium.records.task_decisions import record_only
+        if context.get("meta") or record_only(request, context):
+            return True
     return str(request or "").startswith(META_PREFIXES)
 
 
@@ -219,6 +223,13 @@ class TaskStore:
     def directory(self, ident):
         return self.root / str(int(ident))
 
+    def task_context(self, ident):
+        try:
+            data = json.loads((self.directory(ident) / "context.json").read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
     def get(self, ident):
         with self.db() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (int(ident),)).fetchone()
@@ -335,6 +346,8 @@ class TaskStore:
                     note = ("Cancelled while waiting on a delegate." if task["status"] == WAITING
                             else f"Cancelled by request (was {task['status']}).")
                     lifecycle.move(db, ident, "cancel", "cancelled", note)
+                from tabularium.records import worktree
+                worktree.discard_task(self, ident)
             elif action == "resume":
                 if task["status"] == "superseded":
                     raise ValueError("This task was superseded. Follow its recorded successor: " + task["note"])
@@ -418,15 +431,56 @@ class TaskStore:
         return "\n".join(lines)
 
     # ── Pending delegations (Cal/Vit requests attached to a background task) ──
-    DELEGATION_RANK = {"submitted": 0, "returned": 1, "read": 2, "cancelled": 2}
+    DELEGATION_RANK = {"staged": -1, "submitted": 0, "returned": 1, "read": 2, "cancelled": 2}
 
-    def add_delegation(self, ident, agent, request_id, purpose, source):
+    def add_delegation(self, ident, agent, request_id, purpose, source, status="submitted"):
         if source not in ("owner_decision", "worker_judgment"):
             raise ValueError("source must be owner_decision or worker_judgment")
         now = time.time()
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO delegations(task,request_id,agent,purpose,source,status,created,updated) VALUES (?,?,?,?,?,?,?,?)",
-                       (int(ident), request_id, agent, purpose, source, "submitted", now, now))
+                       (int(ident), request_id, agent, purpose, source, status, now, now))
+
+    def stage_delegation(self, ident, agent, request_id, purpose, source, inputs_from, request_payload):
+        """Queue a downstream delegation behind `inputs_from` upstream request IDs so `poll_waiting` wires verified
+        upstream artifact paths/hashes and dispatches it automatically without waking Cato in between."""
+        self.add_delegation(ident, agent, request_id, purpose, source, status="staged")
+        folder = self.directory(ident) / "staged_delegations"
+        folder.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", request_id) + ".json"
+        atomic_json(folder / safe_name, {"agent": agent, "request_id": request_id,
+                                         "inputs_from": list(inputs_from), "request": dict(request_payload)})
+
+    def extract_upstream_inputs(self, ident, upstream_ids):
+        """Read delivered artifact paths, SHA-256 hashes and head lines directly from completed upstream delegations."""
+        import hashlib
+        from tabularium.records import verification, worktree
+        out = []
+        for up_id in upstream_ids:
+            card = self.scorecard(up_id) or {}
+            brief = json.loads(card.get("brief") or "{}") if (card.get("brief") or "").startswith("{") else {}
+            resolved = verification.delegate(self, ident, up_id)
+            paths, head = [], []
+            if brief.get("output_path"):
+                paths.append(str(brief["output_path"]))
+            if resolved:
+                r_store, r_task = resolved
+                res_file = r_store.directory(r_task) / "result.txt"
+                if res_file.is_file():
+                    txt = res_file.read_text(encoding="utf-8", errors="replace")
+                    for line in txt.splitlines()[:8]:
+                        if line.startswith(self.ACCOUNT_LINES):
+                            head.append(line[:300])
+                        if line.startswith("EVIDENCE:"):
+                            for m in re.finditer(r"([A-Za-z]:[\\/][^\s,;\"'<>|]+)", line):
+                                paths.append(m.group(1).rstrip(".)];:"))
+            artifacts = {}
+            for p in dict.fromkeys(paths):
+                actual = Path(worktree.resolve_for_task(resolved[0], resolved[1], p)) if resolved else Path(p)
+                if actual.is_file():
+                    artifacts[str(Path(p))] = hashlib.sha256(actual.read_bytes()).hexdigest()
+            out.append({"request_id": up_id, "artifacts": artifacts, "head": head})
+        return out
 
     def delegations(self, ident):
         with self.db() as db:
@@ -765,20 +819,63 @@ class TaskStore:
         blocker = str(data.get("blocker") or "").strip()
         return blocker[len(QUESTION_PREFIX):].strip() if blocker.startswith(QUESTION_PREFIX) else ""
 
+    def _dispatch_staged(self, ident, d, remote_by_id):
+        """Advance a staged downstream delegation once all its `inputs_from` upstreams have completed."""
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", d["request_id"]) + ".json"
+        staged_path = self.directory(ident) / "staged_delegations" / safe_name
+        if not staged_path.is_file():
+            return False
+        spec = json.loads(staged_path.read_text(encoding="utf-8"))
+        up_ids = spec.get("inputs_from") or []
+        by_id = {row["request_id"]: row for row in self.delegations(ident)}
+        for up_id in up_ids:
+            rem = remote_by_id.get(up_id) or self.status_checker((by_id.get(up_id) or {}).get("agent", "cal"), up_id)
+            if rem in ("blocked", "timed_out", "cancelled", "infeasible"):
+                self.mark_delegation(ident, d["request_id"], "cancelled")
+                return False
+            if (by_id.get(up_id) or {}).get("status") not in ("returned", "read") or rem not in ("completed", None):
+                return True  # Still waiting on upstream; keep in_flight.
+        upstream = self.extract_upstream_inputs(ident, up_ids)
+        req = dict(spec["request"])
+        req["upstream_inputs"] = upstream
+        note_block = "\n\nVerified upstream artifacts (chained directly by runtime):\n" + json.dumps(upstream, ensure_ascii=False)
+        req["question"] = req.get("question", "") + note_block
+        req["scope"] = req.get("scope", "") + note_block
+        temp = self.directory(ident) / "staged_delegations" / f"submit_{safe_name}"
+        atomic_json(temp, req)
+        argv = [sys.executable, "-m", "tabularium.delegation.delegate_local", d["agent"], "submit", "--request-file", str(temp)]
+        try:
+            runner = getattr(self, "_chain_runner", None)
+            proc = (runner(argv) if runner else
+                    subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=58,
+                                   env=child_env(PYTHONIOENCODING="utf-8"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+            if proc.returncode == 0:
+                self.mark_delegation(ident, d["request_id"], "submitted")
+                return True
+            self.mark_delegation(ident, d["request_id"], "cancelled")
+            return False
+        finally:
+            temp.unlink(missing_ok=True)
+
     def refresh_delegations(self, ident):
-        """Mark finished remote requests returned; return those still in flight. A delegate waiting on a question
-        is relayed once to this task as a steer (the task is then woken by poll_waiting)."""
+        """Mark finished remote requests returned; advance staged chained requests; return those still in flight."""
         in_flight = []
+        remote_by_id = {}
         for d in self.delegations(ident):
             if d["status"] != "submitted":
                 continue
             remote = self.status_checker(d["agent"], d["request_id"])
+            remote_by_id[d["request_id"]] = remote
             if remote in REMOTE_RETURNED:
                 self.mark_delegation(ident, d["request_id"], "returned")
                 continue
             if isinstance(remote, dict) and remote.get("status") == "question":
                 self.relay_question(ident, d, remote.get("question", ""))
             in_flight.append(d)
+        for d in self.delegations(ident):
+            if d["status"] == "staged":
+                if self._dispatch_staged(ident, d, remote_by_id):
+                    in_flight.append(self.delegations(ident)[[x["request_id"] for x in self.delegations(ident)].index(d["request_id"])])
         return in_flight
 
     def unanswered(self, ident, delegations):
@@ -1291,11 +1388,12 @@ class TaskStore:
             queued = [r for r in rows if r["status"] == "queued" and r["id"] not in owners]
             # Two lanes: Alex's work has the worker slots; runtime work (diagnoses, trials, eval reruns) has one lane
             # of its own, so neither waits behind the other.
-            real_busy = sum(1 for i in occupied if not meta(by_id[i]["request"]))
+            is_meta = lambda r: meta(r["request"], self.task_context(r["id"]))
+            real_busy = sum(1 for i in occupied if not is_meta(by_id[i]))
             meta_busy = len(occupied) - real_busy
-            row = next((r for r in queued if not meta(r["request"])), None) if real_busy < self.worker_limit() else None
+            row = next((r for r in queued if not is_meta(r)), None) if real_busy < self.worker_limit() else None
             if row is None and meta_busy < 1:
-                row = next((r for r in queued if meta(r["request"])), None)
+                row = next((r for r in queued if is_meta(r)), None)
             if row is None:
                 return None
             row["attempt"] = uuid.uuid4().hex
@@ -1554,8 +1652,11 @@ def worker(ident, agent_dir, role, attempt=None):
             if task_context.get("trial"):
                 agent.SYSTEM_PROMPT = trials.worker_prompt(task_context)
             from tabularium.memory.memory_store import atomic_text
+            from tabularium.records import worktree
+            wt_info = None if task_context.get("trial") else worktree.ensure_task_worktree(store, ident)
             try:
-                result = agent.run_turn(messages, chat)
+                with worktree.activate_env(wt_info):
+                    result = agent.run_turn(messages, chat)
             except agent.RunawayStop as exc:
                 # Runtime's own words only. The model's last text is not a reply (it can be working notes), and only
                 # the declared reply field or a runtime status ever reaches Alex (2026-10-12).

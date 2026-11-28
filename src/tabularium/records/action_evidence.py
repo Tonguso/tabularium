@@ -5,10 +5,63 @@ from pathlib import Path
 import time
 import uuid
 import zipfile
+import os
+import subprocess
+import sys
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.memory.memory_store import memory_lock
 
-def verify_artifact(path):
+CHECKS_ROOT_ENV = "AGENT_SKILL_CHECKS_ROOT"
+_CHECK_RUNNER = (
+    "import importlib.util, json, pathlib, sys\n"
+    "target = pathlib.Path(sys.argv[1])\n"
+    "issues = []\n"
+    "for raw in sys.argv[2:]:\n"
+    "    sp = pathlib.Path(raw)\n"
+    "    if not sp.is_file(): continue\n"
+    "    spec = importlib.util.spec_from_file_location('skill_chk_' + sp.stem, sp)\n"
+    "    mod = importlib.util.module_from_spec(spec)\n"
+    "    spec.loader.exec_module(mod)\n"
+    "    out = mod.check(target)\n"
+    "    if out:\n"
+    "        for item in (out if isinstance(out, (list, tuple)) else [out]):\n"
+    "            if str(item).strip(): issues.append(f'{sp.parent.parent.name}/{sp.name}: {item}')\n"
+    "print(json.dumps(issues, ensure_ascii=False))\n"
+)
+
+
+def run_skill_checks(path, agent_dir=None):
+    """Run all deterministic Python check scripts (`skills/*/checks/*.py`) for `agent_dir` in a bounded subprocess."""
+    root = Path(agent_dir).resolve() if agent_dir else (Path(os.environ[CHECKS_ROOT_ENV]).resolve() if os.environ.get(CHECKS_ROOT_ENV) else None)
+    if not root or not (root / "skills").is_dir():
+        return []
+    overrides = json.loads(os.environ.get("AGENT_SKILL_OVERRIDES") or "{}")
+    scripts, seen = [], set()
+    for sp in sorted((root / "skills").glob("*/checks/*.py")):
+        resolved = str(sp.resolve())
+        actual = overrides.get(resolved, resolved)
+        if actual and Path(actual).is_file() and Path(actual).stat().st_size > 0:
+            scripts.append(actual)
+            seen.add(resolved)
+    for orig, repl in overrides.items():
+        if orig not in seen and "/checks/" in orig.replace("\\", "/") and orig.endswith(".py") and Path(repl).is_file() and Path(repl).stat().st_size > 0:
+            scripts.append(repl)
+    if not scripts:
+        return []
+    from tabularium.paths import tool_env
+    py = str(Path(sys.executable).with_name("python.exe")) if sys.platform == "win32" else sys.executable
+    proc = subprocess.run([py, "-B", "-X", "utf8", "-c", _CHECK_RUNNER, str(Path(path).resolve()), *scripts],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, env=tool_env(),
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if proc.returncode != 0:
+        return [f"check runner error: {(proc.stderr or proc.stdout).strip()[:300]}"]
+    try:
+        return json.loads(proc.stdout or "[]")
+    except ValueError:
+        return []
+
+
+def verify_artifact(path, agent_dir=None):
     p = Path(path).expanduser().resolve()
     if not p.is_file():
         return {"status": "missing", "path": str(p)}
@@ -45,6 +98,10 @@ def verify_artifact(path):
             from pptx import Presentation
             result["slides"] = len(Presentation(p).slides)
             result["visual_check"] = "not rendered; visual layout remains unverified"
+        issues = run_skill_checks(p, agent_dir=agent_dir)
+        if issues:
+            result.update(status="validation_failed", skill_check_issues=issues, error="; ".join(issues))
+            return result
         result["status"] = "structure_checked"
         result["meaning_check"] = "Contents have not been checked against the user's requirements."
     except Exception as exc:

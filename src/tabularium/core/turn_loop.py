@@ -48,11 +48,7 @@ def run(agent, messages, chat_id, provider):
     """The turn. `messages` is the saved conversation; the provider sees a trimmed, sanitised, prepared copy."""
     agent._truncations.pop(chat_id, None)
     turn_started = time.time()                     # an accepted start/resume/reopen after this backs "work started"
-    reminded = False
-    covered_asked = False
-    considered_asked = False
-    unblocked_asked = False
-    decision_asked = False
+    bounced = set()
     # Trim FIRST, on the raw in-memory list whose dict objects are stable (that is what the window anchor keys on),
     # then sanitise and prepare the starting window once per episode so the sent prefix never mutates mid-turn.
     api_messages = agent._prepare_request_context(
@@ -107,33 +103,12 @@ def run(agent, messages, chat_id, provider):
 
         if not exchange.calls:
             final = reply_envelope.reply(exchange.text)        # only the declared reply is delivered and saved
-            if not agent.BACKGROUND_TASK_ID and not reminded and                     reply_envelope.unbacked(final, agent._background.activated_since(chat_id, turn_started)):
-                reminded = True                                 # once: the model starts the work or asks for a go
-                api_messages.append(reply_envelope.retry_note(agent, "unbacked_promise", final, reply_envelope.UNBACKED_PROMISE))
+            turn_msgs = agent._inbox.turn_messages() if hasattr(agent._inbox, "turn_messages") else []
+            note = reply_envelope.foreground_bounce(agent, final, chat_id, turn_started, turn_msgs, bounced)
+            if note:
+                api_messages.append(note)
                 continue
-            if not agent.BACKGROUND_TASK_ID and not unblocked_asked and reply_envelope.dead_end(final):
-                unblocked_asked = True                          # once: another route, a question, or an honest stop
-                api_messages.append(reply_envelope.retry_note(agent, "dead_end", final, reply_envelope.DEAD_END))
-                continue
-            missing = [] if agent.BACKGROUND_TASK_ID or covered_asked else reply_envelope.unanswered(
-                final, agent._inbox.turn_messages() if hasattr(agent._inbox, "turn_messages") else [])
-            if missing:
-                covered_asked = True                            # once: answer them or say how each is handled
-                api_messages.append(reply_envelope.retry_note(agent, "unanswered_message", final, reply_envelope.unanswered_note(missing)))
-                continue
-            undecided = [] if agent.BACKGROUND_TASK_ID or considered_asked else reply_envelope.unconsidered(
-                final, agent._inbox.turn_messages() if hasattr(agent._inbox, "turn_messages") else [])
-            if undecided:
-                considered_asked = True                         # once: strong language is decided on, not passed over
-                api_messages.append(reply_envelope.retry_note(agent, "strong_language_undecided", final, reply_envelope.unconsidered_note(undecided)))
-                continue
-            from tabularium.records.task_decisions import completion_feedback, declaration_error, DECISION_NOTE
-            error = None if agent.BACKGROUND_TASK_ID or decision_asked or not (getattr(final, "question", "") or getattr(final, "decision_id", 0)) else \
-                declaration_error(agent._background, chat_id, final, int(getattr(final, "decision_task_id", 0)))
-            if error:
-                decision_asked = True                           # once: the exact pending question, or a new one
-                api_messages.append(reply_envelope.retry_note(agent, "decision_mismatch", final, DECISION_NOTE.format(error=error)))
-                continue
+            from tabularium.records.task_decisions import completion_feedback
             feedback = completion_feedback(agent, chat_id, final)
             if feedback:
                 api_messages.append(feedback)

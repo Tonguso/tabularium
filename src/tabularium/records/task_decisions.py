@@ -358,9 +358,27 @@ def answer_record(store, chat, decision, answer, source):
             lifecycle.move(db, row["task"], "answer", "queued", "Decision answered; continuation queued")
         db.execute("DELETE FROM worker_failures WHERE task=?", (row["task"],))
         db.commit()
-        return dict(db.execute("SELECT * FROM decisions WHERE id=?", (decision,)).fetchone())
+        settled = dict(db.execute("SELECT * FROM decisions WHERE id=?", (decision,)).fetchone())
     finally:
         db.close()
+    _settle_owner_tier_worktree(store, settled)
+    return settled
+
+
+def _settle_owner_tier_worktree(store, decision_row):
+    import re
+    m = re.match(r"^Request (\S+) is accepted by Cato and is owner tier\b", str(decision_row.get("question") or ""))
+    if not m or not decision_row.get("task"):
+        return
+    from tabularium.records import verification, worktree
+    resolved = verification.delegate(store, int(decision_row["task"]), m.group(1))
+    if not resolved:
+        return
+    ans = str(decision_row.get("answer") or "").strip().lower()
+    if ans in ("yes", "y", "ok", "apply", "apply it", "merge", "merge it", "好", "行", "可以", "同意"):
+        worktree.merge_task(*resolved)
+    elif ans in ("no", "n", "drop", "drop it", "reject", "cancel", "不要", "不", "算了"):
+        worktree.discard_task(*resolved)
 
 
 def record_only(request, context):

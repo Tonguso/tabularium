@@ -483,8 +483,11 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             # Popen + explicit tree kill, not subprocess.run(timeout=): run() kills only the shell, and any grandchild
             # still holding the stdout pipe keeps communicate() blocked. On 2026-09-29 a runaway multiprocessing sweep
             # held Cato inside one "60-second" call for sixteen minutes while the machine swapped itself to death.
+            from tabularium.records import worktree
+            cmd_to_run, wt_cwd = worktree.remap_command(command)
             proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],   # never the user's profile script
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd_to_run],   # never the user's profile script
+                cwd=wt_cwd,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tool_env(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -602,7 +605,8 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
                     return gate
         # No budget line on every tool result: run_turn already delivers the notice once per turn, and the
         # per-result copy only added ~300 characters per call and hid identical failures from the guard.
-        return self._execute_tool_impl(name, inputs, chat_id)
+        from tabularium.records import worktree
+        return self._execute_tool_impl(name, worktree.remap_inputs(inputs), chat_id)
 
     def _execute_tool_impl(self, name: str, inputs: dict, chat_id: int) -> str:
         answered = self.dispatch_extra(name, inputs, chat_id)
@@ -669,7 +673,7 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         elif name == "verify_requirement":
             return verification.execute(self, chat_id, **inputs)
         elif name == "verify_artifact":
-            return json.dumps(verify_artifact(**inputs), ensure_ascii=False)
+            return json.dumps(verify_artifact(**inputs, agent_dir=self.AGENT_DIR), ensure_ascii=False)
         elif name == "email_status":
             return self.tool_email_status(**inputs)
         elif name == "read_memory":

@@ -515,17 +515,12 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                 raise                                       # twice without an answer: the runtime stops in its own words
             next_retry.append(reply_envelope.retry_note(agent, 'reply_missing', final.result or '', reply_envelope.REPLY_MISSING))
             return None                                     # one more session: the answer in the declared format (task 421, 2026-10-31)
-        if not agent.BACKGROUND_TASK_ID and not reminded and                 reply_envelope.unbacked(text, agent._background.activated_since(chat, turn_started)):
-            next_retry.append(reply_envelope.retry_note(agent, 'unbacked_promise', text, reply_envelope.UNBACKED_PROMISE))
-            return None                                     # one more session, with a wire-only reminder
-        if not agent.BACKGROUND_TASK_ID and not reminded and reply_envelope.dead_end(text):
-            next_retry.append(reply_envelope.retry_note(agent, 'dead_end', text, reply_envelope.DEAD_END))
-            return None                                     # one more session: another route or a question
-        missing = [] if agent.BACKGROUND_TASK_ID or reminded else reply_envelope.unanswered(
-            text, await caller.call(agent._inbox.turn_messages) if hasattr(agent._inbox, 'turn_messages') else [])
-        if missing:
-            next_retry.append(reply_envelope.retry_note(agent, 'unanswered_message', text, reply_envelope.unanswered_note(missing)))
-            return None                                     # one more session: cover every message Alex sent
+        if not reminded:
+            turn_msgs = await caller.call(agent._inbox.turn_messages) if hasattr(agent._inbox, 'turn_messages') else []
+            note = await caller.call(reply_envelope.foreground_bounce, agent, text, chat, turn_started, turn_msgs, set())
+            if note:
+                next_retry.append(note)
+                return None
         from tabularium.records.task_decisions import completion_feedback
         feedback = await caller.call(completion_feedback, agent, chat, text)
         if feedback:

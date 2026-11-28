@@ -42,8 +42,8 @@ the lesson register when he chooses. He does not have to explain the error; work
       it: the rule, default or omission without which the failure could not have happened. Read the method file
       and the open observations (project_record list kind=lesson) for the other instances it explains. Record it
       with its cause and its edit in one step (remember kind=lesson: content the failure in one line; cause the
-      decision that allowed it; anchor the passage quoted exactly from the method, or silent_at where the method
-      says nothing; explains the keys of the other observations it accounts for; method_path the skill file, or
+      decision that allowed it; anchor the passage quoted exactly from the method with deletes and two alternatives,
+      or silent_at where the method says nothing; explains the keys of the other observations it accounts for; method_path the skill file, or
       SKILL.md for a habit of conversation; old the anchored text quoted exactly, or empty only where the method is
       silent; new the text in the skill's own voice). The edit removes the cause; a rule that must be remembered
       means the method still permits the failure: skills are not for patching (Alex 2026-10-22). A one-off

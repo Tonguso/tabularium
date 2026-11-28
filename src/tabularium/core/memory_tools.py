@@ -73,7 +73,8 @@ class MemoryTools:
                       valid_to: str = "", supersedes: str = "", old: str = "", new: str = "", reason: str = "",
                       name: str = "", state: str = "", done: bool = False, pinned: bool = False,
                       owner_asked: bool = False, method_path: str = "", cause: str = "", anchor: str = "",
-                      silent_at: str = "", explains: list = None, chat_id: int = None) -> str:
+                      silent_at: str = "", deletes: str = "", alternatives: list = None, siblings: list = None,
+                      explains: list = None, chat_id: int = None) -> str:
         """One memory writer (2026-10-08): a sourced fact, an unsourced note, an exact correction, or a working
         thread. Replaces record_fact / append_memory / reconcile_memory / work_thread, which overlapped and were
         picked by the shape of the sentence rather than by rule; delete_memory_section is now a maintenance script."""
@@ -82,14 +83,16 @@ class MemoryTools:
             if not method_path or not (new or "").strip() or not (cause or "").strip():
                 return Failed("A lesson is recorded together with its cause and its edit, in one step: cause (the decision in "
                               "the method that allowed the failure) with anchor (the passage quoted exactly from the method, "
-                              "which old must then contain) or silent_at (where the method says nothing); explains (keys of "
-                              "the other open observations this cause accounts for); method_path (the skill file under "
-                              "skills/, or SKILL.md for a habit of conversation), old (the exact current text to rewrite, or "
-                              "empty, only where the method is silent, to add a ledger entry) and new (the new text in the "
-                              "skill's own voice). Without the cause and the edit nothing is recorded.")
+                              "which old must then contain, plus deletes and alternatives) or silent_at (where the method says "
+                              "nothing); explains (keys of the other open observations this cause accounts for); method_path "
+                              "(the skill file under skills/, or SKILL.md for a habit of conversation), old (the exact current "
+                              "text to rewrite, or empty, only where the method is silent, to add a ledger entry) and new (the "
+                              "new text in the skill's own voice). Without the cause and the edit nothing is recorded.")
             try:
                 shown = record_lesson(self.AGENT_DIR, chat_id, content, source or "foreground observation", method_path, old, new,
-                                      cause={"claim": cause, "anchor": anchor, "silent_at": silent_at}, explains=explains or [])
+                                      cause={"claim": cause, "anchor": anchor, "silent_at": silent_at, "deletes": deletes,
+                                             "alternatives": alternatives or [], "siblings": siblings or []},
+                                      explains=explains or [])
             except ValueError as exc:
                 return Failed(str(exc))
             return ("Lesson registered for Alex's go as " + shown["key"] + ". It reaches him on the dashboard and in the "

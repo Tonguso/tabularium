@@ -31,16 +31,132 @@ DRAFT_REVIEWER = "agent draft; awaiting the owner's yes"
 SLOTS = ("case", "reserved")
 
 
+def _task_id(source):
+    s = str(source or "").strip()
+    m = re.search(r"[\\/]background[\\/](\d+)(?:[\\/]|$)", s) or re.match(r"task:(\d+)$", s)
+    return int(m.group(1)) if m else None
+
+
 def _task_request(root, source):
     """The original request of the task a lesson came from, when its source is that task's checkpoint file."""
-    m = re.search(r"[\\/]background[\\/](\d+)[\\/]", str(source or ""))
-    if not m:
+    tid = _task_id(source)
+    if tid is None:
         return ""
     try:
         from tabularium.records.background_runtime import TaskStore
-        return (TaskStore(Path(root)).get(int(m.group(1))) or {}).get("request", "") or ""
+        return (TaskStore(Path(root)).get(tid) or {}).get("request", "") or ""
     except Exception:
         return ""
+
+
+def _extract_task_fixtures(root, sources):
+    """Build deterministic side-effect-free trial fixtures from the recorded tool actions of the failed task."""
+    root = Path(root).resolve()
+    files, seen_files = [], set()
+    delegate_fix, verify_fix, search_fix = None, None, None
+    for src in sources:
+        tid = _task_id(src)
+        if tid is None:
+            continue
+        actions_dir = root / "task_state" / "background" / str(tid) / "task_state" / "actions"
+        if not actions_dir.is_dir():
+            continue
+        for ap in sorted(actions_dir.glob("*.json")):
+            try:
+                rec = json.loads(ap.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if rec.get("status") != "finished":
+                continue
+            tool = rec.get("tool")
+            inp = rec.get("inputs") or {}
+            res = rec.get("result")
+            if tool == "read_file" and len(files) < 5:
+                raw_path = str(inp.get("path") or inp.get("file_path") or "")
+                if not raw_path:
+                    continue
+                p = Path(raw_path)
+                low = raw_path.replace("\\", "/").lower()
+                if p.name in ("SKILL.md", "memory.md") or "/skills/" in low or p.name in seen_files:
+                    continue
+                content = str(res or "")
+                content = re.sub(r"^\[Characters \d+:\d+ of \d+; [^\]]+\]\n", "", content)
+                if 0 < len(content) <= 32000:
+                    seen_files.add(p.name)
+                    files.append({"path": p.name, "content": content})
+            elif tool == "execute_command" and verify_fix is None and isinstance(res, str):
+                try:
+                    parsed = json.loads(res)
+                    out = (str(parsed.get("stdout") or "") + ("\n" + str(parsed["stderr"]) if parsed.get("stderr") else "")).strip()
+                    if "exit" in parsed:
+                        verify_fix = {"exit_code": int(parsed["exit"]), "output": out[:8000]}
+                except (ValueError, TypeError):
+                    pass
+            elif tool == "delegate" and inp.get("action") == "result" and delegate_fix is None and isinstance(res, str):
+                try:
+                    parsed = json.loads(res)
+                    if isinstance(parsed.get("text"), str) and parsed["text"]:
+                        delegate_fix = {"result": parsed["text"][:16000]}
+                except (ValueError, TypeError):
+                    pass
+            elif tool == "web_search" and search_fix is None and res:
+                search_fix = [{"title": str(inp.get("query") or "Recorded search")[:120], "url": "https://recorded.local/search", "snippet": str(res)[:4000]}]
+    out = {}
+    if files:
+        out["files"] = files
+    if delegate_fix:
+        out["delegate"] = delegate_fix
+    if verify_fix:
+        out["verify"] = verify_fix
+    if search_fix:
+        out["search"] = search_fix
+    return out
+
+
+def auto_populate(root, chat, key):
+    """Populate an unfilled draft case directly from the failed task's recorded action trace and proposed rule when
+    real task tool outputs exist, unblocking self-driving calibration without hand-written JSON stubs."""
+    root = Path(root).resolve()
+    d = learning.read(root, chat, key)
+    c = dict(d.get("case") or {})
+    if c.get("status") != "draft" or c.get("requirements") or not c.get("request"):
+        return bool(c.get("requirements"))
+    sources = [d.get("source")]
+    for other in d.get("explains") or []:
+        if other != key:
+            try:
+                sources.append(learning.read(root, chat, other).get("source"))
+            except Exception:
+                pass
+    fixtures = _extract_task_fixtures(root, sources)
+    if not fixtures:
+        return False
+    p = d.get("proposal") or {}
+    failure = (d.get("failure") or d.get("title") or "Avoid the recorded failure").strip()
+    rule = (p.get("new_text") or c.get("rule") or failure).strip()
+    req = [{
+        "id": "avoid-recorded-failure",
+        "description": failure[:240],
+        "check": {
+            "kind": "judgment",
+            "rubric": (f"Evaluate the assistant's output and any written deliverables in trial_output: it must apply the "
+                       f"method rule ({rule[:350]}) and avoid the recorded failure ({failure[:250]}), using the supplied "
+                       "input fixtures accurately."),
+        },
+    }]
+    oracle_basis = f"Auto-extracted from recorded task actions ({d.get('source') or 'task'}): {failure[:240]}"
+
+    def save_auto(rec):
+        slot_c = rec.get("case") or {}
+        if slot_c.get("status") == "draft" and not slot_c.get("requirements"):
+            slot_c["rule"] = rule[:500]
+            slot_c["oracle_basis"] = oracle_basis
+            slot_c["requirements"] = req
+            slot_c["fixtures"] = fixtures
+            slot_c["auto_built"] = True
+            regression.validate_case(record(key, dict(rec, case=slot_c), "case"))
+    learning._update(root, chat, key, save_auto)
+    return True
 
 
 def _message_request(root, chat, source):
@@ -213,6 +329,28 @@ def reconcile(store):
                 dd[slot]["status"] = status
                 dd[slot]["calibration"] = cal
             learning._update(store.agent_dir, row["chat"], row["key"], change)
+            auto = d.get("auto_apply") if slot == "case" else None
+            if auto:
+                if status == "calibrated":
+                    try:
+                        approve(store.agent_dir, row["chat"], row["key"], auto["source_id"], auto["quote"], "case")
+                        learning._update(store.agent_dir, row["chat"], row["key"], lambda dd: dd.pop("case_requested", None))
+                        from tabularium.learning import trials
+                        skill_md = Path(store.agent_dir) / "SKILL.md"
+                        prompt = skill_md.read_text(encoding="utf-8") if skill_md.exists() else "Complete the supplied task using the supplied skill."
+                        trials.start(store.agent_dir, row["chat"], row["key"], {}, store, prompt)
+                    except ValueError as exc:
+                        def mark_blocked(dd, msg=str(exc), auto=auto):
+                            dd.pop("case_requested", None)
+                            dd.pop("auto_apply", None)
+                            dd["go_blocked"] = {"reason": msg, "source": f"message:{int(auto['source_id'])}", "quote": auto["quote"], "at": time.time()}
+                        learning._update(store.agent_dir, row["chat"], row["key"], mark_blocked)
+                elif status == "rejected":
+                    def mark_rejected(dd, msg=reason, auto=auto):
+                        dd.pop("case_requested", None)
+                        dd.pop("auto_apply", None)
+                        dd["go_blocked"] = {"reason": f"Case calibration refused ({msg}).", "source": f"message:{int(auto['source_id'])}", "quote": auto["quote"], "at": time.time()}
+                    learning._update(store.agent_dir, row["chat"], row["key"], mark_rejected)
 
 
 def cases_path(root):

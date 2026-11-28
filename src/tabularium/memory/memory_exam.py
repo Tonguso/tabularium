@@ -31,7 +31,7 @@ QUESTION_PROMPT = """Alex wrote this to his assistant on {said_at}:
 
 <message>
 {text}
-</message>
+</message>{before_block}
 
 If the message states something durable the assistant should remember (a fact, a decision, a preference, a plan, a name,
 a number), write ONE question that tests it, phrased in different words from the message, in the same language as the
@@ -81,17 +81,27 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
     # A verdict the runtime recorded from the dashboard's buttons ("Skill edit <key>: drop it.") is an instruction
     # about one item, never a fact to remember; it is known by its source, not its wording (2026-11-09: the exam
     # asked "what should Alex do with skill edit lesson-76fc…" and scored the agent wrong for not knowing).
+    from tabularium.learning import learning
     with closing(recall.connect()) as db:
-        rows = db.execute("SELECT id, text, said_at FROM messages WHERE chat=? AND speaker='user' AND said_at>=? "
-                          "AND source<>'dashboard' ORDER BY id", (str(chat), since)).fetchall()
-    good = []
+        rows = db.execute("SELECT id, speaker, text, said_at, source FROM messages WHERE chat=? AND said_at>=? "
+                          "ORDER BY id", (str(chat), since)).fetchall()
+    good, last_assistant = [], ""
     for r in rows:
         text = (r["text"] or "").strip()
+        if r["speaker"] == "assistant":
+            if text:
+                last_assistant = text[:500]
+            continue
+        if r["speaker"] != "user" or r["source"] == "dashboard":
+            continue
         if not MIN_CHARS <= len(text) <= MAX_CHARS or text.startswith("/"):
             continue
-        if text.rstrip().endswith(("?", "？")):
+        if text.rstrip().endswith(("?", "？")) or text.startswith("Skill edit lesson-") or learning.GO.search(text):
             continue
-        good.append({"id": r["id"], "text": text, "said_at": r["said_at"]})
+        entry = {"id": r["id"], "text": text, "said_at": r["said_at"]}
+        if last_assistant:
+            entry["before"] = last_assistant
+        good.append(entry)
     rng = random.Random(seed if seed is not None else now.strftime("%Y-%W"))
     return rng.sample(good, n) if len(good) > n else good
 
@@ -132,7 +142,9 @@ def run_exam(runtime, chat, examiner=None, ask=None, sources=None, now=None):
         for src in picked:
             if len(record["items"]) >= EXAM_ITEMS:
                 break
-            q = _json(examiner(QUESTION_PROMPT.format(said_at=src["said_at"], text=src["text"]), QUESTION_SCHEMA))
+            before_block = (f"\n\nPreceding assistant message (context only — skip if Alex's message is only editing one slide/section of a draft):\n"
+                            f"<preceding_reply>\n{src['before']}\n</preceding_reply>") if src.get("before") else ""
+            q = _json(examiner(QUESTION_PROMPT.format(said_at=src["said_at"], text=src["text"], before_block=before_block), QUESTION_SCHEMA))
             if q.get("skip") or not q.get("question") or not q.get("expected"):
                 record["skipped"] += 1
                 continue

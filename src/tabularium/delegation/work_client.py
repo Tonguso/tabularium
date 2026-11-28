@@ -37,7 +37,7 @@ CONTRACT_INSTRUCTIONS = ('\nContract: completion_items are numbered in the reque
 def contract_of(request):
     from tabularium.records.verification import delegated_items
     return {'completion_items': delegated_items(request.get('completion_items') or []), 'budget_effective_tokens': request.get('budget_effective_tokens'),
-            'task_type': request.get('task_type')}
+            'task_type': request.get('task_type'), 'allowed_paths': list(request.get('allowed_paths') or [])}
 
 def call(action, request=None, request_id=None):
     if os.environ.get('ENGINEER_BACKGROUND_TASK'):
@@ -87,11 +87,13 @@ def call(action, request=None, request_id=None):
                     from tabularium.core.agent_runtime import atomic_json
                     atomic_json(directory/'context.json', {'context':'Caller supplied scope. No prior Cato history or credentials copied.', 'request':prompt, 'retries':0,'notify_telegram':False,'contract':contract_of(request)})
                 db.execute('INSERT INTO engineering_requests VALUES(?,?,?,?,?)',(request_id,digest,ident,deadline,time.time()))
-            from tabularium.records import task_cost
-            directory=store.directory(prior['task'] if prior else ident)
+            from tabularium.records import task_cost, worktree
+            task_num = prior['task'] if prior else ident
+            directory = store.directory(task_num)
             if request.get('budget_effective_tokens'):
                 # Per-request target in effective tokens: the worker sees it every turn; nothing pauses at it.
                 task_cost.set_target(directory, int(request['budget_effective_tokens']))
+        worktree.ensure_task_worktree(store, task_num, request.get('allowed_paths'))
         return call('status', request_id=request_id)
     with store.db() as db:
         row=db.execute('SELECT * FROM engineering_requests WHERE request_id=?',(request_id,)).fetchone()
@@ -147,6 +149,9 @@ def call(action, request=None, request_id=None):
         if action=='resume' and time.time()>row['deadline']:
             raise ValueError('Deadline expired. Inspect partial work and submit a new explicitly scoped request.')
         store.control(OWNER_CHAT_ID,task['id'],action,(request or {}).get('message',''))
+        if action == 'cancel':
+            from tabularium.records import worktree
+            worktree.discard_task(store, task['id'])
         task=store.get(task['id'])
     elif action not in ('status','result'):
         raise ValueError('Use submit, status, result, answer, cancel, steer or resume.')

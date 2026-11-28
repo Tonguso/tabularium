@@ -46,6 +46,7 @@ DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to Cal (r
          "title": {"type": "string"}, "allowed_paths": {"type": "array", "items": {"type": "string"}},
          "delivery_id": {"type": "string", "description": "accept: exact delivery_id returned by result; binds this review to the delivery you saw."},
          "owner_tier": {"type": "string", "description": "submit: why Alex's yes is needed before the result is applied or merged (it touches his work computer, index calculation, reference data, or sends on his behalf). Leave empty for everything else: Cato applies or merges on green checks."},
+         "inputs_from": {"type": "array", "items": {"type": "string"}, "description": "submit: upstream request_ids whose delivered output files feed directly into this request. If upstream is still running, the runtime stages this request and dispatches it automatically when upstream completes without waking you in between."},
          "request_id": {"type": "string"}, "task_id": {"type": "integer", "description": "Foreground only: an existing background task this request belongs to. Leave it out to hand work over on its own: the delegate starts now, the runtime creates the task that will receive and deliver the result, and you carry on. Never queue a background task of your own just to hand work over."}},
          "required": ["action", "agent"]}}
 
@@ -143,7 +144,7 @@ class CatoApp(AgentApp):
                       task_type: str = "", completion_items=None, size_reason: str = "", verdicts=None, items=None, guesses_verdict: str = "",
                       note: str = "", sizing=None, output_path: str = "", override_reason: str = "", brief_lesson: str = "",
                       delegation_reason: str = "", reason_detail: str = "", direct_cost_tokens: int = 0,
-                      fields=None, delivery_id="", _runner=None) -> str:
+                      fields=None, delivery_id="", inputs_from=None, _runner=None) -> str:
         """Wrap tabularium.delegation.delegate_local (its credential checks and audit) and keep the per-task register."""
         stop_rule = stop_rule or budget          # 'budget' was the old name of the free-text stop rule (renamed 2026-10-08)
         if agent not in ("cal", "vit"):
@@ -169,15 +170,35 @@ class CatoApp(AgentApp):
             if error:
                 return error
             report_only = [v.get('item') for v in (verdicts or []) if isinstance(v, dict) and v.get('how') == 'report']
-            if report_only and not verification.cold_review(self.AGENT_DIR, delivery_id):
+            rev_path, rev_rec = verification.cold_review_record(self.AGENT_DIR, delivery_id)
+            if report_only and not rev_path:
                 return (f"Items {report_only} rest on the delegate's word. Get a cold read of this delivery first: "
                         f"specialist_review(role='delivery', delivery_id='{delivery_id}', question=<the completion condition>, "
                         "evidence=<the result text and the numbered completion items>), then accept.")
+            idents = [target] if target else self._background.delegation_tasks(request_id)
+            owner_ident = idents[0] if idents else 0
+            resolved_worker = verification.delegate(self._background, owner_ident, request_id) if owner_ident else None
+            worker_providers = self._task_cost.providers(resolved_worker[0].directory(resolved_worker[1])) if resolved_worker else []
+            reviewer_family = self._task_cost.family(self.get_provider(chat_id))
+            available = {"anthropic": bool(self.ANTHROPIC_API_KEY), "openai": bool(self.OPENAI_API_KEY), "gemini": bool(self.GEMINI_API_KEY)}
+            alt_available = any(ok and fam not in worker_providers for fam, ok in available.items())
+            if worker_providers and reviewer_family in worker_providers and alt_available:
+                if not rev_rec or (rev_rec.get("provider") and rev_rec.get("provider") in worker_providers):
+                    return (f"This delivery was produced on {worker_providers}, the same provider family you are reviewing on ({reviewer_family}). "
+                            f"Run a different provider disprover check first: specialist_review(role='delivery', delivery_id='{delivery_id}', "
+                            "question=<the completion condition>, evidence=<the result text and numbered completion items>), then accept.")
+            if rev_rec and rev_rec.get("verdict") == "disproved":
+                flagged = set(rev_rec.get("disproved_items") or [])
+                overruled = [v.get("item") for v in (verdicts or []) if isinstance(v, dict) and v.get("verdict") == "met"
+                             and v.get("item") in flagged
+                             and (not resolved_worker or verification.status(resolved_worker[0], resolved_worker[1], "", int(v["item"])) != "passed")]
+                if overruled:
+                    return (f"Independent review disproved items {overruled} on delivery '{delivery_id}'. Request targeted rework on "
+                            f"those items or mark them not_met; do not override a disproved finding without passing machine proof.")
             if guesses_verdict:
                 self._background.record_guesses_verdict(request_id, guesses_verdict.strip())
                 if guesses_verdict.strip().lower().startswith("wrong:"):
                     self._background.bump_rework(request_id)        # a wrong assumption is a brief defect, counted like a rework
-            idents = [target] if target else self._background.delegation_tasks(request_id)
             critical_unmet, unmet = [], []
             try:
                 for ident in idents or [None]:
@@ -205,9 +226,13 @@ class CatoApp(AgentApp):
                 guidance = (f"Non-critical items {unmet} were not met. This review closes the request; rework them, or say in "
                             "your result what is missing.")
             else:
+                from tabularium.records import worktree
                 guidance = "All items met. Report the scorecard line to Alex: asked, delivered, verified how, cost."
                 tier = (json.loads(card.get('brief') or '{}') if card and (card.get('brief') or '').startswith('{') else {}).get('owner_tier')
+                merged_info = {"merged": False, "files": []}
                 if tier:
+                    if resolved_worker:
+                        worktree.hold_for_owner(*resolved_worker)
                     # Cato's accept is never Alex's approval (2026-10-27): an owner-tier result waits on his yes.
                     question = f"Request {request_id} is accepted by Cato and is owner tier ({tier}). Apply or merge it only on your yes."
                     try:
@@ -217,7 +242,12 @@ class CatoApp(AgentApp):
                         decision, why = None, str(exc)
                     guidance = ("All items met. Owner tier: " + (f"decision #{decision['id']} is pending; deliver the result with that "
                                 "question and apply or merge nothing until Alex says yes." if decision else f"ask Alex before anything is applied or merged ({why})."))
-            return json.dumps({"accepted": not unmet, "verified": not unmet and all(not verification.is_judgment(it) for it in contract_items), "critical_unmet": critical_unmet, "unmet": unmet, "scorecard": {k: card.get(k) for k in ("items_total", "items_met", "critical_total", "critical_met", "budget", "spent", "reworks", "verdicts")}, "next": guidance}, ensure_ascii=False)
+                elif resolved_worker:
+                    merged_info = worktree.merge_task(*resolved_worker)
+            out_payload = {"accepted": not unmet, "verified": not unmet and all(not verification.is_judgment(it) for it in contract_items), "critical_unmet": critical_unmet, "unmet": unmet, "scorecard": {k: card.get(k) for k in ("items_total", "items_met", "critical_total", "critical_met", "budget", "spent", "reworks", "verdicts")}, "next": guidance}
+            if not unmet and not tier and merged_info.get("merged"):
+                out_payload["merged_files"] = merged_info["files"]
+            return json.dumps(out_payload, ensure_ascii=False)
         if action == "submit":
             if not brief.strip() or not purpose.strip():
                 return "submit needs a self-contained brief and a short purpose."
@@ -264,6 +294,31 @@ class CatoApp(AgentApp):
                     return "Vit submit needs allowed_paths (scoped absolute paths)."
                 request.update(allowed_paths=list(allowed_paths), acceptance_criteria=output)
             request.update(fields or {})
+            if inputs_from:
+                if not isinstance(inputs_from, list) or not all(isinstance(u, str) and u.strip() for u in inputs_from):
+                    return "inputs_from must be a list of upstream request_id strings."
+                for up_id in inputs_from:
+                    if not self._background.scorecard(up_id):
+                        return f"Unknown upstream request_id in inputs_from: {up_id}."
+                if not target:
+                    up_tasks = self._background.delegation_tasks(inputs_from[0])
+                    if up_tasks:
+                        target = up_tasks[0]
+                existing_by_id = {d["request_id"]: d for d in self._background.delegations(target)} if target else {}
+                waiting_up = [u for u in inputs_from if (existing_by_id.get(u) or {}).get("status") not in ("returned", "read")]
+                if waiting_up and target:
+                    source = "worker_judgment" if own else "owner_decision"
+                    self._background.record_submission(request_id, target, agent, task_type, budget_tokens, completion_items,
+                                                       brief=request, reason=delegation_reason, direct_cost=int(direct_cost_tokens or 0))
+                    self._background.stage_delegation(target, agent, request_id, purpose, source, inputs_from, request)
+                    return json.dumps({"request_id": request_id, "status": "staged", "inputs_from": list(inputs_from),
+                                       "attached_delegations": {target: self._background.delegations(target)},
+                                       "note": f"Staged behind {waiting_up}; runtime binds upstream artifacts and dispatches automatically on completion."}, ensure_ascii=False)
+                upstream = self._background.extract_upstream_inputs(target, inputs_from) if target else []
+                request["upstream_inputs"] = upstream
+                note_block = "\n\nVerified upstream artifacts:\n" + json.dumps(upstream, ensure_ascii=False)
+                request["question"] += note_block
+                request["scope"] += note_block
             temp = self.RUNTIME_DIR / "scratch" / f"delegate_{request_id}.json"
             temp.parent.mkdir(parents=True, exist_ok=True)
             temp.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")

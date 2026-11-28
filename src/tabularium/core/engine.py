@@ -455,38 +455,112 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         except Exception as e:
             return f"Advisor unavailable: {e}"
 
-    def tool_specialist_review(self, role, question, evidence, chat_id, proposed_answer="", counterevidence="", delivery_id=""):
-        from tabularium.learning.specialist_review import prompt
+    def _inspect_review_files(self, evidence: str) -> list:
+        """Attach independent machine inspection (`verify_artifact` + bounded text sample) for local deliverable paths
+        cited in `evidence` that lie within this agent's boundary."""
+        from tabularium.core import boundary
+        inspected, seen = [], set()
+        for m in re.finditer(r"([A-Za-z]:[\\/][^\s,;\"'<>|]+)", str(evidence or "")):
+            cand = m.group(1).rstrip(".)];:")
+            if cand in seen or len(inspected) >= 4:
+                continue
+            seen.add(cand)
+            if boundary.refusal(self, cand, write=False) is not None:
+                continue
+            p = Path(cand)
+            if not p.is_file():
+                continue
+            info = verify_artifact(str(p), agent_dir=self.AGENT_DIR)
+            if p.suffix.lower() in (".json", ".csv", ".txt", ".md", ".py") and p.stat().st_size <= 64000:
+                try:
+                    info["excerpt"] = p.read_text(encoding="utf-8", errors="replace")[:1200]
+                except OSError:
+                    pass
+            inspected.append(info)
+        return inspected
+
+    def _call_reviewer_provider(self, provider: str, system: str, packet: str, chat_id: int):
+        """Execute one stateless adversarial review call on the selected provider family."""
+        if provider == "openai" and self.OPENAI_API_KEY:
+            import openai
+            model = self.OPENAI_MODEL_DEFAULT
+            self._inbox.record_event("attempt", model, "api", "openai", role="reviewer")
+            client = openai.OpenAI(api_key=self.OPENAI_API_KEY, timeout=120.0, max_retries=0)
+            resp = client.responses.create(model=model, instructions=system, input=packet, max_output_tokens=2500)
+            self._inbox.record_event("response", model, "api", "openai", getattr(resp, "usage", None), role="reviewer")
+            text = getattr(resp, "output_text", "") or ""
+            return model, text.strip()
+        if provider == "gemini" and self.GEMINI_API_KEY:
+            from tabularium.models import gemini_api
+            model = self.GEMINI_MODEL_DEFAULT
+            self._inbox.record_event("attempt", model, "api", "gemini", role="reviewer")
+            data = gemini_api.request(self.GEMINI_API_KEY, model, {
+                "systemInstruction": {"parts": [{"text": system}]},
+                "contents": [{"role": "user", "parts": [{"text": packet}]}],
+                "generationConfig": {"maxOutputTokens": 2500},
+            })
+            self._inbox.record_event("response", model, "api", "gemini", data.get("usageMetadata"), role="reviewer")
+            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            return model, "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
+        primary = self.get_anthropic_model(chat_id) if self.get_provider(chat_id) == "anthropic" else self.get_openai_model(chat_id)
+        model = self.advisor_model_for(primary)
+        self._inbox.record_event("attempt", model, "api", "anthropic", role="reviewer")
+        response = self.anthropic_client.with_options(timeout=120.0, max_retries=0).messages.create(
+            model=model, max_tokens=2500, system=system, messages=[{"role": "user", "content": packet}])
+        self._inbox.record_event("response", model, "api", "anthropic", getattr(response, "usage", None), role="reviewer")
+        answer = "\n".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
+        return model, answer
+
+    def tool_specialist_review(self, role, question, evidence, chat_id, proposed_answer="", counterevidence="", delivery_id="", worker_providers=None):
+        from tabularium.learning.specialist_review import parse_verdict, pick_reviewer_provider, prompt
         try:
-            system, packet = prompt(self.config.display, role, question, evidence, proposed_answer, counterevidence)
+            inspected = self._inspect_review_files(evidence)
+            enriched = evidence
+            if inspected:
+                extra = "\n\nIndependent runtime file inspection:\n" + json.dumps(inspected, ensure_ascii=False)
+                if len(evidence) + len(extra) < 22000:
+                    enriched = evidence + extra
+            system, packet = prompt(self.config.display, role, question, enriched, proposed_answer, counterevidence)
         except ValueError as exc:
             return str(exc)
         count = self._review_counts.get(chat_id, 0)
         if count >= 3:
             return "Reviewer budget reached: three calls this turn. Resolve from evidence or report uncertainty."
         self._review_counts[chat_id] = count + 1
-        primary = self.get_anthropic_model(chat_id) if self.get_provider(chat_id) == "anthropic" else self.get_openai_model(chat_id)
-        model = self.advisor_model_for(primary)
+        if worker_providers is None and delivery_id and hasattr(self, "_background"):
+            try:
+                from tabularium.records import task_cost, verification
+                with self._background.db() as db:
+                    rows = db.execute("SELECT task, request_id, acceptance FROM delegations").fetchall()
+                for t_id, req_id, _ in rows:
+                    resolved = verification.delegate(self._background, t_id, req_id)
+                    if resolved:
+                        worker_providers = task_cost.providers(resolved[0].directory(resolved[1]))
+                        if worker_providers:
+                            break
+            except Exception:
+                worker_providers = []
+        available = {"anthropic": bool(self.ANTHROPIC_API_KEY), "openai": bool(self.OPENAI_API_KEY), "gemini": bool(self.GEMINI_API_KEY)}
+        provider = pick_reviewer_provider(worker_providers or [], self.get_provider(chat_id), available)
         path = self.AGENT_DIR / "reports" / "specialist_reviews" / (str(time.time_ns()) + ".json")
-        record = {"role": role, "model": model, "chat": chat_id, "packet": json.loads(packet), "delivery_id": delivery_id,
-                  "status": "started", "independence": "fresh context; model and evidence-selection biases remain"}
+        record = {"role": role, "provider": provider, "worker_providers": list(worker_providers or []),
+                  "cross_provider": bool(worker_providers and provider not in worker_providers),
+                  "chat": chat_id, "packet": json.loads(packet), "delivery_id": delivery_id,
+                  "status": "started", "independence": "fresh context; cross-provider adversarial disprover"}
         from tabularium.core.agent_runtime import atomic_json
         atomic_json(path, record)
         try:
-            self._inbox.record_event("attempt", model, "api", "anthropic", role="reviewer")
-            response = self.anthropic_client.with_options(timeout=120.0, max_retries=0).messages.create(
-                model=model, max_tokens=2500, system=system,
-                messages=[{"role":"user","content":packet}])
-            usage = getattr(response, "usage", None)
-            self._inbox.record_event("response", model, "api", "anthropic", usage, role="reviewer")
-            answer = "\n".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
-            record.update(status="finished" if answer else "empty", answer=answer)
+            model, answer = self._call_reviewer_provider(provider, system, packet, chat_id)
+            verdict, disproved_items = parse_verdict(answer)
+            record.update(model=model, status="finished" if answer else "empty", answer=answer,
+                          verdict=verdict, disproved_items=disproved_items)
             atomic_json(path, record)
-            return json.dumps({"role":role,"model":model,"review":answer or "No review returned.",
-                               "record":str(path),"warning":"Advisory only; no external checks or actions performed."},ensure_ascii=False)
+            return json.dumps({"role": role, "provider": provider, "model": model, "verdict": verdict,
+                               "disproved_items": disproved_items, "review": answer or "No review returned.",
+                               "record": str(path), "warning": "Adversarial review; verify contested items directly."}, ensure_ascii=False)
         except Exception as exc:
-            record.update(status="error",error=type(exc).__name__)
-            atomic_json(path,record)
+            record.update(status="error", error=type(exc).__name__)
+            atomic_json(path, record)
             return "Specialist unavailable (" + type(exc).__name__ + "). No review completed. Record: " + str(path)
 
     def tool_read_email(self, count: int = 10, sender: str = "", keyword: str = "", message_id: str = "") -> str:
@@ -530,7 +604,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             if p.resolve() == self.MEMORY_FILE.resolve():
                 return "Use your memory tool (remember, or append/reconcile where those exist); do not overwrite the memory file."
             atomic_text(p, content)
-            return json.dumps(verify_artifact(str(p)), ensure_ascii=False)
+            return json.dumps(verify_artifact(str(p), agent_dir=self.AGENT_DIR), ensure_ascii=False)
         except Exception as e:
             return Failed(f"Error writing file: {e}")
 

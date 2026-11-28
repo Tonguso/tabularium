@@ -714,27 +714,12 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
             raise
         note = reply_envelope.retry_note(agent, 'reply_missing', raw_resp, reply_envelope.REPLY_MISSING)
         return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
-    if not agent.BACKGROUND_TASK_ID and not reminded and reply_envelope.unbacked(text, agent._background.activated_since(chat, turn_started)):
-        note = reply_envelope.retry_note(agent, 'unbacked_promise', text, reply_envelope.UNBACKED_PROMISE)
-        return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
-    if not agent.BACKGROUND_TASK_ID and not reminded and reply_envelope.dead_end(text):
-        note = reply_envelope.retry_note(agent, 'dead_end', text, reply_envelope.DEAD_END)
-        return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
-    turn_msgs = agent._inbox.turn_messages() if hasattr(agent._inbox, 'turn_messages') else []
-    missing = [] if agent.BACKGROUND_TASK_ID or reminded else reply_envelope.unanswered(text, turn_msgs)
-    if missing:
-        note = reply_envelope.retry_note(agent, 'unanswered_message', text, reply_envelope.unanswered_note(missing))
-        return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
-    undecided = [] if agent.BACKGROUND_TASK_ID or reminded else reply_envelope.unconsidered(text, turn_msgs)
-    if undecided:
-        note = reply_envelope.retry_note(agent, 'strong_language_undecided', text, reply_envelope.unconsidered_note(undecided))
-        return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
-    from tabularium.records.task_decisions import DECISION_NOTE, completion_feedback, declaration_error
-    error = None if agent.BACKGROUND_TASK_ID or reminded or not (getattr(text, 'question', '') or getattr(text, 'decision_id', 0)) else \
-        declaration_error(agent._background, chat, text, int(getattr(text, 'decision_task_id', 0)))
-    if error:
-        note = reply_envelope.retry_note(agent, 'decision_mismatch', text, DECISION_NOTE.format(error=error))
-        return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
+    if not reminded:
+        turn_msgs = agent._inbox.turn_messages() if hasattr(agent._inbox, 'turn_messages') else []
+        note = reply_envelope.foreground_bounce(agent, text, chat, turn_started, turn_msgs, set())
+        if note:
+            return run_gemini(agent, messages, chat, model, reminded=True, retry=note)
+    from tabularium.records.task_decisions import completion_feedback
     feedback = completion_feedback(agent, chat, text)
     if feedback:
         prior = retry if isinstance(retry, list) else ([retry] if retry else [])

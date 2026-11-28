@@ -155,7 +155,12 @@ def delivery(store, task, request):
     if output:
         paths.append(output)
     # Missing declared artifacts remain reviewable as failures, never a passing check.
-    artifacts = {str(Path(p).resolve()): hashes([p])[str(Path(p).resolve())] if Path(p).is_file() else None for p in paths}
+    from tabularium.records import worktree
+    artifacts = {}
+    for p in paths:
+        canon = str(Path(p).resolve())
+        actual = Path(worktree.resolve_for_task(remote, child, p))
+        artifacts[canon] = hashes([p], remote, child)[canon] if actual.is_file() else None
     if artifacts[str(Path(paths[0]).resolve())] is None:
         raise ValueError("Delegate result is missing.")
     return dict(task=child, attempt=state.get('attempt'), updated=state['updated'],
@@ -250,19 +255,53 @@ def rework_outcome(entry, snapshot, items):
             for n in entry.get('items', []) if 1 <= n <= len(items)}
 
 
-def cold_review(agent_dir, delivery_id):
-    """The finished cold read (specialist_review role delivery) of this exact delivery, or None."""
+def _vacuous_command_probe(spec, artifact_path, scratch_dir):
+    """Run the passing command check once against a 0-byte shadow file with the same extension. If the check still
+    exits 0 on an empty file, the check ignores or rubber-stamps {artifact} (e.g. `Test-Path` or `exit 0`)."""
+    import shutil, subprocess
+    from tabularium.paths import tool_env
+    argv = list(spec.get("argv") or [])
+    if "{artifact}" not in argv[1:]:
+        return False
+    exe = argv[0]
+    if not (Path(exe).is_file() or shutil.which(exe)):
+        return False
+    orig = Path(artifact_path)
+    if not orig.is_file() or orig.stat().st_size == 0:
+        return False
+    scratch_dir = Path(scratch_dir)
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    shadow = scratch_dir / f"vacuous_probe_{int(time.time_ns())}{orig.suffix}"
+    shadow.write_bytes(b"")
+    try:
+        probe_argv = [str(shadow) if a == "{artifact}" else a for a in argv]
+        proc = subprocess.run(probe_argv, capture_output=True, timeout=15, env=tool_env(),
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return proc.returncode == 0
+    except Exception:
+        return False
+    finally:
+        shadow.unlink(missing_ok=True)
+
+
+def cold_review_record(agent_dir, delivery_id):
+    """(path_str, record_dict) for the newest finished cold delivery review of `delivery_id`, or (None, None)."""
     folder = Path(agent_dir) / 'reports' / 'specialist_reviews'
     if not delivery_id or not folder.exists():
-        return None
+        return None, None
     for path in sorted(folder.glob('*.json'), reverse=True):
         try:
             record = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
         if record.get('role') == 'delivery' and record.get('delivery_id') == delivery_id and record.get('status') == 'finished':
-            return str(path)
-    return None
+            return str(path), record
+    return None, None
+
+
+def cold_review(agent_dir, delivery_id):
+    """The finished cold read (specialist_review role delivery) of this exact delivery, or None."""
+    return cold_review_record(agent_dir, delivery_id)[0]
 
 
 def transfer_proof(store, task, request, item, remote, child):
@@ -396,13 +435,15 @@ def receipt_path(store, task, request, item):
     return store.directory(task) / "verification" / scope / f"{item}.json"
 
 
-def hashes(paths):
+def hashes(paths, store=None, task=None):
+    from tabularium.records import worktree
     result = {}
     for name in paths:
-        path = Path(name).resolve()
-        stream = path.open("rb")
+        canon = Path(name).resolve()
+        actual = Path(worktree.resolve_for_task(store, task, str(canon))).resolve() if (store is not None and task) else canon
+        stream = actual.open("rb")
         try:
-            result[str(path)] = hashlib.file_digest(stream, "sha256").hexdigest()
+            result[str(canon)] = hashlib.file_digest(stream, "sha256").hexdigest()
         finally:
             stream.close()
     return result
@@ -424,7 +465,7 @@ def status(store, task, request, item):
             return "unverified"
         if record.get("task") != task or record.get("request") != request or record.get("item") != item:
             return "unverified"
-        if record.get("hashes") != hashes(spec["paths"]):
+        if record.get("hashes") != hashes(spec["paths"], store, task):
             return "unverified"
         current = key(store, task, request, items[item - 1])
         if "requirement" not in record:
@@ -492,7 +533,10 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
                 refusal = owner.path_refusal(owner_task, name)
                 if refusal:
                     return Refused(refusal)
-        record["hashes"] = hashes(spec["paths"])
+        from tabularium.records import worktree
+        wt_info = worktree.load_info(store, task)
+        actual_paths = [worktree.resolve_for_task(store, task, p) for p in spec["paths"]]
+        record["hashes"] = hashes(spec["paths"], store, task)
         if tool == "execute_command":
             argv = [str(Path(spec["paths"][0]).resolve()) if arg == "{artifact}" else arg for arg in spec["argv"]]
             quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
@@ -500,7 +544,8 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
                       "; if (-not $?) { exit 1 }; exit $LASTEXITCODE"}
         else:
             inputs = {"path": spec["paths"][0], "limit": 36000}
-        result = agent._execute_tool_unguarded(tool, inputs, chat)
+        with worktree.activate_env(wt_info):
+            result = agent._execute_tool_unguarded(tool, inputs, chat)
         record["tool"] = tool
         record["inputs"] = inputs
         record["output"] = str(result)
@@ -508,20 +553,26 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
             if tool == "execute_command":
                 outcome = json.loads(result)
                 passed = outcome.get("exit") == 0 and outcome.get("passed") is True and outcome.get("timed_out") is False
+                if passed and record["hashes"] == hashes(spec["paths"], store, task) and _vacuous_command_probe(spec, actual_paths[0], store.directory(task) / "scratch"):
+                    passed = False
+                    record["vacuous_check"] = True
+                    record["reason"] = "Vacuous check: command exited 0 even on an empty shadow file; assert actual contents of {artifact}."
             else:
                 # Do not treat a paging header or a partial read as proof of file contents.
-                text = Path(spec["paths"][0]).read_text(encoding="utf-8")
+                text = Path(actual_paths[0]).read_text(encoding="utf-8")
                 passed = len(text) <= 36000 and result == text and spec["text"] in text
             record["status"] = "passed" if passed else "failed"
         elif isinstance(result, Failed):
             record["status"] = "failed"
-        if record["hashes"] != hashes(spec["paths"]):
+        if record["hashes"] != hashes(spec["paths"], store, task):
             record.update(status="unverified", reason="Artifact or test dependency changed during verification.")
         if record["requirement"] != key(store, task, request_id, saved_items(store, task, request_id)[item - 1]):
             record.update(status="unverified", reason="Requirement changed during verification.")
         atomic_json(path, record)
-        return json.dumps({"item": item, "status": record["status"], "record": str(path),
-                           "scope": items[item - 1]["check"]}, ensure_ascii=False)
+        payload = {"item": item, "status": record["status"], "record": str(path), "scope": items[item - 1]["check"]}
+        if record.get("reason"):
+            payload["reason"] = record["reason"]
+        return json.dumps(payload, ensure_ascii=False)
     except (OSError, ValueError, TypeError) as exc:
         return Failed(f"Verification unverified: {exc}")
     finally:
