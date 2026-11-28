@@ -34,6 +34,16 @@ class MemoryTools:
                 for i, line in enumerate(lines):
                     if query.casefold() in line.casefold():
                         indexes.update(range(max(0, i - 2), min(len(lines), i + 3)))
+                if len(indexes) < 12:
+                    from tabularium.memory.fts_index import rank_documents
+                    chunks = []
+                    step = 4
+                    for start in range(0, len(lines), step):
+                        window_text = "\n".join(lines[start:start + step + 2])
+                        if window_text.strip():
+                            chunks.append((start, window_text))
+                    for start, _ in rank_documents(chunks, query, limit=8):
+                        indexes.update(range(max(0, start - 1), min(len(lines), start + step + 2)))
                 text = "\n".join(f"{i + 1}: {lines[i]}" for i in sorted(indexes)) or "No matching memory text."
             offset, limit = max(0, int(offset)), min(24000, max(1, int(limit)))
             end = min(len(text), offset + limit)
@@ -89,7 +99,10 @@ class MemoryTools:
                               "text to rewrite, or empty, only where the method is silent, to add a ledger entry) and new (the "
                               "new text in the skill's own voice). Without the cause and the edit nothing is recorded.")
             try:
+                from tabularium.learning.learning import task_type_for
+                inferred_type = task_type_for(f"{content} {method_path} {new}")
                 shown = record_lesson(self.AGENT_DIR, chat_id, content, source or "foreground observation", method_path, old, new,
+                                      task_type=inferred_type,
                                       cause={"claim": cause, "anchor": anchor, "silent_at": silent_at, "deletes": deletes,
                                              "alternatives": alternatives or [], "siblings": siblings or []},
                                       explains=explains or [])

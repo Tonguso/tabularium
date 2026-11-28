@@ -327,7 +327,31 @@ def has_receipt(root, chat, d):
     return bool(m and (root / 'task_state' / 'background' / m.group(1)).is_dir())
 
 
-def check_explains(root, chat, key, method, explains, rewrite=True):
+def _section_key(text: str, passage: str) -> str:
+    """Nearest preceding markdown heading for `passage` inside `text`, so unrelated sections of SKILL.md do not lock each other."""
+    if not text or not passage:
+        return ""
+    idx = text.find(passage)
+    if idx < 0:
+        return ""
+    heads = list(re.finditer(r"(?m)^(#{1,3}\s+[^\n]+)", text[:idx]))
+    return heads[-1].group(1).strip() if heads else "__preamble__"
+
+
+def _proposals_conflict(method_text: str, cur_a: str, cur_b: str) -> bool:
+    if not cur_a or not cur_b:
+        return False
+    if cur_a in cur_b or cur_b in cur_a:
+        return True
+    pos_a, pos_b = method_text.find(cur_a), method_text.find(cur_b)
+    if pos_a >= 0 and pos_b >= 0:
+        end_a, end_b = pos_a + len(cur_a), pos_b + len(cur_b)
+        if max(pos_a, pos_b) < min(end_a, end_b):
+            return True
+    return _section_key(method_text, cur_a) == _section_key(method_text, cur_b)
+
+
+def check_explains(root, chat, key, method, explains, rewrite=True, current_text=""):
     """The observations this cause accounts for: open lessons of this agent about the same method, or about no method
     yet. The proposing lesson is one of them. One instance is enough when it carries a receipt; a claim with neither
     receipt nor a second instance is an observation and stays a candidate."""
@@ -344,12 +368,13 @@ def check_explains(root, chat, key, method, explains, rewrite=True):
     if len(keys) == 1 and not has_receipt(root, chat, read(root, chat, key)):
         raise ValueError('One instance without a receipt is an observation, not a cause: name the other observations '
                          'this cause explains (explains), or record it from the task or message that showed it.')
-    # A method has one pending rewrite (2026-11-14: six separate edits to one skill, two of them the same passage).
-    # A second rewrite of the same file explains the first's observations and replaces it; an addition where the
-    # method is silent is bounded by the ledger and may wait beside it.
+    # Two pending rewrites conflict only when they touch overlapping spans or the same section of the skill file
+    # (2026-11-28: a Mobilerun Portal tweak on coordinator/SKILL.md had blocked an unrelated quant-research rule).
+    method_text = method.read_text(encoding='utf-8', errors='replace') if method.is_file() else ''
     standing = [k for k, d in _lessons(root, chat, ('proposed',))
                 if k != key and k not in keys and (d.get('proposal') or {}).get('current_text')
-                and Path((d.get('proposal') or {}).get('method_path', '')).resolve() == method]
+                and Path((d.get('proposal') or {}).get('method_path', '')).resolve() == method
+                and (not current_text or _proposals_conflict(method_text, current_text, (d.get('proposal') or {}).get('current_text', '')))]
     if standing and rewrite:
         raise ValueError(f'{method.name} ({method.parent.name}) already has a pending proposal: {", ".join(standing)}. One '
                          'method, one proposal: explain its observations in this one (explains) and it replaces them, '
@@ -384,7 +409,7 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
                              'one in its place, no longer; where the method is silent, add through the ledger (silent_at).')
     cause = check_cause(method, text, cause, current_text, new_text, None if check_script else root)
     cause['file_sha256'] = _sha(method) if method.is_file() else ''
-    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or check_script)
+    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or check_script, current_text=current_text or '')
     if not check_script and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
         raise ValueError(f'The ledger of {method.name} holds {LEDGER_CAP} entries: rewrite the rule the cause anchors, '
                          'or fold proven entries into the prose first.')
@@ -801,18 +826,67 @@ TAGS = {'applied': 'APPLIED to the skill: on this task, check whether the failur
         'candidate': 'candidate, unapproved: use judgment'}
 
 
-def hints(root, chat, task_type='', limit=6):
-    """Open lessons for the next task, labelled. Applied ones first: this task is where they get checked."""
+def hints(root, chat, task_type='', limit=6, query=''):
+    """Open lessons for the next task, ranked by relevance and balanced across applied vs proposed/candidate slots."""
     rows = _lessons(root, chat, OPEN)
-    rows = [r for r in rows if not task_type or not r[1].get('task_types') or task_type in r[1].get('task_types', [])
-            or 'other' in r[1].get('task_types', [])]
+    if not rows or limit <= 0:
+        return ''
+    explicit_type = task_type if task_type and task_type != 'other' else ''
+    inferred_type = explicit_type or (task_type_for(query) if query else '')
+    if explicit_type:
+        filtered = [r for r in rows if not r[1].get('task_types') or explicit_type in r[1].get('task_types', [])
+                    or 'other' in r[1].get('task_types', [])]
+    else:
+        filtered = list(rows)
+    if not filtered and query:
+        filtered = list(rows)
+    if not filtered:
+        return ''
+    bm25_scores = {}
+    search_text = f"{inferred_type if inferred_type != 'other' else ''} {query}".strip()
+    if search_text:
+        from tabularium.memory.fts_index import rank_documents
+        docs = [
+            (k, f"{d.get('title', '')} {d.get('candidate_change', '')} {((d.get('proposal') or {}).get('method_path') or '')} {((d.get('cause') or {}).get('claim') or '')}")
+            for k, d in filtered
+        ]
+        bm25_scores = dict(rank_documents(docs, search_text, limit=max(limit * 4, 24)))
+    if query and not bm25_scores and not any(r[1].get('case_requested') for r in filtered):
+        # Foreground chat with no lexical/semantic overlap to any open lesson stays clean rather than injecting noise.
+        return ''
     order = {'applied': 0, 'proposed': 1, 'candidate': 2}
-    rows.sort(key=lambda r: (order[r[1]['status']], 0 if task_type and task_type in r[1].get('task_types', []) else 1, -r[1].get('_updated', 0)))
+
+    def sort_key(r):
+        k, d = r
+        case_req = 0 if (d['status'] == 'proposed' and d.get('case_requested')) else 1
+        rel = -bm25_scores.get(k, 0.0)
+        exact_type = 0 if (inferred_type and inferred_type in d.get('task_types', [])) else 1
+        return (case_req, rel, exact_type, order[d['status']], -d.get('_updated', 0))
+
+    applied_rows = sorted([r for r in filtered if r[1]['status'] == 'applied'], key=sort_key)
+    open_rows = sorted([r for r in filtered if r[1]['status'] in ('proposed', 'candidate')], key=sort_key)
+
+    if len(filtered) <= limit:
+        chosen = sorted(filtered, key=lambda r: (0 if (r[1]['status'] == 'proposed' and r[1].get('case_requested')) else 1,
+                                                 order[r[1]['status']], sort_key(r)))
+    else:
+        max_applied = max(1, limit // 2) if open_rows else limit
+        picked_applied = applied_rows[:max_applied]
+        rem = limit - len(picked_applied)
+        picked_open = open_rows[:rem]
+        if len(picked_applied) + len(picked_open) < limit:
+            extra = applied_rows[len(picked_applied):len(picked_applied) + (limit - len(picked_applied) - len(picked_open))]
+            picked_applied.extend(extra)
+        # Case-requested proposals always surface ahead of applied when due
+        case_due = [r for r in picked_open if r[1]['status'] == 'proposed' and r[1].get('case_requested')]
+        rest_open = [r for r in picked_open if r not in case_due]
+        chosen = case_due + picked_applied + rest_open
+
     def tag(d):
         if d['status'] == 'proposed' and d.get('case_requested'):
             return "Alex wants a case before the trial: fill the lesson's case (lesson action=case), calibrate it, then run the trial"
         return TAGS[d['status']]
-    return '\n'.join(f"- [{key}] ({tag(d)}) {d.get('candidate_change') or d.get('title')}" for key, d in rows[:limit])
+    return '\n'.join(f"- [{key}] ({tag(d)}) {d.get('candidate_change') or d.get('title')}" for key, d in chosen[:limit])
 
 
 def _grams(text):
@@ -957,10 +1031,127 @@ def digest(root, chat, limit=5):
     return '\n'.join(lines)
 
 
+def auto_check_settled(root, now=None, grace_seconds=86400):
+    """Automatically record measured `verification:<task_id>` receipts for `applied` lessons when a real task
+    runs under the edited skill file, passes completion verification, and draws zero owner corrections within
+    `grace_seconds` (default 24h). Unblocks `applied -> verified` graduation and ledger folding without manual bookkeeping."""
+    root = Path(root).resolve()
+    now = now or time.time()
+    jobs_db = root / 'task_state' / 'background' / 'jobs.sqlite3'
+    proj_db = root / 'task_state' / 'projects.sqlite3'
+    if not jobs_db.exists() or not proj_db.exists():
+        return []
+    with closing(sqlite3.connect(proj_db.as_uri() + '?mode=ro', uri=True)) as pdb:
+        if not pdb.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
+            return []
+        chats = [r[0] for r in pdb.execute("SELECT DISTINCT chat FROM records WHERE kind='lesson'").fetchall()]
+    if not chats:
+        return []
+
+    inbox_db = root / 'task_state' / 'inbox.sqlite3'
+    correction_times = []
+    if inbox_db.exists():
+        try:
+            with closing(sqlite3.connect(inbox_db.as_uri() + '?mode=ro', uri=True)) as idb:
+                correction_times = [float(r[0]) for r in idb.execute("SELECT created FROM usage_events WHERE kind='correction'").fetchall()]
+        except sqlite3.Error:
+            correction_times = []
+
+    graduated = []
+    for chat in chats:
+        applied_lessons = _lessons(root, chat, ('applied',))
+        if not applied_lessons:
+            continue
+        with closing(sqlite3.connect(jobs_db.as_uri() + '?mode=ro', uri=True)) as jdb:
+            jdb.row_factory = sqlite3.Row
+            tasks = jdb.execute(
+                "SELECT id, request, updated FROM tasks WHERE chat=? AND status='finished' AND updated<=? AND request NOT LIKE '[%' ORDER BY id DESC LIMIT 40",
+                (int(chat), now - grace_seconds),
+            ).fetchall()
+            passed_tasks = []
+            for t in tasks:
+                ev = jdb.execute("SELECT data FROM events WHERE task=? ORDER BY id DESC LIMIT 1", (int(t['id']),)).fetchone()
+                if not ev or not ev[0]:
+                    continue
+                try:
+                    verdict = json.loads(ev[0])
+                except ValueError:
+                    continue
+                if not verdict.get('passed'):
+                    continue
+                t_end = float(t['updated'])
+                if any(t_end <= ct <= t_end + grace_seconds for ct in correction_times):
+                    continue
+                passed_tasks.append((int(t['id']), t_end))
+
+        if not passed_tasks:
+            continue
+
+        for key, d in applied_lessons:
+            app = d.get('applied') or {}
+            mpath = Path(app.get('method_path') or '')
+            applied_at = float(app.get('at') or 0)
+            if not mpath.is_file():
+                continue
+            current_sha = _sha(mpath)
+            mtext = mpath.read_text(encoding='utf-8', errors='replace')
+            prop_new = ((d.get('proposal') or {}).get('new_text') or '').strip()
+            still_present = (
+                (f"- [{key}]" in mtext) if app.get('entry')
+                else (current_sha == app.get('method_sha256') or (bool(prop_new) and prop_new in mtext))
+            )
+            if not still_present:
+                continue
+            already_tasks = {c.get('task') for c in checks_of(d) if not c.get('judgement')}
+            is_root_skill = (mpath.resolve() == (root / 'SKILL.md').resolve())
+            skill_folder_name = mpath.parent.name.lower()
+
+            for tid, t_end in passed_tasks:
+                if t_end <= applied_at or tid in already_tasks:
+                    continue
+                touched = is_root_skill
+                if not touched:
+                    act_dir = root / 'task_state' / 'background' / str(tid) / 'task_state' / 'actions'
+                    if act_dir.is_dir():
+                        for ap in act_dir.glob('*.json'):
+                            try:
+                                raw = ap.read_text(encoding='utf-8', errors='replace').lower()
+                            except OSError:
+                                continue
+                            if skill_folder_name in raw or mpath.name.lower() in raw or (skill_folder_name == 'work-delegation' and '"tool": "delegate"' in raw):
+                                touched = True
+                                break
+                if touched:
+                    try:
+                        out = record_check(
+                            root,
+                            chat,
+                            key,
+                            True,
+                            f"Auto-verified on finished task #{tid} (passed completion checks, 0 owner corrections within {int(grace_seconds // 3600)}h).",
+                            task=tid,
+                            receipt=f"verification:{tid}",
+                            method_sha=current_sha,
+                        )
+                        graduated.append((key, tid, out.get('status')))
+                        break
+                    except ValueError:
+                        continue
+    return graduated
+
+
 def task_type_for(request):
-    text = request.casefold()
+    text = str(request or '').casefold()
     if any(w in text for w in ('basket', '篮子', 'workbook')):
         return 'basket_verification' if any(w in text for w in ('verify', 'verification', 'critique')) else 'basket_build'
-    if any(w in text for w in ('implement', 'debug', 'code', 'fix', 'refactor')): return 'engineering'
-    if any(w in text for w in ('research', 'sources', 'evidence', '研究')): return 'research'
+    if any(w in text for w in ('signal', 'backtest', 'ic ', 'pnl', 'ohlcv', '因子', '回测', '单边', '爆发', '动量')):
+        return 'quant_research'
+    if any(w in text for w in ('implement', 'debug', 'code', 'fix', 'refactor', 'worktree', 'pytest', 'unittest')):
+        return 'engineering'
+    if any(w in text for w in ('ppt', 'slide', 'powerpoint', '述职', '幻灯片')):
+        return 'presentation'
+    if any(w in text for w in ('delegate', 'brief', 'librarian', 'engineer')):
+        return 'delegation'
+    if any(w in text for w in ('research', 'sources', 'evidence', 'literature', '研究', '文献', '调研')):
+        return 'research'
     return 'other'

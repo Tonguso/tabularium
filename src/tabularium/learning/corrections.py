@@ -153,6 +153,39 @@ def start_failure(agent, chat, title, evidence, now=None):
     return len(items)
 
 
+def queue_specialist_diagnosis(specialist_dir, chat, request_id: str, critique: str, worker_task_id: int = 0, now=None):
+    """Backward critique pass (TextGrad-style): when Cato rejects critical items or requests rework on a specialist
+    delivery, queue a quiet diagnosis on that specialist (`librarian` or `engineer`) so its own `corrections.flush`
+    worker inspects the trace and proposes a skill edit or deterministic `checks/*.py` validator."""
+    from pathlib import Path
+    from tabularium.core.roster import ROLES
+    spec_root = Path(specialist_dir).resolve()
+    role = ROLES.get(spec_root.name)
+    if role is not None and not role.learns:
+        return None
+    path = spec_root / "task_state" / "corrections_pending.json"
+    try:
+        pending = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pending = {}
+    items = pending.setdefault(str(chat), [])
+    title = f"Delegation {request_id}" + (f" (worker task #{worker_task_id})" if worker_task_id else "") + " required rework / failed critical acceptance"
+    if any(i.get("words") == title and i.get("before") == critique[:1500] for i in items):
+        return len(items)
+    trace_hint = ""
+    if worker_task_id:
+        trace_hint = f"\nInspect worker records under {spec_root / 'task_state' / 'background' / str(worker_task_id)} (checkpoint.json, result.txt, task_state/actions/*.json)."
+    items.append({
+        "words": title,
+        "before": (str(critique)[:1300] + trace_hint)[:1500],
+        "at": now or time.time(),
+        "kind": "failure",
+    })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, pending)
+    return len(items)
+
+
 def flush(agent, now=None):
     """Start one diagnosis for each chat whose thread of corrections has gone quiet. Called every minute by the
     engine's worker loop. A diagnosis already active for the chat takes the new corrections as a steer instead.

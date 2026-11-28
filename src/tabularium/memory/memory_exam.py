@@ -22,7 +22,7 @@ EXAM_ITEMS = 10           # questions asked
 EXAM_POOL = 30            # candidate messages sampled; the examiner skips the ones with nothing to remember
 MIN_CHARS, MAX_CHARS = 40, 600
 EXAMINER_ALIAS = "haiku"
-EXAM_TOOLS = ("read_memory",)   # the only tool that exists during the exam; the conversation archive does not
+EXAM_TOOLS = ("read_memory",)   # the only tool that exists during the exam, so consolidation trials measure memory.md itself
 
 EXAMINER_SYSTEM = ("You write and grade short memory tests for a personal assistant. Alex is the assistant's owner. "
                    "Answer only with the JSON asked for, nothing else.")

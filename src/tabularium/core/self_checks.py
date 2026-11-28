@@ -82,6 +82,16 @@ class SelfChecks:
                 dockets.flush(self)
             except Exception as exc:
                 print(f"[dockets] flush error: {type(exc).__name__}: {exc}")
+            try:
+                from tabularium.memory import fact_extractor  # quiet-period sourced-fact capture (2026-11-28)
+                fact_extractor.flush(self)
+            except Exception as exc:
+                print(f"[fact_extractor] flush error: {type(exc).__name__}: {exc}")
+            try:
+                from tabularium.learning import learning as _learning
+                _learning.auto_check_settled(self.AGENT_DIR)  # automatic post-task lesson verification receipts
+            except Exception as exc:
+                print(f"[lesson_autocheck] flush error: {type(exc).__name__}: {exc}")
             flag = self.AGENT_DIR / "task_state" / "memory_trial_requested"     # consolidation trial (2026-10-20)
             if flag.exists():
                 flag.unlink(missing_ok=True)

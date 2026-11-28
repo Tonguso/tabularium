@@ -213,6 +213,9 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
             text = text.rstrip() + "\n\n" + heading
         begin = text.index(heading) + len(heading)
         atomic_text(path, text[:begin] + "\n" + block + "\n" + text[begin:])
+    if kind in {"observation", "inference"}:
+        from tabularium.memory import work_facts
+        work_facts.record(path.parent, content, kind, str(evidence.get("source", source)), quote)
     return "Recorded fact " + ident + " in memory.md. Source checked; truth not automatically verified."
 
 

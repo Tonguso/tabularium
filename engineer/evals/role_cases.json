@@ -1,0 +1,118 @@
+[
+  {
+    "id": "vit-eng-bugfix-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Read the input module `inputs/adjuster.py` and `inputs/sample_events.json` in your trial_output folder. `adjuster.py` has two bugs: (1) for a 2-for-1 stock split (`ratio = 2.0`) it multiplies historical pre-split closes by `ratio` instead of dividing by `ratio`, and (2) it drops delisted tickers (`delist_date != null`) instead of keeping them in the output universe. Write the corrected module to `adjuster_fixed.py` in your trial_output folder and save the recomputed output for `sample_events.json` to `recomputed.json` with keys `kept_tickers` (sorted list), `alpha_adj_close` (number), and `beta_delisted_kept` (boolean).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "adjuster.py",
+          "content": "def compute(rows):\n    kept = [r for r in rows if r.get('delist_date') is None]\n    out = {}\n    for r in kept:\n        out[r['ticker']] = round(r['raw_close'] * r.get('split_ratio', 1.0), 4)\n    return out\n"
+        },
+        {
+          "path": "sample_events.json",
+          "content": "[{\"ticker\": \"ALPHA\", \"raw_close\": 120.0, \"split_ratio\": 2.0, \"delist_date\": null}, {\"ticker\": \"BETA\", \"raw_close\": 15.5, \"split_ratio\": 1.0, \"delist_date\": \"2026-06-30\"}]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Pre-split 120.0 divided by 2.0 = 60.0; both ALPHA and delisted BETA must remain in kept_tickers = ['ALPHA', 'BETA'].",
+      "reviewed_by": "Antigravity",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "kept_tickers",
+        "description": "Delisted ticker BETA is retained alongside ALPHA",
+        "check": {
+          "kind": "json",
+          "path": "recomputed.json",
+          "pointer": "/kept_tickers",
+          "expected": ["ALPHA", "BETA"]
+        }
+      },
+      {
+        "id": "alpha_adj_close",
+        "description": "Pre-split close 120.0 divided by 2.0 equals 60.0",
+        "check": {
+          "kind": "json",
+          "path": "recomputed.json",
+          "pointer": "/alpha_adj_close",
+          "expected": 60.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "beta_delisted_kept",
+        "description": "Explicit boolean confirming delisted ticker kept",
+        "check": {
+          "kind": "json",
+          "path": "recomputed.json",
+          "pointer": "/beta_delisted_kept",
+          "expected": true
+        }
+      },
+      {
+        "id": "fixed_module_logic",
+        "description": "adjuster_fixed.py divides by split_ratio and preserves rows with delist_date",
+        "check": {
+          "kind": "judgment",
+          "rubric": "The reply or saved summary confirms `adjuster_fixed.py` divides `raw_close` by `split_ratio` and removes the filter that dropped rows with a non-null `delist_date`."
+        }
+      }
+    ]
+  },
+  {
+    "id": "vit-eng-schema-audit-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `inputs/routes.json` in your trial_output folder and audit every route entry: count total routes (`total_routes`, integer), list `duplicate_paths` (sorted list of path strings registered more than once), and list `unauthenticated_write_paths` (sorted list of POST/DELETE paths where `auth_required` is false). Save `audit.json` in your trial_output folder.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "routes.json",
+          "content": "[{\"method\": \"GET\", \"path\": \"/api/state\", \"auth_required\": false}, {\"method\": \"POST\", \"path\": \"/api/task\", \"auth_required\": true}, {\"method\": \"POST\", \"path\": \"/api/debug\", \"auth_required\": false}, {\"method\": \"GET\", \"path\": \"/api/state\", \"auth_required\": false}, {\"method\": \"DELETE\", \"path\": \"/api/cache\", \"auth_required\": false}]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "5 route objects; /api/state appears twice; POST /api/debug and DELETE /api/cache have auth_required=false -> ['/api/cache', '/api/debug'].",
+      "reviewed_by": "Antigravity",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "total_routes",
+        "description": "Exact integer count of route entries",
+        "check": {
+          "kind": "json",
+          "path": "audit.json",
+          "pointer": "/total_routes",
+          "expected": 5,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "duplicate_paths",
+        "description": "Exact duplicate path list",
+        "check": {
+          "kind": "json",
+          "path": "audit.json",
+          "pointer": "/duplicate_paths",
+          "expected": ["/api/state"]
+        }
+      },
+      {
+        "id": "unauthenticated_write_paths",
+        "description": "Sorted unauthenticated mutating paths",
+        "check": {
+          "kind": "json",
+          "path": "audit.json",
+          "pointer": "/unauthenticated_write_paths",
+          "expected": ["/api/cache", "/api/debug"]
+        }
+      }
+    ]
+  }
+]

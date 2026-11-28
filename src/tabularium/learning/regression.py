@@ -190,10 +190,16 @@ def cases_path(agent_root):
 
 
 def load_cases(agent_root):
-    """All roles share the same reviewed synthetic benchmark; historical candidates are not answer keys."""
+    """Shared synthetic benchmark, plus approved lesson cases and optional role-specific `evals/role_cases.json`."""
     cases = json.loads(BENCHMARK.read_text(encoding="utf-8"))
     from tabularium.learning import lesson_cases   # cases the owner approved from this agent's lessons (2026-10-26)
     cases = cases + lesson_cases.approved_cases(agent_root)
+    role_path = Path(agent_root) / "evals" / "role_cases.json"
+    if role_path.is_file():
+        role_cases = json.loads(role_path.read_text(encoding="utf-8"))
+        if isinstance(role_cases, list):
+            seen_ids = {c["id"] for c in cases}
+            cases = cases + [c for c in role_cases if c.get("id") not in seen_ids]
     for case in cases:
         validate_case(case)
     return cases

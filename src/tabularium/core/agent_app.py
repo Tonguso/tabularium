@@ -603,10 +603,53 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
                 gate = self._background.delivery_block(int(self.BACKGROUND_TASK_ID))
                 if gate:
                     return gate
+        if (self.BACKGROUND_TASK_ID and getattr(self.config.role, "delegates", False)
+                and name in ("web_search", "web_fetch", "browser_navigate")):
+            solo_block = self._coordinator_solo_search_refusal(int(self.BACKGROUND_TASK_ID))
+            if solo_block:
+                return solo_block
         # No budget line on every tool result: run_turn already delivers the notice once per turn, and the
         # per-result copy only added ~300 characters per call and hid identical failures from the guard.
         from tabularium.records import worktree
         return self._execute_tool_impl(name, worktree.remap_inputs(inputs), chat_id)
+
+    def _coordinator_solo_search_refusal(self, task_id: int):
+        """Enforce multi-agent delegation in code when the coordinator runs >6 solo web/browser calls without Cal."""
+        from tabularium.records.task_decisions import record_only
+        try:
+            task = self._background.get(task_id)
+            folder = self._background.directory(task_id)
+            ctx_path = folder / "context.json"
+            ctx = json.loads(ctx_path.read_text(encoding="utf-8")) if ctx_path.exists() else {}
+            if record_only(task.get("request", ""), ctx):
+                return None
+            if any(d.get("agent") == "cal" for d in self._background.delegations(task_id)):
+                return None
+            cp_path = folder / "checkpoint.json"
+            cp = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.exists() else {}
+            cp_parts = [cp.get("note"), cp.get("completed"), cp.get("next_action"), cp.get("done_when"), *(cp.get("plan") or [])]
+            cp_text = " ".join(str(x or "") for x in cp_parts).lower()
+            if "solo:" in cp_text:
+                return None
+            actions_dir = folder / "task_state" / "actions"
+            count = 0
+            if actions_dir.is_dir():
+                for p in actions_dir.glob("*.json"):
+                    try:
+                        rec = json.loads(p.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if rec.get("status") == "finished" and rec.get("tool") in ("web_search", "web_fetch", "browser_navigate"):
+                        count += 1
+            if count >= 6:
+                return Refused(
+                    f"Coordinator solo-search limit reached ({count} web/browser calls on task #{task_id} with no Callimachus delegation). "
+                    "Delegate multi-source reading to Callimachus via delegate(agent='cal', action='submit', ...), "
+                    "or record task_checkpoint(next_action='solo: <why direct probing is cheaper than Cal>') for a bounded single-source check."
+                )
+        except Exception:
+            return None
+        return None
 
     def _execute_tool_impl(self, name: str, inputs: dict, chat_id: int) -> str:
         answered = self.dispatch_extra(name, inputs, chat_id)

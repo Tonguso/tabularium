@@ -169,7 +169,7 @@ def current_context(root, include_working=True):
     prefix=text.split(MARKER)[0] if MARKER in text else text.split('## Detail')[0]
     core=without_state(prefix,policy=True).strip()
     # Sourced facts below the detail marker are otherwise invisible at session start.
-    facts=[]
+    prefs, decisions = [], []
     today=datetime.now().strftime('%Y-%m-%d')
     current=current_facts(text)
     for match in re.finditer(r'(?ms)^### Fact ([0-9a-f]+)\n```json\n(.*?)\n```',current):
@@ -177,9 +177,14 @@ def current_context(root, include_working=True):
         except ValueError: continue
         if record.get('valid_from') and record['valid_from']>today: continue
         if record.get('valid_to') and record['valid_to']<today: continue
+        src=record.get('evidence',{}).get('source','source unknown')
+        line=f"- {record['content']} [fact {match.group(1)}; {src}]"
         if record.get('kind') == 'user_preference':
-            facts.append(f"- {record['content']} [fact {match.group(1)}; {record.get('evidence',{}).get('source','source unknown')}]")
-    if facts: core+='\n\n## Sourced preferences\n'+'\n'.join(facts)
+            prefs.append(line)
+        elif record.get('kind') == 'user_decision':
+            decisions.append(line)
+    if prefs: core+='\n\n## Sourced preferences\n'+'\n'.join(prefs)
+    if decisions: core+='\n\n## Sourced decisions\n'+'\n'.join(decisions)
     return core + ('\n\n' + WorkingMemory(root).render() if include_working else '')
 
 def read_view(root):

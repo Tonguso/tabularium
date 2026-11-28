@@ -51,6 +51,19 @@ class ConversationRecall:
                 said_at TEXT, date_kind TEXT, text TEXT, source TEXT, recorded_at REAL)""")
             db.execute("CREATE INDEX IF NOT EXISTS recall_date ON messages(chat,said_at)")
             db.execute("CREATE TABLE IF NOT EXISTS imported(source TEXT PRIMARY KEY, stamp TEXT)")
+            db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(msg_id UNINDEXED, body, tokenize='unicode61')")
+
+    def _sync_fts(self, db):
+        """Sync any messages rows not yet indexed in `messages_fts` (covers direct SQL inserts in tests too)."""
+        from tabularium.memory.fts_index import index_text
+        missing = db.execute(
+            "SELECT id, text FROM messages WHERE id > COALESCE((SELECT MAX(CAST(msg_id AS INTEGER)) FROM messages_fts), 0) ORDER BY id"
+        ).fetchall()
+        if missing:
+            db.executemany(
+                "INSERT INTO messages_fts(msg_id, body) VALUES (?, ?)",
+                [(int(r["id"]), index_text(r["text"] or "")) for r in missing],
+            )
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -156,21 +169,60 @@ class ConversationRecall:
         if speaker:
             where.append("speaker=?"); args.append(speaker)
         scope, scope_args = list(where), list(args)
-        scores = []
-        score_args = []
-        if terms:
-            where.append("(" + " OR ".join("instr(lower(text),?)>0" for _ in terms) + ")")
-            args.extend(terms)
-            scores = ["CASE WHEN instr(lower(text),?)>0 THEN 1 ELSE 0 END" for _ in terms]
-            score_args = terms
-        # ponytail: local substring scoring; add FTS if the measured archive size makes this slow.
-        sql = "SELECT *, " + ("+".join(scores) or "0") + " AS score FROM messages WHERE " + " AND ".join(where)
-        sql += " ORDER BY score DESC,said_at DESC,id DESC LIMIT ? OFFSET ?"
         db = self.connect()
         fallback = False
         try:
+            with db:
+                self._sync_fts(db)
             bounds = [min(30, max(3, int(limit)*3)), max(0, int(offset))]
-            rows = [dict(r) for r in db.execute(sql, score_args+args+bounds)]
+            rows = []
+            if terms:
+                from tabularium.memory.fts_index import fts_match_expr, query_tokens
+                fts_tokens = list(dict.fromkeys(query_tokens(" ".join(terms), max_terms=48) + [t for t in terms if len(t) >= 2]))[:48]
+                expr = fts_match_expr(fts_tokens)
+                if expr:
+                    m_where = ["m." + w for w in where]
+                    fts_sql = (
+                        "SELECT m.*, -bm25(messages_fts) AS score FROM messages_fts "
+                        "JOIN messages m ON m.id = CAST(messages_fts.msg_id AS INTEGER) "
+                        "WHERE messages_fts MATCH ? AND " + " AND ".join(m_where) +
+                        " ORDER BY bm25(messages_fts), m.said_at DESC, m.id DESC LIMIT ? OFFSET ?"
+                    )
+                    try:
+                        cand_rows = [dict(r) for r in db.execute(fts_sql, [expr] + args + [max(bounds[0], 40), bounds[1]])]
+                        if cand_rows:
+                            from tabularium.memory.fts_index import doc_tokens
+                            import math
+                            total_n = max(len(cand_rows), db.execute("SELECT COUNT(*) FROM messages WHERE chat=?", (str(chat),)).fetchone()[0])
+                            avgdl = sum(max(1, len(r.get("text") or "")) for r in cand_rows) / len(cand_rows)
+                            df_map = {}
+                            for t in fts_tokens:
+                                c = db.execute("SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?", (f'"{t.replace(chr(34), "")}"',)).fetchone()[0]
+                                if c > 0:
+                                    df_map[t] = math.log(1.0 + (total_n - c + 0.5) / (c + 0.5))
+                            for r in cand_rows:
+                                dtoks = doc_tokens(r.get("text") or "")
+                                dl = max(1, len(r.get("text") or ""))
+                                tf_counts = {}
+                                for tok in dtoks:
+                                    if tok in df_map:
+                                        tf_counts[tok] = tf_counts.get(tok, 0) + 1
+                                r["score"] = round(sum(df_map[tok] * (tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * dl / avgdl)) for tok, tf in tf_counts.items()), 4)
+                            cand_rows.sort(key=lambda r: (-r["score"], r.get("said_at") or "", int(r.get("id") or 0)), reverse=False)
+                            # Fix secondary tie-break descending on said_at and id
+                            cand_rows.sort(key=lambda r: (r["score"], r.get("said_at") or "", int(r.get("id") or 0)), reverse=True)
+                            rows = cand_rows[:bounds[0]]
+                    except sqlite3.Error:
+                        rows = []
+                if not rows:
+                    sub_where = list(where) + ["(" + " OR ".join("instr(lower(text),?)>0" for _ in terms) + ")"]
+                    scores = ["CASE WHEN instr(lower(text),?)>0 THEN 1 ELSE 0 END" for _ in terms]
+                    sql = "SELECT *, " + "+".join(scores) + " AS score FROM messages WHERE " + " AND ".join(sub_where)
+                    sql += " ORDER BY score DESC,said_at DESC,id DESC LIMIT ? OFFSET ?"
+                    rows = [dict(r) for r in db.execute(sql, terms + args + terms + bounds)]
+            else:
+                sql = "SELECT *, 0 AS score FROM messages WHERE " + " AND ".join(where) + " ORDER BY said_at DESC,id DESC LIMIT ? OFFSET ?"
+                rows = [dict(r) for r in db.execute(sql, args + bounds)]
             if terms and not rows:
                 fallback = True
                 recent_sql = "SELECT *,0 AS score FROM messages WHERE " + " AND ".join(scope)

@@ -103,15 +103,69 @@ def path_refusal(agent, card, output_path='', *texts):
 # must make that call, not delegate by reflex. So the call is written down and priced.
 
 
-def append_lesson(request_id, agent, lesson, items_unmet):
-    """Counter-examples accumulate where Cato reads before writing the next brief."""
-    BRIEFS.mkdir(parents=True, exist_ok=True)
-    path = BRIEFS / 'lessons.md'
+def append_lesson(request_id, agent, lesson, items_unmet, briefs_dir=None):
+    """Counter-examples accumulate where Cato reads before writing the next brief (deduplicated by request_id)."""
+    base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / 'lessons.md'
+    header = '# Brief lessons (written by Cato at acceptance when a critical item was not met)\n\n'
+    new_line = f"- {time.strftime('%Y-%m-%d')} {agent} {request_id} (unmet items {items_unmet}): {' '.join(str(lesson).split())}"
     if not path.exists():
-        path.write_text('# Brief lessons (written by Cato at acceptance when a critical item was not met)\n\n', encoding='utf-8')
-    with path.open('a', encoding='utf-8') as handle:
-        handle.write(f"- {time.strftime('%Y-%m-%d')} {agent} {request_id} (unmet items {items_unmet}): {lesson.strip()}\n")
+        path.write_text(header + new_line + '\n', encoding='utf-8')
+        return path
+    existing = path.read_text(encoding='utf-8').splitlines()
+    kept = []
+    replaced = False
+    needle = f" {request_id} "
+    for line in existing:
+        if line.startswith('- ') and needle in line:
+            if not replaced:
+                kept.append(new_line)
+                replaced = True
+        else:
+            kept.append(line)
+    if not replaced:
+        kept.append(new_line)
+    path.write_text('\n'.join(kept).rstrip('\n') + '\n', encoding='utf-8')
     return path
+
+
+def retrieve_brief_guidance(agent: str, task_type: str, query: str, briefs_dir=None) -> str:
+    """Contrastive retrieval (ExpeL-style): 1 closest accepted brief exemplar + up to 2 matching failure lessons."""
+    from tabularium.memory.fts_index import rank_documents
+    base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
+    search_q = f"{agent} {task_type} {query}".strip()
+    blocks = []
+
+    lessons_path = base / 'lessons.md'
+    if lessons_path.is_file():
+        l_docs = []
+        for idx, line in enumerate(lessons_path.read_text(encoding='utf-8', errors='replace').splitlines()):
+            if line.startswith('- ') and f" {agent} " in line:
+                l_docs.append((idx, line))
+        ranked_l = rank_documents(l_docs, search_q, limit=2)
+        if ranked_l:
+            picked = [dict(l_docs)[idx] for idx, _ in ranked_l]
+            blocks.append("Past brief pitfalls to avoid:\n" + "\n".join(picked))
+
+    acc_dir = base / 'accepted'
+    if acc_dir.is_dir():
+        a_docs = []
+        for p in sorted(acc_dir.glob('*.md'))[-60:]:
+            try:
+                txt = p.read_text(encoding='utf-8', errors='replace')
+            except OSError:
+                continue
+            if f"agent: {agent}" in txt:
+                a_docs.append((p.name, txt[:1500]))
+        ranked_a = rank_documents(a_docs, search_q, limit=1)
+        if ranked_a:
+            name = ranked_a[0][0]
+            body = dict(a_docs)[name]
+            snippet = "\n".join(body.splitlines()[:12])[:650]
+            blocks.append(f"Closest accepted brief exemplar ({name}):\n{snippet}")
+
+    return "\n\n".join(blocks)
 
 
 def save_exemplar(row, kind='accepted'):

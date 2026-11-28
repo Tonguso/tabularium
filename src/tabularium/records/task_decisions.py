@@ -397,6 +397,28 @@ def completion_evidence(store, ident, result, context, checkpoint):
     reasons, items = [], []
     benchmark = (context.get("eval") or {}).get("benchmark")
     if record_only(task["request"], context) and not benchmark:
+        docket_key = context.get("docket")
+        if docket_key:
+            from tabularium.learning import dockets as _dockets, learning as _learning
+            try:
+                doc = _dockets.read(store.agent_dir, task["chat"], docket_key)
+                has_prop = any(
+                    set(_dockets.members_of(doc)) & set(d.get("explains") or [k])
+                    for k, d in _learning._lessons(store.agent_dir, task["chat"], ("proposed", "applied", "verified"))
+                )
+                if doc.get("status") != "closed" and (doc.get("unreviewed") or doc.get("members")) and not has_prop:
+                    return dict(
+                        passed=False,
+                        verdict="unverified",
+                        reasons=[
+                            f"Method review {docket_key} has no proposal or closure for its observations (members={doc.get('members')}, unreviewed={doc.get('unreviewed')}): "
+                            f"confirm common-cause members with lesson(action='group', docket='{docket_key}', ...) and propose "
+                            f"one skill edit via lesson(action='propose', ...), or exclude unrelated observations with lesson(action='ungroup', ...)."
+                        ],
+                        items=[],
+                    )
+            except ValueError:
+                pass
         return dict(passed=False, verdict="recorded", reasons=["Record saved; not verified task completion."], items=[])
     if getattr(result, "task_outcome", "none") != "completed" or not getattr(result, "complete", False):
         reasons.append("The worker did not declare a complete result.")

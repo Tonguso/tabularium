@@ -13,7 +13,7 @@ waiting for. The framework's one rule: no part of the system believes what anoth
 claim of work started, a question asked, a file delivered or a check passed is a record the runtime wrote and can
 read back, or it did not happen.
 
-It is the code behind a working system: four agents, five weeks of daily use, more than 850 offline tests. The design and the
+It is the code behind a working system: four agents, six weeks of daily use, nearly 1,000 offline tests. The design and the
 failures that produced it are in the white paper: [docs/WHITEPAPER.md](docs/WHITEPAPER.md).
 
 ![One agent process and what surrounds it](docs/figures/fig1-machine.svg)

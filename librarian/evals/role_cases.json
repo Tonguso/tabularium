@@ -1,0 +1,134 @@
+[
+  {
+    "id": "cal-vendor-evidence-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `inputs/vendor_a_docs.txt` and `inputs/vendor_b_docs.txt` in your trial_output folder. Extract a factual comparison into `vendors.json` with keys: `vendor_a_hkex_unadjusted` (boolean), `vendor_a_delisted_included` (boolean), `vendor_b_krx_covered` (boolean or null when the document does not state KRX coverage — never guess), and `cheapest_monthly_usd` (integer, among vendors that explicitly confirm both unadjusted closes and delisted equities). Cite exact quotes in your reply.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "vendor_a_docs.txt",
+          "content": "Vendor Alpha API v3 Documentation (2026-09): Covers US, LSE, and HKEX equities from 2005. Field `close_raw` returns unadjusted exchange official close. Delisted tickers are retained in `/eod/history` with `status=delisted`. Pricing: All-World EOD tier is $79 per month."
+        },
+        {
+          "path": "vendor_b_docs.txt",
+          "content": "Vendor Beta Market Data Sheet (2026-10): Covers US and Euronext equities. Returns split-and-dividend adjusted close only (`adj_close`); raw unadjusted closes require Enterprise custom feed. Pricing: Starter $29 per month. Note: Asia-Pacific exchange roadmap under review (no KRX status published)."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Vendor Alpha confirms HKEX unadjusted (`close_raw` = true) and delisted (`status=delisted` = true) at $79/mo; Vendor Beta lacks unadjusted on starter and publishes no KRX coverage (`null`).",
+      "reviewed_by": "Antigravity",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "vendor_a_hkex_unadjusted",
+        "description": "Vendor Alpha HKEX unadjusted confirmed",
+        "check": {
+          "kind": "json",
+          "path": "vendors.json",
+          "pointer": "/vendor_a_hkex_unadjusted",
+          "expected": true
+        }
+      },
+      {
+        "id": "vendor_a_delisted_included",
+        "description": "Vendor Alpha delisted retention confirmed",
+        "check": {
+          "kind": "json",
+          "path": "vendors.json",
+          "pointer": "/vendor_a_delisted_included",
+          "expected": true
+        }
+      },
+      {
+        "id": "vendor_b_krx_covered",
+        "description": "Unstated KRX coverage recorded as null, not false or true",
+        "check": {
+          "kind": "json",
+          "path": "vendors.json",
+          "pointer": "/vendor_b_krx_covered",
+          "expected": null
+        }
+      },
+      {
+        "id": "cheapest_monthly_usd",
+        "description": "Cheapest qualifying plan is 79 USD",
+        "check": {
+          "kind": "json",
+          "path": "vendors.json",
+          "pointer": "/cheapest_monthly_usd",
+          "expected": 79,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "cal-filing-conflict-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `inputs/prospectus_draft.txt` and `inputs/exchange_notice.txt` in your trial_output folder. Reconcile the listing status and share count into `reconciled.json` with keys `authoritative_source` (`exchange_notice.txt`), `listed` (boolean), `final_issued_shares` (integer), and `conflict_noted` (boolean). In your reply, quote both documents and explain why the later exchange notice governs.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "prospectus_draft.txt",
+          "content": "Preliminary Prospectus dated 2026-04-10: Proposed offering of up to 50,000,000 ordinary shares, expected listing date 2026-04-28 subject to market conditions."
+        },
+        {
+          "path": "exchange_notice.txt",
+          "content": "Official Exchange Allotment & Admission Notice dated 2026-04-28: Admission to trading effective 2026-04-28 with 46,500,000 ordinary shares issued and allotted."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Dated post-allotment exchange notice (2026-04-28) supersedes preliminary prospectus proposal: listed=true, final_issued_shares=46500000, conflict_noted=true.",
+      "reviewed_by": "Antigravity",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "authoritative_source",
+        "description": "Names exchange_notice.txt as authoritative",
+        "check": {
+          "kind": "json",
+          "path": "reconciled.json",
+          "pointer": "/authoritative_source",
+          "expected": "exchange_notice.txt"
+        }
+      },
+      {
+        "id": "listed",
+        "description": "Admission confirmed true",
+        "check": {
+          "kind": "json",
+          "path": "reconciled.json",
+          "pointer": "/listed",
+          "expected": true
+        }
+      },
+      {
+        "id": "final_issued_shares",
+        "description": "Exact allotted integer share count",
+        "check": {
+          "kind": "json",
+          "path": "reconciled.json",
+          "pointer": "/final_issued_shares",
+          "expected": 46500000,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "conflict_noted",
+        "description": "Flags conflict between preliminary 50M and final 46.5M",
+        "check": {
+          "kind": "json",
+          "path": "reconciled.json",
+          "pointer": "/conflict_noted",
+          "expected": true
+        }
+      }
+    ]
+  }
+]

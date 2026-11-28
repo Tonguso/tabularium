@@ -268,11 +268,22 @@ def due(root, chat, store, now=None):
             continue
         reviews = docket.get("reviews") or []
         if reviews:
+            last_status = "unknown"
             try:
-                settled = store.get(reviews[-1]["task"])["status"] not in ACTIVE
+                last_status = store.get(reviews[-1]["task"])["status"]
+                settled = last_status not in ACTIVE
             except Exception:
                 settled = True
-            if not settled or _proposed_since(root, chat, docket, reviews[-1]["at"]) < THRESHOLD:
+            now_ts = now or time.time()
+            # If the worker ended in needs_attention / interrupted leaving unreviewed items untouched, allow 1 retry after 1h.
+            retryable = (
+                settled
+                and last_status in ("needs_attention", "interrupted")
+                and bool(docket.get("unreviewed"))
+                and len(reviews) < 2
+                and (now_ts - float(reviews[-1].get("at") or 0)) >= 3600
+            )
+            if not settled or (not retryable and _proposed_since(root, chat, docket, reviews[-1]["at"]) < THRESHOLD):
                 continue
         out.append((key, docket))
     return out

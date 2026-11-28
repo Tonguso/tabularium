@@ -215,6 +215,16 @@ class CatoApp(AgentApp):
                 self._background.record_lesson(request_id, brief_lesson.strip())
                 _contract.append_lesson(request_id, (card or {}).get("agent", agent), brief_lesson, critical_unmet)
                 card = self._background.scorecard(request_id)
+                if resolved_worker:
+                    from tabularium.learning import corrections as _corr
+                    unmet_detail = "; ".join(f"item {v['item']}: {v.get('evidence', '')}" for v in verdicts if v.get('verdict') == 'not_met')
+                    _corr.queue_specialist_diagnosis(
+                        resolved_worker[0].agent_dir,
+                        chat_id,
+                        request_id,
+                        f"Accepted with unmet critical items {provisional_unmet}. Reviewer findings: {unmet_detail}. Brief note: {brief_lesson.strip()}",
+                        worker_task_id=int(resolved_worker[1]),
+                    )
             elif not unmet and card and not card.get("reworks"):
                 _contract.save_exemplar(card, "accepted")       # first pass, all critical met: a worked example for next time
             if critical_unmet:
@@ -294,6 +304,14 @@ class CatoApp(AgentApp):
                     return "Vit submit needs allowed_paths (scoped absolute paths)."
                 request.update(allowed_paths=list(allowed_paths), acceptance_criteria=output)
             request.update(fields or {})
+            try:
+                from tabularium.memory import work_facts
+                shared_block = work_facts.format_block(self.AGENT_DIR, f"{purpose} {brief} {output_path}", limit=4)
+                if shared_block:
+                    request["scope"] += "\n\n" + shared_block
+            except Exception:
+                pass
+            prior_guidance = _contract.retrieve_brief_guidance(agent, task_type, f"{purpose} {brief}")
             if inputs_from:
                 if not isinstance(inputs_from, list) or not all(isinstance(u, str) and u.strip() for u in inputs_from):
                     return "inputs_from must be a list of upstream request_id strings."
@@ -413,8 +431,24 @@ class CatoApp(AgentApp):
         if action == "submit":
             self._background.record_submission(request_id, target, agent, task_type, budget_tokens, completion_items, brief=request,
                                                reason=delegation_reason, direct_cost=int(direct_cost_tokens or 0))
+            if prior_guidance:
+                response["prior_brief_guidance"] = prior_guidance
         elif action == "rework":
             self._background.bump_rework(request_id, sent=items, snapshot=snapshot)
+            try:
+                from tabularium.learning import corrections as _corr
+                owner_id = target or next(iter(self._background.delegation_tasks(request_id)), 0)
+                resolved_w = verification.delegate(self._background, owner_id, request_id) if owner_id else None
+                if resolved_w:
+                    _corr.queue_specialist_diagnosis(
+                        resolved_w[0].agent_dir,
+                        chat_id,
+                        request_id,
+                        f"Rework requested on items {items}: {note.strip()}",
+                        worker_task_id=int(resolved_w[1]),
+                    )
+            except Exception:
+                pass
         if action == "submit" and target:
             source = "worker_judgment" if own else "owner_decision"
             self._background.add_delegation(target, agent, request_id, purpose, source)

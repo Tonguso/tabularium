@@ -1125,11 +1125,11 @@ class TaskStore:
             return ""
         return "[Route] " + "; ".join(f"{p}/{b} {n} turns" for p, b, n in rows) if rows else ""
 
-    def lessons(self, chat, task_type="", skills=(), limit=6):
+    def lessons(self, chat, task_type="", skills=(), limit=6, query=""):
         """Open lessons as labelled hints: applied ones to check on this task, proposals awaiting Alex, candidates
         (Alex, 2026-10-10: a lesson the agent wrote yesterday should reach it today, marked as unapproved)."""
         from tabularium.learning.learning import hints
-        return hints(self.agent_dir, chat, task_type, limit)
+        return hints(self.agent_dir, chat, task_type, limit, query=query)
 
     def unfinished_actions(self, ident):
         """Action records that started and never finished: their outcome is unknown, so a rerun could repeat them."""
@@ -1164,9 +1164,19 @@ class TaskStore:
         if (context.get("eval") or {}).get("benchmark") or context.get("trial"):
             ctx += f"\nEvaluation output directory: {folder / 'trial_output'}. Write the requested deliverables there."
         from tabularium.learning.learning import task_type_for
+        from tabularium.records.task_decisions import record_only
+        is_isolated = bool(context.get("trial") or (context.get("eval") or {}).get("benchmark"))
         # A trial arm gets no lesson hints: the proposed edit is the only difference between its two runs.
-        lessons = "" if context.get("trial") else self.lessons(chat, task_type_for(task["request"]))
+        lessons = "" if is_isolated else self.lessons(chat, task_type_for(task["request"]), query=task["request"])
         lesson_block = ("\n\nLessons from earlier tasks, each labelled with its status:\n" + lessons) if lessons else ""
+        if not is_isolated and not record_only(task["request"], context):
+            try:
+                from tabularium.memory import work_facts
+                shared_facts = work_facts.format_block(self.agent_dir, task["request"], limit=4)
+                if shared_facts:
+                    lesson_block += "\n\n" + shared_facts
+            except Exception:
+                pass
         if not continuation:
             prompt = task["request"] + "\n\nTask context:\n" + ctx + lesson_block
         else:

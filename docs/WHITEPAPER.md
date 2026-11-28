@@ -1,12 +1,12 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 0.9, 26 November 2026
+Version 1.0, 28 November 2026
 
 ## Abstract
 
 Tabularium is a framework for running a small cast of AI agents on behalf of one person. It was built by that person
-with two coding agents over five weeks of daily use, and it is published here as working code with more than eight
-hundred tests. Its organising principle is simple to state and turns out to be hard to keep: no part of the system believes
+with coding agents over six weeks of daily use, and it is published here as working code with nearly a thousand
+tests. Its organising principle is simple to state and turns out to be hard to keep: no part of the system believes
 what another part says about its own work. Where a conventional agent harness puts a rule in a prompt and trusts the
 model to follow it, Tabularium writes a record and has the runtime check it: a task that was started, a question that
 was asked, an answer that was given, a file that was delivered, a check that ran. The owner is the only judge of
@@ -65,8 +65,8 @@ a conversation and never read each other's files.
 |---|---|---|---|
 | Coordinator | Research, analysis, coordination of the others | Librarian, engineer | Owns briefs, acceptance and the report to the owner |
 | Librarian | Evidence gathering, knowledge records | Nobody | Two parallel workers; runs under the caller's budget |
-| Engineer | Implementation on the owner's machine | Nobody | Single worker; builds and tests artifacts |
-| Private agent | Personal matters, in confidence | Nobody | No shell, no delegation, no learning loop; records closed to maintainers |
+| Engineer | Implementation on the owner's machine | Nobody | Two parallel workers; builds and tests in isolated Git worktrees |
+| Private agent | Personal matters, in confidence | Nobody | No shell, no delegation, no learning loop, no shared facts; records closed to maintainers |
 
 The roster is one table in code. A role declares whether the agent delegates, how many workers it runs, whether the
 owner's corrections start a diagnosis, and which tools it may hold. Adding an agent is adding a row.
@@ -187,19 +187,25 @@ A task carries its obligations with it. The brief and every later instruction be
 database; a later checklist can add or revise, but omission never removes one. Each requirement can declare a check:
 a command to run against the delivered file, or a literal the file must contain. The runtime runs the check on the
 exact bytes (recorded by hash), stores the observed output as proof bound to those bytes and that requirement, and
-derives the status: passed, failed, or unverified. A changed file, a changed test, a rework or an interrupted check
-makes the proof stale. Model prose about a requirement is stored as an assessment, never as proof. A requirement
-with no declared check (a comparison, a conclusion, a recommendation) is a judgment item: the owner judges it by
-reading the result, and the runtime says nothing about it. Whether every instruction carries a declared requirement
-is guidance shown to the worker, never evidence against finished work.
+derives the status: passed, failed, or unverified. When a command check passes on a delivered file, the runtime runs
+the same command once more against a zero-byte shadow file in place of the deliverable: a check that still passes
+(`exit 0`, or a bare path-existence test) is rejected as vacuous rather than recorded as passing proof. A changed file,
+a changed test, a rework or an interrupted check makes the proof stale. Model prose about a requirement is stored as
+an assessment, never as proof. A requirement with no declared check (a comparison, a conclusion, a recommendation) is a
+judgment item: the owner judges it by reading the result, and the runtime says nothing about it. Whether every
+instruction carries a declared requirement is guidance shown to the worker, never evidence against finished work.
 
 ### 4.4 Completion
 
-"Finished" is derived, not declared. A task finishes only when every declared check has current passing proof, no
-question to the owner is pending, no instruction is undelivered, and every delegated piece has been accepted. A
-worker's completed envelope with any of those missing ends in "needs attention" with a record of what is missing.
-The earlier design ran three self-review retries on an unchanged draft and accepted "done" with a clear blocker; both
-were deleted when this rule replaced them.
+"Finished" is derived, not declared, and every ending of a task names who acts next: the worker again, a delegate,
+the owner, or nobody because the work is done. A task finishes only when every declared check has current passing
+proof, no question to the owner is pending, no instruction is undelivered, and every delegated piece has been reviewed.
+A delegate that returned just before its parent paused wakes the worker once with that delivery; a review with unmet
+items closes the request and records the unmet items as explicit gaps rather than leaving the task unable to end; and
+a worker that stops short without declaring completion and with nothing else in flight asks the owner, in its own
+message, whether to carry on or drop it. A worker that claims completion while failing a declared check stays in
+"needs attention" with a record of what failed. The earlier design ran three self-review retries on an unchanged draft
+and accepted "done" with a clear blocker; both were deleted when derived completion replaced them.
 
 What completion could not confirm never changes the owner's message. The result reaches him as the worker wrote it;
 the record of failed or unrun checks, unaccepted dependencies and unanswered decisions is a Checks segment on the
@@ -242,26 +248,44 @@ cannot silently remove one.
 
 *Figure 3. Delegation by contract. The brief is the agreement; the delivery is bound to it; checks run on the delivered bytes; acceptance comes from the checks, and anything that changes the owner's world records a decision for him at acceptance.*
 
-### 5.2 Waiting without a slot
+### 5.2 Waiting without a slot, staged pipelines and isolated worktrees
 
 When a coordinator's task is waiting on a delegate, it parks: the worker slot is freed, the runtime polls the delegate
 without model calls, and the task wakes when the result returns or the delegate asks something. A hand-off made from
 a conversation starts the delegate at once and creates the receiving task already parked, so the hand-off never queues
-behind unrelated work.
+behind unrelated work. A downstream delegation may also declare `inputs_from` naming one or more upstream request ids:
+the runtime holds it staged while the upstreams run, binds their verified output paths and SHA-256 digests into the
+downstream brief when they finish, and dispatches the next stage inside the monitor poll with zero intermediate
+coordinator turns.
+
+When the coordinator submits a brief, the runtime attaches the closest past accepted brief exemplar and up to two
+matching past brief failure lessons (deduplicated by request id) alongside verified shared work facts, and enforces
+the division of labour in code: a coordinator task that runs more than six solo web or browser fetches without a
+librarian delegation (or an explicit `solo:` checkpoint note) is refused at the seventh call and told to delegate the
+multi-source reading.
+
+Engineering tasks whose allowed paths lie inside a Git repository run inside a detached `git worktree` under the
+engineer's task state rather than on the live checkout. Cancellation discards the worktree cleanly; requirement checks
+execute against the isolated bytes before any merge; normal acceptance merges the verified changes into the live
+repository; and an owner-tier task holds the verified worktree unmerged until the owner answers yes.
 
 ### 5.3 Acceptance and the owner's view
 
 Both agents work from one agreement: the delegate's requirements and every later clarification are one authoritative
 record, the same record completion reads, with no separately maintained acceptance checklist. Delivery is blocked
-until every attached result is read and accepted, and acceptance is bound to a specific returned delivery: a request
-still in flight cannot be accepted, and rejection stays open until a rework returns. Acceptance is one verdict per
-item, each saying how the reviewer knows: ran (executed, launched or opened it), read (inspected its content or
-output), or report (the delegate's word). A ran or read claim with a declared check derives its status from the check;
-the reviewer's judgment is recorded apart from that machine proof, and report-only items stay unverified and appear
-in the dashboard's Checks segment as not run by the reviewer. A rework preserves the proof of items that did not
-change. The delegate's own result is kept as fetched, and its DONE, OPEN, EVIDENCE and COST lines are appended
-unedited beneath the coordinator's verdict, so the owner reads what the delegate claimed and what it left open. A
-scorecard records, per request, what was asked, delivered, verified how, at what cost, with how many reworks.
+until every attached result is read and reviewed, and acceptance is bound to a specific returned delivery: a request
+still in flight cannot be accepted, and a review with unmet items records the gap (or reopens the request on rework).
+Acceptance is one verdict per item, each saying how the reviewer knows: ran (executed, launched or opened it), read
+(inspected its content or output), or report (the delegate's word). A ran or read claim with a declared check derives
+its status from the check; the reviewer's judgment is recorded apart from that machine proof, and report-only items
+stay unverified and appear in the dashboard's Checks segment as not run by the reviewer. When the coordinator reviews
+work produced on the same model-provider family it is currently running on, and another provider key is configured,
+acceptance is refused until a cross-provider adversarial disprover check has run on a different provider family with
+independent artifact inspections attached; an item the disprover flagged cannot be marked met without passing machine
+proof. A rework preserves the proof of items that did not change. The delegate's own result is kept as fetched, and
+its DONE, OPEN, EVIDENCE and COST lines are appended unedited beneath the coordinator's verdict, so the owner reads
+what the delegate claimed and what it left open. A scorecard records, per request, what was asked, delivered, verified
+how, at what cost, with how many reworks.
 
 Review has to converge. The Claude Code team's account of its own code review (October 2026) found that one change
 went through more than fifty rounds of agent review and fixes, most of them re-flagging old code, and that a cap of
@@ -343,8 +367,10 @@ had marked as a correction earned another, four in a row. The owner's next messa
 words, and a new burst needs two new corrections. A message carrying the owner's strong language
 is marked by the runtime and must be called a correction or not before the reply goes out; the judgement is recorded.
 
-The same diagnosis also receives two failures the runtime records itself, each marked as the runtime's record and
-not the owner's words: a lesson that recurred on a real task, and a declared check that failed on a delivered file.
+The same diagnosis also receives failures the runtime records itself, each marked as the runtime's record and not the
+owner's words: a lesson that recurred on a real task, a declared check that failed on a delivered file, and—for the
+librarian and engineer—a delegation sent back for rework or accepted with unmet critical items, so specialists
+diagnose their own failed deliveries with the coordinator's item-by-item critique and the worker's action trace.
 The diagnosis then drafts its lesson from the actual run rather than from a hand-written note about it.
 
 ### 6.4 Quoting and coverage
@@ -355,27 +381,40 @@ Ids replaced copied text here too: an unrelated, unknown or invalid id cannot ma
 
 ## 7. Memory
 
-An agent's memory is one text file, readable by the owner, plus a searchable archive of every conversation. The
-model remembers nothing between turns; the current file is attached fresh to the latest message of every request,
-so a correction is in force from the next request and no stale copy can contradict it. One tool writes memory, and a
-decision or preference of the owner can be written only with the message cited and the owner's words quoted, which
-the runtime checks. Two checks run weekly. A memory exam takes ten durable things the owner said that week (not
-instructions about one deliverable), has a separate model turn each into a question, asks the agent with only its
-memory to go on, and records the score; it is shown on the dashboard with the missed questions. A memory review
-proposes tidy-ups as a candidate copy, which is applied only after the exam passes on both the current and the
-candidate version and the owner agrees, and only onto the version it was built from. The review also reads every
-current sourced fact against the owner's later messages on the same words, and a separate model says whether he
+An agent's memory is one text file, readable by the owner, plus a searchable archive of every conversation and a
+shared store of provenance-checked work facts across the three non-private roles. The model remembers nothing between
+turns; the current file is attached fresh to the latest message of every request, with both active sourced preferences
+and active sourced decisions surfaced into core view, so a correction or decision is in force from the next request
+and neither hidden below the detail marker nor contradicted by a stale copy. One tool writes memory, and a decision or
+preference of the owner can be written only with the message cited and the owner's words quoted, which the runtime
+checks. Because an agent busy editing a deliverable can forget to record a durable statement mid-turn, a quiet-period
+extractor scans newly archived owner messages ten minutes after a conversation goes idle, proposes durable decisions
+or preferences with structured output, and passes each through the exact same source-message and verbatim-quote gate
+before saving or superseding a prior fact. Verified tool observations (`actions/*.json` SHA-256 receipts) about APIs,
+data sources and repositories also index into a shared work-fact store across the three learning roles (the private
+agent is excluded by its role table in code), so discoveries made by one specialist travel automatically with later
+briefs and tasks.
+
+Search across memory passages, the conversation archive and shared work facts runs on SQLite `FTS5` with CJK
+overlapping bigrams and strictly-positive Lucene BM25 scoring rather than literal single-line substrings or unweighted
+word counts, so rare project and entity names outrank common words and multi-term queries match across lines. Two
+checks run weekly. A memory exam takes ten durable things the owner said that week (not instructions about one
+deliverable), has a separate model turn each into a question, asks the agent with only `read_memory` available so the
+test measures `memory.md` itself, and records the score; it is shown on the dashboard with the missed questions. A
+memory review proposes tidy-ups as a candidate copy, which is applied only after the exam passes on both the current
+and the candidate version and the owner agrees, and only onto the version it was built from. The review also reads
+every current sourced fact against the owner's later messages on the same words, and a separate model says whether he
 changed it, naming his message and his words; a changed fact is a candidate like a duplicate. This is the offline
 consolidation that Anthropic's note on agent memory calls dreaming, done where the framework already has what it
 needs: every fact carries the message it came from, so the record can be read forward from there. The first need for
 it was found by the coordinator itself: the memory file had carried two current email methods for two days, the
 second of which the owner had set in his own message.
 
-Core memory also keeps the standing matters of the owner's life (a purchase in progress, an open negotiation), each
-with its current state and a few keywords. A message that names one of them arrives with that matter's newest
-archived turns from before the conversation window, labelled as historical evidence. The window holds only the last
-dozen or so exchanges; without this, a month of discussion about one standing matter of the owner's had rolled out of
-sight, and the agent asked him who the buyer was.
+Core memory also keeps the standing matters of the owner's life and active working threads. A message that names an
+open thread or a standing matter arrives with its newest archived turns from before the conversation window, plus
+matching shared work facts, labelled as historical evidence—without requiring hand-maintained keyword lists for every
+new project. The window holds only the last dozen or so exchanges; without automatic recall, a month of discussion
+about one standing matter of the owner's had rolled out of sight, and the agent asked him who the buyer was.
 
 ## 8. Learning
 
@@ -408,15 +447,15 @@ accepts rather than what the agent is told.
    new one beside it. It names two designs considered, and the owner sees which was chosen against which. And the
    runtime itself searches the agent's other skills for passages carrying the same rule and refuses the proposal
    until each is edited in the same go or kept with a reason, because a library of thirty skills had let one rule be
-   rewritten in one and left saying the old thing in five. And a method has one pending rewrite: a second one must
-   explain the first's observations and replaces it, because the redrafts made under the new shape that same afternoon
-   were six separate edits to one skill, each from one observation, two of them the same passage. The act itself was
-   then restated in the tool, at the owner's word: a lesson is not an append to a list of rules; before proposing, the
-   agent reads every skill the cause could touch, and the edit is a deletion, a replacement or a rephrase, in one skill
-   or several in the same go, with an addition only where the method is truly silent. The runtime accepts a deletion as
-   an edit. By that evening the coordinator's three pending edits had the intended shape: one rewrite per skill,
-   each explaining two to five observations, each shorter than the passage it replaced, and each answering the twin
-   rules in other skills, one of them by rewriting a second skill in the same proposal. The agent also names the
+   rewritten in one and left saying the old thing in five. Two pending rewrites conflict only when they touch
+   overlapping text or the same Markdown section of a skill file, so an unreviewed edit in one section never blocks an
+   unrelated fix in another; a second edit to the same section must explain the first's observations and replaces it.
+   Where a failure can be prevented mechanically rather than in prose, a lesson may instead propose a deterministic
+   Python validator (`skills/<skill>/checks/*.py`), AST-checked to forbid network, shell or destructive imports, which
+   runs automatically at zero prompt tokens whenever an artifact is written or verified. The act itself was
+   restated in the tool, at the owner's word: a lesson is not an append to a list of rules; before proposing, the
+   agent reads every skill the cause could touch, and the edit is a deletion, a replacement, a check script, or an
+   addition only where the method is truly silent. The agent also names the
    observations the cause explains. One instance is enough when it carries a
    receipt (the owner's message or a task record); a claim with neither a receipt nor a second instance stays an
    observation. The runtime checks the anchor and the observations; the claim itself is the owner's to judge
@@ -427,10 +466,11 @@ accepts rather than what the agent is told.
    record, and the runtime proposes membership only for observations with none, so an observation the agent has
    excluded is never offered to the same docket again. Three observations within sixty days open a method review:
    one task in the runtime lane, keyed by the docket so it is never queued twice, that asks the agent for one cause
-   and one edit for the docket as a whole. Later observations attach to the docket as unreviewed members instead of
-   becoming new digest lines, and the docket is reviewed again only after three observations have been proposed to
-   it since the last review began and that review has settled. The first version counted members instead and
-   re-proposed whatever the agent had removed, so one docket was reviewed ten times in an hour.
+   and one edit for the docket as a whole. Completion checks refuse to let a method-review worker finish while the
+   docket's observations lack a proposal or an exclusion ruling, bouncing an empty draft back while tools are still
+   available rather than leaving the docket wedged in review. Later observations attach to the docket as unreviewed
+   members instead of becoming new digest lines, and the docket is reviewed again after three new observations have
+   been proposed since the last settled review (or once after cooldown if a review stopped incomplete).
 4. **The owner's verdict.** The runtime, not the agent, puts every proposal in front of the owner with its cause,
    its anchor and the observations it explains: on the "Waiting on you" page at any time, and in a weekly message.
    A verdict from the page is settled by the runtime on arrival. Drop retires the edit; apply starts the trial where
@@ -452,11 +492,16 @@ accepts rather than what the agent is told.
    so a ledger of unproven entries never blocks the repair it needs. A fold takes entries with measured checks and
    a rewrite of the prose that absorbs them, shows before and after, and on approval applies both in one write
    guarded by the file's hash; the folded entries keep their keys as the provenance of the prose.
-7. **Measured.** On the next real task where the failure could recur, the agent records whether it did. A check
-   counts only when it is bound to a task, a receipt resolvable in the records (a result, a completion record or the
-   owner's message) and the version of the method the task ran under; one task counts once per lesson. A check
-   without those three is a judgement: kept and shown with the lesson, counting nothing. A measured recurrence
-   before any success returns the lesson to candidate; a verified entry stays and keeps being counted.
+7. **Measured.** Open lessons reach both foreground turns and background workers ranked by BM25 relevance and balanced
+   between applied checks and unapproved warnings, so applied lessons do not crowd out new candidates. On real tasks
+   where the failure could recur, a check counts only when bound to a task, a receipt resolvable in the records (a
+   result, a completion record or the owner's message) and the version of the method the task ran under; one task
+   counts once per lesson, and a check without those three is kept only as an uncounted judgement. In addition to
+   explicit checks, the maintenance loop automatically records a `verification:<task_id>` receipt when a real task
+   runs under an edited skill, passes completion verification, and draws zero owner corrections over the following
+   twenty-four hours—graduating proven edits to verified without relying on the model to remember its own bookkeeping.
+   A measured recurrence before any success removes an unverified ledger line or check script and returns the lesson
+   to candidate; a verified entry stays and keeps being counted.
 
 ![Figure 4. The life of a lesson](figures/fig4-lesson.svg)
 
@@ -464,10 +509,10 @@ accepts rather than what the agent is told.
 lesson it proposes names its cause in the method. The owner rules on the edit, the runtime trials or applies it, and
 measured checks on later tasks decide whether it stays.*
 
-Every lesson also carries its own benchmark case. When a lesson is recorded, the runtime drafts a case from it: the
-request of the task it came from, or the owner's message when the lesson names it, as the input; the proposed edit's
-text as the rule; and a placeholder for the expected answer, the checkable points and the fixtures, which the agent
-fills in through the same lesson tool. Before a case can count, it is calibrated: three isolated runs per arm with
+Every lesson also carries its own benchmark case. When a lesson is proposed, the runtime automatically populates
+side-effect-free file, search, verification and delegate fixtures plus an objective rubric from the source task's
+saved `actions/*.json` receipts when available, so calibration can start on the owner's apply click without waiting on
+hand-written JSON stubs; the agent can also refine expected answers and fixtures through the lesson tool. Before a case can count, it is calibrated: three isolated runs per arm with
 the skill as it stands, one arm given the request alone and the other the request with the rule stated outright. A
 case that mostly fails even when told the rule is broken; a case the current skill mostly passes already proves
 nothing; both are refused by code, and the rest wait for the owner's quoted yes before joining the benchmark, frozen.
@@ -502,7 +547,10 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Desktop grant | An agent driving the owner's screen unasked, or into a password field | The desktop is taken per task in the foreground turn the owner's message starts, never by a background worker; the grant ends on his next message, after thirty minutes, or when he moves the mouse; a credential or payment window refuses input |
 | Task lifecycle | Tasks silently changing state | Named operations checked against one table |
 | Status from records | An agent claiming work is running when it is not | Live task status is attached to every turn; contradictions are logged |
-| Requirement verification | A build accepted on its builder's report crashed on first use | Declared checks run on the delivered bytes; verdicts say how the reviewer knows |
+| Requirement verification | A build accepted on its builder's report crashed on first use; a vacuous `exit 0` check passed on an empty file | Declared checks run on the delivered bytes and fail if they also pass on a zero-byte shadow file; verdicts say how the reviewer knows |
+| Cross-provider disprover | A reviewer on the worker's own model family shared its blind spots | Same-provider reviews require a cold disprover pass on another provider family first; disproved items need passing machine proof |
+| Worktree isolation | Unaccepted or cancelled engineering work dirtied the live checkout | Git builds run in detached worktrees, merge on acceptance, and hold unmerged at owner tier until the owner's yes |
+| Solo-search cap | The coordinator ran 65 solo searches when it skipped loading its delegation skill | More than six solo web/browser fetches without a librarian delegation or `solo:` checkpoint note is refused in code |
 | Delegate's own account | The coordinator as sole witness | The delegate's head lines travel unedited under the verdict |
 | Durable requirements | An instruction lost when a checkpoint rewrote the list | Obligations have stable numbers; omission never removes one |
 | One completion decision | A worker's "done" taken at its word | Finished is derived from proof, pending questions and accepted dependencies |
@@ -610,6 +658,16 @@ Tabularium borrows from, and departs from, several lines of published work.
   takes the reflection and the separation of proposal from evaluation: a recurred lesson or a failed declared check
   feeds the diagnosis with the actual run, and a proposed edit is screened on frozen development and reserved cases.
   The variant search is not built, because there is no metric here that could rank variants without the owner.
+- **HippoRAG 2, Graphiti and Mem0** combine associative retrieval, temporal fact invalidation and post-turn fact
+  extraction so memory neither depends on exact phrasing nor vanishes when an acting turn forgets to take notes.
+  Tabularium pairs BM25 + subword FTS5 ranking and quiet-period extraction with a stricter write boundary: no extracted
+  preference or decision enters memory unless its source message id and verbatim quote verify in code, and shared work
+  facts exclude the private role structurally.
+- **ExpeL, Agent Workflow Memory (AWM) and TextGrad** retrieve paired positive and negative trajectories, inject
+  workflow hints dynamically, and propagate structured critiques backward across multi-agent call graphs. Tabularium
+  applies contrastive brief retrieval on delegation, relevance-ranked lesson hints in foreground and background turns,
+  and automatic specialist diagnoses on rework, while keeping skill mutations gated behind paired trials and the
+  owner's approval.
 - **Generative Agents** consolidate memory by periodic reflection. Tabularium's memory review does the same with an
   exam before and after and the owner's consent.
 - **SWE-agent and Manus** argue that the agent-computer interface is the agent's intelligence: receipts, archived
@@ -748,6 +806,9 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-11-26 | Answering one message cost twice what it did five weeks before (median 54,500 to 114,400 weighted tokens). Each turn is a new session and the whole conversation went as one block of text, which the provider's cache can never find again; writing it was 49% of a turn, though two of three messages came within five minutes of the last | The conversation goes as blocks that are sent again byte for byte, with one new block per turn and no cache marker of the framework's own; the blocks are reused only while the conversation still begins with the messages they cover. Proven first on a real session with the full prompt and tools: a second session read 165,563 tokens and wrote 440 |
 | 2026-11-26 | Thirty-three stopped tasks, the oldest four weeks old, were listed in every turn of the coordinator: a stopped state had no end, so a task stayed until someone cancelled it and that was no one's job | A stopped task is shown for the owner's next message and then set aside: out of the per-turn evidence, still in the record, resumable, and listed on request. The same rule an unanswered question has had since 2026-11-11 |
 | 2026-11-26 | The memory exam asked three questions a week; a result of none in three could not be read either way | Ten questions |
+| 2026-11-27 | Unaccepted engineering edits touched live checkouts, same-provider reviews shared the builder's blind spots, vacuous `exit 0` checks counted as proof, sequential librarian-to-engineer chains woke the coordinator in between, and daily correction replays re-billed unchanged cases | Git tasks run in detached worktrees merged only on acceptance (held at owner tier); same-provider reviews require a cross-provider disprover pass; passing command checks are re-probed against a zero-byte shadow file; `inputs_from` stages and wires multi-agent pipelines in the monitor poll; skills accept zero-token AST-checked Python validators; unchanged replay cases memoize by environment fingerprint |
+| 2026-11-28 | Twenty-one coordinator tasks sat in `needs_attention`, fourteen times more often on hand-offs: a delegate returning just as its worker paused stopped the task, and a review with unmet items left the request looking unread forever | Every ending of a task names who acts next: a raced return wakes the worker once, a review with gaps closes the request and records the gaps, and a worker stopping short with nothing else in flight asks the owner whether to carry on or drop it |
+| 2026-11-28 | Audit of six weeks of memory and learning records found all 23 sourced decisions hidden below the detail cutoff, memory and recall using literal substring matching, durable facts lost when busy turns forgot to call `remember`, specialists starting with near-empty memory and zero proposals, one pending edit locking an entire `SKILL.md`, `hints()` missing from foreground chat and starved by older applied entries, seven method-review dockets wedged after zero-action runs, and the coordinator running 65 solo searches when it skipped opening its delegation skill | Active sourced decisions surface at turn start; `FTS5` + Lucene BM25 + CJK bigrams index memory, recall, hints and contrastive brief exemplars; quiet-period extraction captures verbatim-quoted facts; shared work facts span learning roles while excluding the private agent; solo coordinator search loops are refused in code; skill locks scope to sections; docket reviews require a ruling; specialist reworks queue specialist diagnoses; settled passing tasks auto-record verification receipts; specialists carry role-specific benchmark suites |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
