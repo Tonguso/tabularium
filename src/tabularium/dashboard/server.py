@@ -51,12 +51,20 @@ TAILNET_LOGIN = 'owner@example.com'
 ALLOWED_HOSTS = {f'127.0.0.1:{PORT}', TAILNET_HOST}
 ALLOWED_ORIGINS = {URL, 'https://' + TAILNET_HOST}
 CLAUDE_LOGIN_LOCK = threading.Lock()
-TASK_STORES = {name: TaskStore(ROOT/name, ROLES[name]) for name in AGENTS}
-TASKS = TASK_STORES['coordinator']
+_STORE_LOCK = threading.Lock()
+TASK_STORES = {}
+TASKS = None
+
 
 def task_store(name):
-    if name not in TASK_STORES: raise ValueError('This agent has no background-task manager')
-    return TASK_STORES[name]
+    if name not in AGENTS: raise ValueError('This agent has no background-task manager')
+    target = ROOT / name
+    with _STORE_LOCK:
+        store = TASK_STORES.get(name)
+        if store is None or getattr(store, 'agent_dir', target) != target:
+            store = TaskStore(target, ROLES[name])
+            TASK_STORES[name] = store
+        return store
 
 
 def clean(value):
@@ -96,7 +104,7 @@ def usage(name):
 
 
 def state():
-    data=snapshot(ROOT/'coordinator',TASKS,OWNER_CHAT_ID)
+    data=snapshot(ROOT/'coordinator',TASKS or task_store('coordinator'),OWNER_CHAT_ID)
     for name in AGENTS:
         folder=ROOT/name/'task_state'
         transport=read_json(folder/'transport.json')
@@ -164,7 +172,7 @@ def state():
             agent['lessons']=[]; agent['errors'].append('Lesson register unreadable: '+str(exc)[:120])
         try:   # method reviews (2026-11-10): dockets the runtime proposed or the agent confirmed, with the review's state
             from tabularium.learning import dockets
-            agent['reviews']=dockets.reviews(ROOT/name,OWNER_CHAT_ID,TASK_STORES.get(name)) if ROLES[name].learns else []
+            agent['reviews']=dockets.reviews(ROOT/name,OWNER_CHAT_ID,task_store(name)) if ROLES[name].learns else []
         except Exception as exc:
             agent['reviews']=[]; agent['errors'].append('Docket register unreadable: '+str(exc)[:120])
         # Questions and parked actions are asked in the chat and answered there (Alex, 2026-11-13: the to-do list is
@@ -209,7 +217,9 @@ def state():
                 agent['errors'].append(f"Research signal: the last {s['runs']} weekly reruns of real cases came out further from the accepted answers than closer. Something changed for the worse; read task_state/research_signal/.")
         except (OSError, ValueError): agent['research_signal']=None
     data['tasks']=[]
-    for name,store in TASK_STORES.items():
+    for name in AGENTS:
+        if not (ROOT/name/'SKILL.md').exists() and name not in TASK_STORES: continue
+        store=task_store(name)
         for task in store.status(OWNER_CHAT_ID):
             task['agent']=name
             title=(task.get('request') or 'Background work').splitlines()[0]

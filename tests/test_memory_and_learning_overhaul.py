@@ -308,6 +308,17 @@ class MemoryAndLearningOverhaulTests(unittest.TestCase):
         # Isolated temp agent folders with no evals/role_cases.json remain identical to base benchmark
         self.assertEqual(regression.load_cases(self.vit_dir), regression.load_cases(self.workspace))
 
+    def test_dashboard_server_import_does_not_open_live_task_stores(self):
+        import importlib
+        import sys
+        from unittest.mock import patch
+        sys.modules.pop("tabularium.dashboard.server", None)
+        with patch("tabularium.records.background_runtime.TaskStore") as mocked_store:
+            dashboard = importlib.import_module("tabularium.dashboard.server")
+            self.assertEqual(mocked_store.call_count, 0)
+            self.assertEqual(dashboard.TASK_STORES, {})
+            self.assertIsNone(dashboard.TASKS)
+
 
 if __name__ == "__main__":
     unittest.main()

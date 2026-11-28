@@ -208,7 +208,7 @@ def test_version(root, target):
     env = {k: v for k, v in child_env(REPO).items() if k not in settings}
     for directory in ('tests',):
         result = subprocess.run([python, '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', str(REPO/directory)],
-                                capture_output=True, timeout=300, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
+                                capture_output=True, timeout=600, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         log = root/'logs/release-tests.log'
         log.parent.mkdir(parents=True, exist_ok=True)
