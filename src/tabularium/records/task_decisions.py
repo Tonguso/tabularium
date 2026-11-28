@@ -406,20 +406,26 @@ def completion_evidence(store, ident, result, context, checkpoint):
                     reasons.append(f"Check {it['status']}: {it['item']}.")
         except (ValueError, TypeError, KeyError) as exc:
             reasons.append("Completion requirements unavailable: " + str(exc))
-    # The same delivery-bound acceptance decision is used here and at review.
+    # The same delivery-bound acceptance decision is used here and at review. A reviewed hand-off is closed: what the
+    # delegate left unmet is a gap the worker reports in its result, never a reason the task cannot end (2026-11-28:
+    # tasks 1038, 716, 989 and 421 delivered their results and stayed open for good, because a review with a gap
+    # left the hand-off looking unread, and the rework cap itself told the worker to accept with gaps).
+    gaps = []
     for delegation in store.delegations(ident):
         if delegation['status'] == 'cancelled':
             continue
         request = delegation['request_id']
         try:
             _, _, unmet = verification.acceptance(store, ident, request)
-            if unmet:
+            if unmet and delegation['status'] == 'read':
+                gaps.append(f"{request}: items {unmet} not met")
+            elif unmet:
                 reasons.append(f"Delegated requirements not accepted ({request}): {unmet}.")
         except (ValueError, TypeError, KeyError, OSError) as exc:
             reasons.append(f"Dependency {request}: {exc}")
     # Benchmark generation is recorded here; its independent evaluator owns artifact and subjective grading.
     verdict = ("recorded" if benchmark else "passed") if not reasons else "unverified"
-    return dict(passed=not reasons and not benchmark, verdict=verdict, reasons=reasons, items=items)
+    return dict(passed=not reasons and not benchmark, verdict=verdict, reasons=reasons, items=items, gaps=gaps)
 
 
 def finish(store, ident, result, *, commit=True, notes=None):
@@ -486,16 +492,42 @@ def finish(store, ident, result, *, commit=True, notes=None):
         pending = list(db.execute("SELECT request_id,status FROM delegations WHERE task=? AND status NOT IN ('read','cancelled')", (ident,)))
         decisions = db.execute("SELECT 1 FROM decisions WHERE task=? AND state='pending'", (ident,)).fetchone()
         controls = db.execute("SELECT 1 FROM controls WHERE task=? AND applied=0", (ident,)).fetchone()
+        # Who acts next (2026-11-28). Every ending names one: the worker again, a delegate, Alex, or nobody because
+        # the work is done. Until today an ending this table did not name fell into needs_attention, which nobody
+        # owns and nothing wakes: 21 of the coordinator's tasks sat there, 12 of them with a hand-off, and on
+        # 2026-11-28 a study stood still for three hours because Cal returned a minute before its worker paused,
+        # while the same return a minute later would have woken it (poll_waiting).
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
+        in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
         if decisions:
             state = "needs_attention" if isolated else "needs_answer"
             evidence["reasons"].append("An unanswered decision remains.")
         elif controls:
-            state = "queued" if task["status"] == "queued" else "needs_attention"
+            # The instruction waits for the worker, so the worker goes next.
+            state = "queued"
             evidence["reasons"].append("New instructions have not been delivered to the worker.")
-        elif pending:
-            state = lifecycle.WAITING if any(d["status"] == "submitted" for d in pending) else "needs_attention"
+        elif in_flight:
+            state = lifecycle.WAITING
             evidence["reasons"].append("Unaccepted dependencies: " + ", ".join(d["request_id"] for d in pending))
+        elif pending:
+            # Returned and not reviewed: the worker reads it next, told once per delivery, as poll_waiting tells it.
+            steers = [text for text in (store.return_steer(ident, d["request_id"]) for d in pending)
+                      if not db.execute("SELECT 1 FROM controls WHERE task=? AND text=?", (ident, text)).fetchone()]
+            if commit and steers:
+                db.executemany("INSERT INTO controls(task,text) VALUES (?,?)", [(ident, text) for text in steers])
+                state = "queued"
+            else:
+                state = "needs_attention"
+            evidence["reasons"].append("Unaccepted dependencies: " + ", ".join(d["request_id"] for d in pending))
+        stopped_short = (commit and state == "needs_attention" and not isolated
+                         and getattr(result, "task_outcome", "none") != "completed")
+        if stopped_short:
+            # Stopped short with nothing else working on it: Alex decides. A worker that claimed completion and
+            # failed a check stays needs_attention, the delivered work the dashboard's Checks are for.
+            now = time.time()
+            decision = db.execute("INSERT INTO decisions(task,chat,question,created,updated) VALUES (?,?,?,?,?)",
+                                  (ident, task["chat"], STOPPED_SHORT, now, now)).lastrowid
+            state = "needs_answer"
         evidence.update(state=state, checked_at=time.time(), decision_id=decision)
         if state != "finished" or errors:
             evidence.update(passed=False, verdict="unverified")
@@ -504,11 +536,19 @@ def finish(store, ident, result, *, commit=True, notes=None):
         evidence.update(notes or {})
         operation = "park" if state == lifecycle.WAITING else "finish"
         lifecycle.move(db, ident, operation, state, "Completion: " + state + "; " + "; ".join(evidence["reasons"]),
-                       notified=1 if state == lifecycle.WAITING else 0, data=evidence)
+                       notified=1 if state in (lifecycle.WAITING, "queued") else 0, data=evidence)
         db.commit()
+        if stopped_short:
+            # The question goes out under the worker's own message, which the monitor sends once the worker exits.
+            result_file = folder / "result.txt"
+            text = result_file.read_text(encoding="utf-8") if result_file.exists() else ""
+            result_file.write_text((text.rstrip() + "\n\n" if text.strip() else "") + STOPPED_SHORT, encoding="utf-8")
         return state
     finally:
         db.close()
+
+
+STOPPED_SHORT = "I stopped before this was finished, and nothing else is working on it. Should I carry on, or drop it?"
 
 
 def completion_feedback(agent, chat, result):

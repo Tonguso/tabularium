@@ -155,6 +155,10 @@ class TaskStore:
             db.execute("UPDATE scorecard SET " + ",".join(c + "=NULL" for c in self.REVIEW_OUTCOME) + " WHERE accepted IS NOT NULL "
                        "AND EXISTS(SELECT 1 FROM delegations d WHERE d.task=scorecard.task AND d.request_id=scorecard.request_id "
                        "AND d.status IN ('submitted','returned'))")
+            # Once (2026-11-28): a review with a gap used to leave its request 'returned', the same as unread. A review
+            # of the current delivery now closes it; a new delivery clears the verdicts, so only current reviews move.
+            db.execute("UPDATE delegations SET status='read' WHERE status='returned' AND acceptance IS NOT NULL "
+                       "AND json_array_length(json_extract(acceptance,'$.verdicts'))>0")
 
         from tabularium.records.task_decisions import migrate_questions
         migrate_questions(self)
@@ -619,7 +623,7 @@ class TaskStore:
             db.close()
 
     def accept_delegation(self, ident, request_id, verdicts, delivery_id="", reviewer=""):
-        """Review one fetched delivery. Rejection stays open; proof and judgment stay distinct. The review records
+        """Review one fetched delivery. The review closes the hand-off; proof and judgment stay distinct. The review records
         what the request has cost the delegate so far, from the delegate task's own usage records and in the
         effective tokens its target is stated in. Until 2026-11-25 nothing wrote it: the column was empty in all 109
         requests while real cost ran ten times the targets, and a task's usage records are archived after two weeks.
@@ -637,7 +641,9 @@ class TaskStore:
         db = sqlite3.connect(self.database, timeout=30)
         try:
             critical_total = sum(bool(it.get('critical')) for it in items)
-            self._review(db, ident, request_id, record, 'returned' if unmet else 'read',
+            # A review closes the hand-off, met or not; rework reopens it (2026-11-28). Until then a review with a gap
+            # left the request 'returned', the same as unread, and its task could never end.
+            self._review(db, ident, request_id, record, 'read',
                          (spent, len(items), len(items) - len(unmet), critical_total, critical_total - len(critical_unmet),
                           json.dumps(verdicts, ensure_ascii=False), None if unmet else time.time()))
             row = db.execute("SELECT rework_log FROM scorecard WHERE request_id=?", (request_id,)).fetchone()
@@ -690,14 +696,14 @@ class TaskStore:
         if not pending:
             return None
         items = "; ".join(f"{d['agent']} {d['request_id']} ({d['purpose']}, {d['source']}, {d['status']})" for d in pending)
-        return ("DELIVERY BLOCKED: these delegated requests are attached to this task and have not been accepted: " + items +
+        return ("DELIVERY BLOCKED: these delegated requests are attached to this task and have not been reviewed: " + items +
                 ". Fetch each with delegate(action='result', agent=..., request_id=...), verify it, then record "
                 "delegate(action='accept', agent=..., request_id=..., verdicts=[one per completion item with evidence]) before using it. "
                 "If one is still running, do not deliver solo and do NOT wait for it yourself: no sleep/Start-Sleep/"
                 "timeout commands, no repeated delegate status calls, no reading other agents' task_state, checkpoint "
                 "or health files. Finish any independent work, save a task_checkpoint, then end your turn with a short "
                 "interim note; the runtime parks the task (no model calls) and resumes you when the result returns. "
-                "Unusable or unaccepted results remain incomplete; explain the blocker honestly.")
+                "A review with items not met closes the request: say in your result exactly what is missing, or rework it.")
 
     # ── Waiting on a long-running delegate: park, poll cheaply, resume ──
     def remote_delegate_status(self, agent, request_id):
@@ -806,6 +812,16 @@ class TaskStore:
             "note=<your answer>); the delegate resumes from its checkpoint. If you cannot answer, say so in the note and it will deliver what it has.")
         return True
 
+    def return_steer(self, ident, request_id):
+        """The one instruction that hands a returned delivery to its worker, from the poll and from the worker's own
+        ending alike (task_decisions.finish). It names the delivery by its return time, so each delivery is handed
+        over once."""
+        d = next(x for x in self.delegations(ident) if x["request_id"] == request_id)
+        who = "Cal" if d["agent"] == "cal" else "Vit"
+        at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["updated"] or 0))
+        return (f"{who} request {request_id} returned ({at}); read it with delegate(action='result', agent='{d['agent']}', "
+                f"request_id='{request_id}'), review it with delegate(action='accept', ...) and use it ({d['purpose']}).")
+
     def poll_waiting(self):
         with self.db() as db:
             rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE status=?", (WAITING,))]
@@ -822,10 +838,7 @@ class TaskStore:
             if not in_flight:
                 returned = [d for d in self.delegations(ident) if d["status"] == "returned"]
                 for d in returned:
-                    who = "Cal" if d["agent"] == "cal" else "Vit"
-                    self.control(task["chat"], ident, "steer",
-                        f"{who} request {d['request_id']} returned; read it with delegate(action='result', agent='{d['agent']}', "
-                        f"request_id='{d['request_id']}') and use it ({d['purpose']}).")
+                    self.control(task["chat"], ident, "steer", self.return_steer(ident, d["request_id"]))
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate returned; resume queued", notified=1, quiet=True)
                 continue

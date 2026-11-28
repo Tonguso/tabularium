@@ -80,7 +80,9 @@ class CompletionTests(unittest.TestCase):
         store.add_delegation(1, 'vit', 'pending-proof', 'Check result', 'worker_judgment')
         store.mark_delegation(1, 'pending-proof', 'returned')
         self.assertIsNotNone(store.delivery_block(1, 'NOT DONE: skip this dependency'))
-        self.assertEqual(store.finish(1, Reply('NOT DONE: skip this dependency', task_outcome='completed')), 'needs_attention')
+        # Unread work goes back to the worker to be read (2026-11-28), never through and never into a dead end.
+        self.assertEqual(store.finish(1, Reply('NOT DONE: skip this dependency', task_outcome='completed')), 'queued')
+        self.assertIn('pending-proof', store.pending_controls(1)[0]['text'])
 
     def test_missing_requirements_and_invalid_checkpoint_fail_closed(self):
         agent, _ = self.agent()

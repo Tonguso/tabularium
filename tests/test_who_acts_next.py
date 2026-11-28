@@ -1,0 +1,130 @@
+"""Every ending of a background task names who acts next (2026-11-28, Alex: [quote removed]).
+
+21 of the coordinator's tasks ended in needs_attention, a state nobody owns and nothing wakes; 12 of them had a
+hand-off to Cal or Vit. Three ways in, each tested here against today's rule:
+- the delegate returned a minute before the worker paused, so the ending stopped the task where the same return a
+  minute later would have woken it (the order-flow study, three hours idle);
+- a review with an item not met left the request looking unread, so the task could never end, though its result
+  had reached Alex (the vendor survey);
+- a worker that stopped short with nothing else working on it was left for whoever noticed.
+"""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from agent_harness import make_agent, put
+from tabularium.core.reply_envelope import Reply
+from tabularium.records import verification
+from tabularium.records.background_runtime import WAITING
+from tabularium.records.task_decisions import STOPPED_SHORT
+
+WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]
+
+
+class WhoActsNext(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "coordinator"
+        self.root.mkdir()
+        self.agent = make_agent("coordinator", self.root)
+        self.store = self.agent._background
+        self.task = self.store.start(1, "Study with a hand-off", completion_items=WORK)["id"]
+        put(self.store, self.task, "running")
+
+    def end(self, outcome="none", text="Interim note: when Cal's packs arrive I'll check them."):
+        (self.store.directory(self.task) / "result.txt").write_text(text, encoding="utf-8")
+        return self.store.finish(self.task, Reply(text, task_outcome=outcome))
+
+    def hand_off(self, items=WORK):
+        from tests.test_delegation_agreement import bind_delegate
+        self.store.add_delegation(self.task, "cal", "req-1", "literature", "worker_judgment")
+        bind_delegate(self.store, self.task, "req-1", items, agent="cal")
+        self.store.record_submission("req-1", self.task, "cal", "research", 0, items)
+
+    def test_a_delegate_that_returns_before_the_pause_hands_the_work_back(self):
+        self.hand_off()
+        self.store.status_checker = lambda agent, rid: "completed"        # Cal finished while the worker was writing
+        self.assertEqual(self.end(), "queued")                              # old rule: needs_attention, and nothing woke it
+        steer = self.store.pending_controls(self.task)
+        self.assertEqual(len(steer), 1)
+        self.assertIn("req-1", steer[0]["text"])
+        self.assertIn("delegate(action='result'", steer[0]["text"])
+        # The same delivery is handed back once. A worker that ends again without reviewing it is Alex's question.
+        self.store.acknowledge([c["id"] for c in steer])
+        put(self.store, self.task, "running")                              # the worker runs again and ends again
+        self.assertEqual(self.end(), "needs_answer")
+        self.assertEqual(self.store.decisions(1, self.task)[0]["question"], STOPPED_SHORT)
+
+    def test_the_poll_and_the_ending_hand_back_with_one_instruction(self):
+        self.hand_off()
+        self.store.status_checker = lambda agent, rid: "running"
+        self.assertEqual(self.end(), WAITING)
+        self.store.status_checker = lambda agent, rid: "completed"
+        self.store.poll_waiting()
+        self.assertEqual(self.store.get(self.task)["status"], "queued")
+        self.assertEqual([c["text"] for c in self.store.pending_controls(self.task)], [self.store.return_steer(self.task, "req-1")])
+
+    def test_a_review_with_a_gap_closes_the_hand_off_and_the_task_can_finish(self):
+        artifact = self.root / "pack.md"
+        artifact.write_text("sources listed\n", encoding="utf-8")
+        items = [dict(item="sources listed", check="text present", critical=True, early=True,
+                      verification=dict(kind="contains", paths=[str(artifact)], text="sources listed")),
+                 dict(item="report written", check="text present", critical=True,
+                      verification=dict(kind="contains", paths=[str(artifact)], text="report written"))]
+        self.hand_off(items)
+        self.store.mark_delegation(self.task, "req-1", "returned")
+        delivery = self.store.save_delegate_result(self.task, "req-1", "DONE: delivered result")
+        self.agent.BACKGROUND_TASK_ID = str(self.task)
+        for n in (1, 2):
+            self.agent._execute_tool_unguarded("verify_requirement", dict(task_id=self.task, request_id="req-1", item=n), 1)
+        verdicts = [dict(item=n, verdict=v, how="ran", evidence="ran the declared check") for n, v in ((1, "met"), (2, "not_met"))]
+        from tabularium.delegation import delegation_contract
+        with patch.object(delegation_contract, "BRIEFS", self.root / "briefs"):
+            out = json.loads(self.agent.tool_delegate(action="accept", chat_id=1, agent="cal", request_id="req-1",
+                                                      task_id=self.task, verdicts=verdicts, delivery_id=delivery,
+                                                      brief_lesson="Say the report file is the deliverable, not the notes."))
+        self.assertEqual(out["critical_unmet"], [2])
+        self.assertIn("closes the request", out["next"])
+        self.assertEqual(self.store.unread_delegations(self.task), [])     # old rule: still 'returned', same as unread
+        self.assertEqual(self.end("completed", "Cal's report was never written; I wrote the comparison myself."), "finished")
+        evidence = self.store.completion(self.task)
+        self.assertEqual(evidence["gaps"], ["req-1: items [2] not met"])
+        self.assertNotIn("Delegated requirements not accepted", json.dumps(evidence["reasons"]))
+
+    def test_a_worker_that_stops_short_asks_owner_once_in_its_own_message(self):
+        self.assertEqual(self.end("blocked", "The site refused the login, so the data is not downloaded."), "needs_answer")
+        pending = self.store.decisions(1, self.task)
+        self.assertEqual([d["question"] for d in pending], [STOPPED_SHORT])
+        self.assertEqual(self.store.completion(self.task)["decision_id"], pending[0]["id"])
+        text = (self.store.directory(self.task) / "result.txt").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("The site refused the login") and text.endswith(STOPPED_SHORT))
+
+    def test_an_instruction_that_arrived_during_the_turn_goes_to_the_worker(self):
+        self.store.control(1, self.task, "steer", "Also cover ETH.")
+        self.assertEqual(self.end(), "queued")                              # old rule: needs_attention
+
+    def test_completed_work_with_a_failed_check_stays_for_the_checks_panel(self):
+        artifact = self.root / "out.txt"
+        artifact.write_text("wrong", encoding="utf-8")
+        verification.declare(self.store, self.task, [dict(item="output says right", check="text", critical=True,
+                             verification=dict(kind="contains", paths=[str(artifact)], text="right"))])
+        self.assertEqual(self.end("completed", "Done."), "needs_attention")
+        self.assertEqual(self.store.decisions(1, self.task), [])
+
+    def test_a_record_of_a_review_with_a_gap_is_closed_once_at_start(self):
+        import sqlite3
+        from tabularium.records.background_runtime import TaskStore
+        self.store.add_delegation(self.task, "cal", "old", "older review", "worker_judgment")
+        db = sqlite3.connect(self.store.database)
+        db.execute("UPDATE delegations SET status='returned', acceptance=? WHERE request_id='old'",
+                   (json.dumps(dict(delivery={}, verdicts=[dict(item=1, verdict="not_met")])),))
+        db.commit()
+        db.close()
+        self.assertEqual(TaskStore(self.root).delegations(self.task)[0]["status"], "read")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -84,7 +84,8 @@ class DelegationAgreement(unittest.TestCase):
         self.fetch()
         result = json.loads(self.accept('not_met', 'judgment'))
         self.assertFalse(result['accepted'])
-        self.assertFalse(self.completion()['passed'])
+        # The review closes the request (2026-11-28); the rejection stays on the task's record as a gap.
+        self.assertEqual(self.completion()['gaps'], ['request: items [1] not met'])
         self.assertEqual(json.loads(self.store.scorecard('request')['verdicts'])[0]['verdict'], 'not_met')
 
     def test_later_instruction_is_in_the_same_agreement(self):
@@ -163,10 +164,10 @@ class DelegationAgreement(unittest.TestCase):
         from tabularium.core.reply_envelope import Reply
         self.fetch()
         self.accept('not_met')
-        self.assertEqual(self.store.finish(self.task, Reply('All done', task_outcome='completed')), 'needs_attention')
-        put(self.store, self.task, 'running')
-        self.accept('met')
-        self.assertEqual(self.store.finish(self.task, Reply('All done', task_outcome='completed')), 'finished')
+        # A negative review no longer holds the task open for good (2026-11-28: tasks 1038, 716, 989, 421); it is
+        # recorded with the verdict the task ends on, so the gap cannot be lost.
+        self.assertEqual(self.store.finish(self.task, Reply('Done; the tradeoff is missing', task_outcome='completed')), 'finished')
+        self.assertEqual(self.store.completion(self.task)['gaps'], ['request: items [1] not met'])
 
     def test_legacy_owner_proof_migrates_without_running_the_check_again(self):
         import hashlib

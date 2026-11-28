@@ -166,7 +166,7 @@ class NoPollGaps(unittest.TestCase):
             {"item": 1, "verdict": "met", "how": "report", "evidence": "recomputed from filing"},
             {"item": 2, "verdict": "partial", "how": "report", "evidence": "file exists, chart empty"}], delivery_id=delivery_id)
         self.assertEqual((critical_unmet, unmet), ([1], [1, 2]))  # reviewing reports is not proof
-        self.assertTrue(self.store.unread_delegations(7))
+        self.assertFalse(self.store.unread_delegations(7))     # a review closes the request, gaps and all (2026-11-28)
         card = self.store.scorecard("req-9")
         self.assertEqual((card["items_total"], card["items_met"], card["critical_total"], card["critical_met"], card["reworks"]), (2, 0, 1, 0, 0))
         self.store.bump_rework("req-9")

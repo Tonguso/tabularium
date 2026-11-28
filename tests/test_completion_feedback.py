@@ -208,7 +208,7 @@ class CompletionFeedback(unittest.TestCase):
             return turn_loop.Exchange(text=json.dumps(done))
         result,wires,messages=self.scripted(agent,[done,another_failure,dict(reply='Saved')])
         self.assertEqual(len(wires),3)
-        self.assertEqual(agent._background.finish(1,result),'needs_attention')
+        self.assertEqual(agent._background.finish(1,result),'needs_answer')   # stopped short after the repairs: Alex decides
     def test_session_limit_does_not_reset_failed_completion_budget(self):
         from tabularium.core import turn_loop
         agent,artifact,receipt=self.prepared()
