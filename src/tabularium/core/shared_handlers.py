@@ -136,7 +136,10 @@ class SharedHandlers:
             # otherwise treat as "needs attention" and kill the turn (task 80, 2026-10-07 14:13).
             # Status-coded errors (401 refresh, 429/5xx retry) and context-window errors keep their
             # own handling at the call site.
-            if getattr(exc, "status_code", None) is None and not self._is_context_window_error(exc):
+            status = getattr(exc, "status_code", None)
+            generic_400 = (status == 400 and not err.get("code") and not err.get("param")
+                           and str(err.get("message") or "").strip().lower() in ("", "bad request"))
+            if (status is None or generic_400) and not self._is_context_window_error(exc):
                 raise self._routing.Unavailable("ChatGPT plan request failed before completion: "
                                            f"{type(exc).__name__}: {str(exc)[:160]}", 120) from exc
             raise

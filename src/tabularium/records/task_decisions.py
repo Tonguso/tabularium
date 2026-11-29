@@ -539,6 +539,11 @@ def finish(store, ident, result, *, commit=True, notes=None):
         # while the same return a minute later would have woken it (poll_waiting).
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
+        req_table = getattr(store.role, "request_table", None)
+        delegated = bool(context.get("notify_telegram") is False or (
+            req_table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (req_table,)).fetchone()
+            and db.execute(f"SELECT 1 FROM {req_table} WHERE task=?", (ident,)).fetchone()
+        ))
         if decisions:
             state = "needs_attention" if isolated else "needs_answer"
             evidence["reasons"].append("An unanswered decision remains.")
@@ -559,7 +564,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
             else:
                 state = "needs_attention"
             evidence["reasons"].append("Unaccepted dependencies: " + ", ".join(d["request_id"] for d in pending))
-        stopped_short = (commit and state == "needs_attention" and not isolated
+        stopped_short = (commit and state == "needs_attention" and not isolated and not delegated
                          and getattr(result, "task_outcome", "none") != "completed")
         if stopped_short:
             # Stopped short with nothing else working on it: Alex decides. A worker that claimed completion and

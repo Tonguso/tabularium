@@ -164,7 +164,9 @@ def call(action, request=None, request_id=None):
     if checkpoint.exists():
         output['checkpoint']=checkpoint.read_text(encoding='utf-8')   # always: Cato sees progress while the job runs
     if task['status']=='needs_answer':
-        output['question']=store.open_question(task['id'])
+        decs=store.decisions(OWNER_CHAT_ID,task['id'])
+        output['decision_id']=decs[0]['id'] if decs else 0
+        output['question']=decs[0]['question'] if decs else store.open_question(task['id'])
         output['note']='Waiting on your answer: delegate(action=\'answer\', request_id, note=...). Nothing is spent while it waits.'
     elif task['status']=='capped':
         output['note']='Paused at its budget; partial result saved. extend raises the cap and resumes; rework/rescope narrow the job.'

@@ -485,7 +485,7 @@ class TaskStore:
     def delegations(self, ident):
         with self.db() as db:
             return [dict(r) for r in db.execute(
-                "SELECT agent,request_id,purpose,source,status,updated,acceptance FROM delegations WHERE task=? ORDER BY created",
+                "SELECT agent,request_id,purpose,source,status,created,updated,acceptance FROM delegations WHERE task=? ORDER BY created",
                 (int(ident),))]
 
     def command_refusal(self, ident, command):
@@ -769,7 +769,7 @@ class TaskStore:
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             data = json.loads(proc.stdout) if proc.returncode == 0 else {}
             if data.get("status") == "question":
-                return {"status": "question", "question": data.get("question", "")}
+                return {"status": "question", "question": data.get("question", ""), "decision_id": data.get("decision_id", 0)}
             return data.get("status") or None
         except Exception:
             return None
@@ -857,9 +857,8 @@ class TaskStore:
         finally:
             temp.unlink(missing_ok=True)
 
-    def refresh_delegations(self, ident):
-        """Mark finished remote requests returned; advance staged chained requests; return those still in flight."""
-        in_flight = []
+    def _refresh_delegations_detail(self, ident):
+        in_flight, asked = [], []
         remote_by_id = {}
         for d in self.delegations(ident):
             if d["status"] != "submitted":
@@ -870,13 +869,18 @@ class TaskStore:
                 self.mark_delegation(ident, d["request_id"], "returned")
                 continue
             if isinstance(remote, dict) and remote.get("status") == "question":
-                self.relay_question(ident, d, remote.get("question", ""))
+                self.relay_question(ident, d, remote.get("question", ""), remote.get("decision_id", 0))
+                asked.append(d)
             in_flight.append(d)
         for d in self.delegations(ident):
             if d["status"] == "staged":
                 if self._dispatch_staged(ident, d, remote_by_id):
                     in_flight.append(self.delegations(ident)[[x["request_id"] for x in self.delegations(ident)].index(d["request_id"])])
-        return in_flight
+        return in_flight, asked
+
+    def refresh_delegations(self, ident):
+        """Mark finished remote requests returned; advance staged chained requests; return those still in flight."""
+        return self._refresh_delegations_detail(ident)[0]
 
     def unanswered(self, ident, delegations):
         """True when one of these delegations' questions was relayed but no answer control has been applied since."""
@@ -888,23 +892,27 @@ class TaskStore:
                 return True
         return False
 
-    def relay_question(self, ident, delegation, question):
-        """Steer this task with the delegate's question, once per distinct question; returns True when relayed."""
+    def relay_question(self, ident, delegation, question, decision_id=0):
+        """Steer this task with the delegate's question, once per distinct decision; returns True when relayed."""
+        if not question:
+            return False
         path = self.directory(ident) / "context.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        key = delegation["request_id"] + "\x00" + question
+        key = (f"{delegation['request_id']}\x00id:{int(decision_id)}" if decision_id
+               else f"{delegation['request_id']}\x00{question}")
         seen = data.setdefault("questions_relayed", [])
-        if not question or key in seen:
+        if key in seen:
             return False
         seen.append(key)
         atomic_json(path, data)
         who = "Cal" if delegation["agent"] == "cal" else "Vit"
         task = self.get(ident)
+        tag = f" (decision #{int(decision_id)})" if decision_id else ""
         self.control(task["chat"], ident, "steer",
-            f"{who} request {delegation['request_id']} ({delegation['purpose']}) has stopped on a question for you: {question}\n"
+            f"{who} request {delegation['request_id']} ({delegation['purpose']}) has stopped on a question{tag} for you: {question}\n"
             f"Answer it with delegate(action='answer', agent='{delegation['agent']}', request_id='{delegation['request_id']}', "
             "note=<your answer>); the delegate resumes from its checkpoint. If you cannot answer, say so in the note and it will deliver what it has.")
         return True
@@ -919,35 +927,76 @@ class TaskStore:
         return (f"{who} request {request_id} returned ({at}); read it with delegate(action='result', agent='{d['agent']}', "
                 f"request_id='{request_id}'), review it with delegate(action='accept', ...) and use it ({d['purpose']}).")
 
+    def _delegate_last_progress(self, ident, d, stall_seen):
+        ts = max(float(d.get("created") or 0), float(d.get("updated") or 0),
+                 float(stall_seen.get(d["request_id"]) or 0))
+        try:
+            from tabularium.records import verification
+            resolved = verification.delegate(self, ident, d["request_id"])
+            if resolved:
+                w_store, w_tid = resolved
+                w_row = w_store.get(w_tid) or {}
+                ts = max(ts, float(w_row.get("updated") or 0))
+                cp = w_store.directory(w_tid) / "checkpoint.json"
+                if cp.is_file():
+                    ts = max(ts, cp.stat().st_mtime)
+        except Exception:
+            pass
+        return ts
+
     def poll_waiting(self):
         with self.db() as db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE status=?", (WAITING,))]
+            rows = [dict(r) for r in db.execute(
+                "SELECT * FROM tasks WHERE status=? OR (status IN ('needs_attention','finished') "
+                "AND EXISTS (SELECT 1 FROM delegations d WHERE d.task=tasks.id AND d.status IN ('submitted','staged')))",
+                (WAITING,))]
         for task in rows:
             ident = task["id"]
-            in_flight = self.refresh_delegations(ident)
-            if self.get(ident)["status"] != WAITING:  # cancelled/resumed meanwhile
+            was_waiting = (task["status"] == WAITING)
+            in_flight, asked = self._refresh_delegations_detail(ident)
+            cur = self.get(ident)["status"]
+            if was_waiting and cur != WAITING:
                 continue
-            asked = [d for d in in_flight if isinstance(self.status_checker(d["agent"], d["request_id"]), dict)]
+            if not was_waiting and cur not in ("needs_attention", "finished"):
+                continue
             if asked and self.unanswered(ident, asked):
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate asked a question; resume queued", notified=1, quiet=True)
                 continue
             if not in_flight:
                 returned = [d for d in self.delegations(ident) if d["status"] == "returned"]
+                if not was_waiting and not returned:
+                    continue
+                pending_texts = {c["text"] for c in self.pending_controls(ident)}
                 for d in returned:
-                    self.control(task["chat"], ident, "steer", self.return_steer(ident, d["request_id"]))
+                    text = self.return_steer(ident, d["request_id"])
+                    if text not in pending_texts:
+                        self.control(task["chat"], ident, "steer", text)
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate returned; resume queued", notified=1, quiet=True)
                 continue
-            with self.db() as db:
-                parked = lifecycle.since(db, ident, WAITING)
-            if time.time() - parked > DELEGATE_MAX_WAIT_SECONDS:
-                ids = "、".join(f"{'Cal' if d['agent'] == 'cal' else 'Vit'} {d['request_id']}" for d in in_flight)
-                from tabularium.memory.memory_store import atomic_text
-                atomic_text(self.directory(ident) / "result.txt",
-                    f"后台任务在等 {ids} 的结果，已超过 {DELEGATE_MAX_WAIT_SECONDS // 60} 分钟仍未返回，所以暂停了，没有交付。"
-                    "可以让我继续等（resume），也可以取消，或者先去查一下对方那边的状态。")
-                self.move(ident, "stop", "needs_attention", "Delegate wait exceeded; foreground decision needed.", quiet=True)
+            if not was_waiting:
+                continue
+            ctx_path = self.directory(ident) / "context.json"
+            try:
+                ctx_data = json.loads(ctx_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                ctx_data = {}
+            stall_seen = ctx_data.setdefault("stall_relayed", {})
+            now = time.time()
+            stalled = [d for d in in_flight if now - self._delegate_last_progress(ident, d, stall_seen) > DELEGATE_MAX_WAIT_SECONDS]
+            if stalled:
+                for d in stalled:
+                    stall_seen[d["request_id"]] = now
+                    who = "Cal" if d["agent"] == "cal" else "Vit"
+                    self.control(task["chat"], ident, "steer",
+                        f"{who} request {d['request_id']} ({d['purpose']}) has made no checkpoint or status progress for "
+                        f"{DELEGATE_MAX_WAIT_SECONDS // 60} minutes while in flight. Inspect its delegate status, checkpoint, "
+                        "logs, or running processes and resolve the stall (steer, rework, rescope, or cancel/replace); "
+                        "do not stop without resolving it unless Alex must make a scope decision.")
+                atomic_json(ctx_path, ctx_data)
+                with self.db() as db:
+                    lifecycle.move(db, ident, "wake", "queued", "Delegate stalled without progress; owner woken to inspect", notified=1, quiet=True)
 
     def activated_since(self, chat, since):
         """True when this chat accepted a start, resume or reopen at or after `since` (a turn's start time). The

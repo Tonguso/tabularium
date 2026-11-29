@@ -29,7 +29,7 @@ OPS = {
     # waits for Cal or Vit; also from needs_answer: a worker's draft can record a question for Alex and, in the same
     # delivery, find a delegate still in flight (task 264, 2026-10-22). The question stays pending while it waits.
     "park":    ({"starting", "running", "needs_answer"}, {WAITING}),
-    "wake":    ({WAITING}, {"queued"}),                                      # the delegate returned or asked
+    "wake":    ({WAITING, "needs_attention", "finished"}, {"queued"}),       # the delegate returned, asked, or stalled
     "ask":     ({"queued", "starting", "running", "needs_answer", WAITING, *STOPPED}, {"needs_answer"}),
     # answered while parked on a delegate: the answer is recorded, the task keeps waiting (2026-10-22, task 264)
     "answer":  ({"needs_answer", "queued", "starting", "running", WAITING, *STOPPED}, {"queued", WAITING}),
