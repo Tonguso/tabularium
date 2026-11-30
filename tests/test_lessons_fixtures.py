@@ -40,13 +40,21 @@ class Fixtures(unittest.TestCase):
             root = Path(tmp) / "coordinator"; root.mkdir()
             skill = root / "skill.md"; skill.write_text("# s", encoding="utf-8")
             trial = dict(cohort="c", skill=str(skill), skill_sha=trials.learning._sha(skill), overrides={}, max_steps=5,
-                         system_prompt="Do the task.", fixtures=FIXTURES)
+                         fixtures=FIXTURES)
             trials.prepare_worker({"trial": trial}, tmp)
             inputs = Path(tmp) / "trial_output" / "inputs" / "inputs" / "members.csv"
             self.assertEqual(inputs.read_text(encoding="utf-8"), FIXTURES["files"][0]["content"])
             self.assertIsNone(trials.read_refusal(inputs))                                   # inside the run's folder
             self.assertIsNotNone(trials.read_refusal(root / "other.csv"))
-            self.assertIn(str(inputs), trials.worker_prompt({"trial": trial}))
+            self.assertIn(str(inputs), trials.worker_prompt({"trial": trial}, "Do the task."))
+            # the run's prompt is the worker's own, with the skill under evaluation in place of the copy it carries
+            method = root / "method.md"; method.write_text("Read archives.", encoding="utf-8")
+            frozen = root / "variant.md"; frozen.write_text("Read archives, newest first.", encoding="utf-8")
+            own = (chr(10) * 2).join(["You are the agent.", "Read archives.", "Runtime rules: answer in the declared format."])
+            told = trials.worker_prompt({"trial": dict(trial, overrides={str(method): str(frozen)})}, own)
+            self.assertIn("Read archives, newest first.", told)
+            self.assertIn("Runtime rules: answer in the declared format.", told)      # nothing of its own prompt is lost
+            self.assertEqual(told.count("Read archives"), 1)                           # the copy it carried is replaced
             with contextlib.redirect_stdout(io.StringIO()):
                 agent = make_agent("coordinator", root)
             trials.scope(agent, {"trial": trial})

@@ -45,7 +45,7 @@ def case_identity(case):
     return regression.fingerprint([{k: case.get(k) for k in ("request", "context")}])
 
 
-def start(agent_root, chat, key, spec, store, system_prompt="Complete the supplied task using the supplied skill."):
+def start(agent_root, chat, key, spec, store):
     root = Path(agent_root).resolve()
     lesson = learning.read(root, chat, key)
     if lesson.get("status") != "proposed" or not lesson.get("proposal"):
@@ -89,7 +89,7 @@ def start(agent_root, chat, key, spec, store, system_prompt="Complete the suppli
     record = dict(version=2, proposal=proposal_id(p), folder=str(folder), cases=cases,
                   splits={i: "development" if i in development else "heldout" for i in ids},
                   exposed=[case_identity(c) for c in cases], repetitions=repetitions, max_steps=steps,
-                  started=time.time(), done=False, ready=False, runs=[], system_prompt=system_prompt,
+                  started=time.time(), done=False, ready=False, runs=[],
                   baseline_sha=learning._sha(folder / ("baseline" + ext)), candidate_sha=learning._sha(folder / ("variant" + ext)))
     def reserve(d):
         if d.get('status') != 'proposed' or proposal_id(d['proposal']) != record['proposal']:
@@ -105,11 +105,9 @@ def start(agent_root, chat, key, spec, store, system_prompt="Complete the suppli
             for attempt in range(repetitions):
                 for arm in (("baseline", "variant") if attempt % 2 == 0 else ("variant", "baseline")):
                     skill = folder / (arm + ext)
-                    prompt_for_arm = system_prompt if check_script else skill_prompt(system_prompt, baseline, skill.read_text(encoding="utf-8"))
                     trial = dict(lesson=key, cohort=str(folder), arm=arm, max_steps=steps,
                                  skill=str(skill), skill_sha=learning._sha(skill),
                                  checks_root=str(root),
-                                 system_prompt=prompt_for_arm,
                                  overrides={str(method): str(skill)}, fixtures=case.get("fixtures") or {})
                     row = store.start(chat, f"[Evaluation {folder.name}/{len(record['runs'])}] " + case["request"],
                                       str(case.get("context", "")), extra={"trial": trial, "notify_telegram": False})
@@ -176,8 +174,21 @@ def skill_prompt(prompt, baseline, candidate):
 SCRIPTED = {"delegate": "delegate", "verify": "execute_command", "search": "web_search"}   # fixture -> the tool it answers
 
 
-def worker_prompt(context):
-    prompt = context['trial']['system_prompt']
+def worker_prompt(context, own):
+    """The system prompt of a trial or calibration run: the worker's own (`own`, the prompt this agent's worker
+    would have for any task), with the skill under evaluation in place of the copy it carries. Until 2026-11-30
+    whoever started the trial supplied a prompt and the worker used that instead of its own: a trial started from
+    the dashboard ran on the identity file alone, without the runtime's rules, so its runs behaved unlike the agent
+    and unlike the runs of a trial the agent started itself."""
+    prompt = own
+    for method, frozen in (context['trial'].get('overrides') or {}).items():
+        if str(method).endswith('.py'):          # a check script is run, not read
+            continue
+        try:
+            live = Path(method).read_text(encoding='utf-8')
+        except OSError:
+            live = ''
+        prompt = skill_prompt(prompt, live, Path(frozen).read_text(encoding='utf-8'))
     files = (context['trial'].get('fixtures') or {}).get('files') or []
     if files:
         base = Path(os.environ.get(TRIAL_DIR_ENV, '')) / 'inputs'

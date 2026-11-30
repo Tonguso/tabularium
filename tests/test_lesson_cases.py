@@ -67,7 +67,7 @@ class LessonCases(unittest.TestCase):
         return self.read(key, slot)
 
     def calibrated(self, key, slot="case"):
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.", slot)
+        lesson_cases.calibrate(self.root, 1, key, self.store, slot)
         self.assertEqual(self.settle(key, slot, "X", "A")["status"], "calibrated")
         return lesson_cases.approve(self.root, 1, key, 7, "yes, add that case", slot)
 
@@ -92,7 +92,7 @@ class LessonCases(unittest.TestCase):
     def test_calibration_runs_both_arms_in_isolation_with_the_skill_as_it_stands(self):
         key = self.lesson()
         lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-        out = lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        out = lesson_cases.calibrate(self.root, 1, key, self.store)
         self.assertEqual(len(out["tasks"]), 2 * lesson_cases.RUNS)
         arms = {}
         for ident in out["tasks"]:
@@ -104,7 +104,7 @@ class LessonCases(unittest.TestCase):
         self.assertIn("Rule to apply, stated by the owner: Save the value", arms["ceiling"])
         self.assertEqual(Path(json.loads((self.store.directory(out["tasks"][0]) / "context.json").read_text(encoding="utf-8"))["trial"]["skill"]).read_text(encoding="utf-8"), SKILL)
         with self.assertRaises(ValueError):
-            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")     # already running
+            lesson_cases.calibrate(self.root, 1, key, self.store)     # already running
 
     def test_calibration_refuses_broken_and_non_discriminating_cases_and_keeps_the_rest(self):
         for floor, ceiling, status, reason in (("A", "A", "rejected", "not discriminating"),
@@ -112,7 +112,7 @@ class LessonCases(unittest.TestCase):
                                                ("X", "A", "calibrated", "makes the difference")):
             key = self.lesson(rule=f"Rule for {floor}{ceiling}")
             lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+            lesson_cases.calibrate(self.root, 1, key, self.store)
             case = self.settle(key, "case", floor, ceiling)
             self.assertEqual(case["status"], status, (floor, ceiling))
             self.assertIn(reason, case["calibration"]["verdict"])
@@ -127,7 +127,7 @@ class LessonCases(unittest.TestCase):
         def run(judge, passes=1):
             key = self.lesson(rule=f"Rule {len(seen)} {judge.__name__}")
             lesson_cases.fill(self.root, 1, key, "case", None, "Owner's wording", judged)
-            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+            lesson_cases.calibrate(self.root, 1, key, self.store)
             for r in self.read(key)["calibration"]["runs"]:
                 (self.store.directory(r["task"]) / "result.txt").write_text(r["arm"], encoding="utf-8")
                 put(self.store, r["task"], "finished")
@@ -162,7 +162,7 @@ class LessonCases(unittest.TestCase):
         judged = [dict(id="tone", description="The reply reads as the owner's own words", check=dict(kind="judgment", rubric="Met only if no phrase is the assistant's own."))]
         key = self.lesson(rule="Rule cut off")
         lesson_cases.fill(self.root, 1, key, "case", None, "Owner's wording", judged)
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        lesson_cases.calibrate(self.root, 1, key, self.store)
         for r in self.read(key)["calibration"]["runs"]:
             (self.store.directory(r["task"]) / "result.txt").write_text(r["arm"], encoding="utf-8")
             put(self.store, r["task"], "finished")
@@ -197,7 +197,7 @@ class LessonCases(unittest.TestCase):
                                                (["X", "X", "X"], ["A", "X", "X"], "rejected", "only 1 of 3 runs passed")):
             key = self.lesson(rule=f"Rule for {''.join(floor)}{''.join(ceiling)}")
             lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+            lesson_cases.calibrate(self.root, 1, key, self.store)
             case = settle_runs(key, floor, ceiling)
             self.assertEqual(case["status"], status, (floor, ceiling))
             self.assertIn(reason, case["calibration"]["verdict"])
@@ -220,7 +220,7 @@ class LessonCases(unittest.TestCase):
     def test_a_crashed_arm_is_a_failed_run_and_the_case_is_refused_not_retried(self):
         key = self.lesson()
         lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        lesson_cases.calibrate(self.root, 1, key, self.store)
         runs = self.read(key)["calibration"]["runs"]
         for run in runs:
             folder = self.store.directory(run["task"]); (folder / "trial_output").mkdir(exist_ok=True)
@@ -235,7 +235,7 @@ class LessonCases(unittest.TestCase):
         with self.assertRaises(ValueError):
             lesson_cases.approve(self.root, 1, key, 7, "yes, add that case")               # not calibrated
         lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        lesson_cases.calibrate(self.root, 1, key, self.store)
         self.settle(key, "case", "X", "A")
         with self.assertRaises(ValueError):
             lesson_cases.approve(self.root, 1, key, 8, "yes, add that case")               # the assistant's words
@@ -279,7 +279,7 @@ class LessonCases(unittest.TestCase):
         self.assertEqual(spec["heldout_cases"], [a + "-reserved"])
         chosen = dict(development_cases=["invoice-v1"], heldout_cases=[b + "-case"])
         self.assertEqual(lesson_cases.default_spec(self.root, 1, a, chosen), chosen)        # explicit choice stands
-        started = trials.start(self.root, 1, a, dict(repetitions=1, max_steps=5), self.store, "You are the agent.")
+        started = trials.start(self.root, 1, a, dict(repetitions=1, max_steps=5), self.store)
         record = learning.read(self.root, 1, a)["trial"]
         self.assertEqual(record["splits"], {a + "-case": "development", b + "-case": "development", a + "-reserved": "heldout"})
         self.assertEqual(len(started["tasks"]), 6)
@@ -296,7 +296,7 @@ class LessonCases(unittest.TestCase):
         extra = dict(id="extra", description="extra.txt holds the write-up", check=dict(kind="text", path="extra.txt", expected="Z"))
         lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A"), extra])
         self.approved_by_the_owner(key)
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        lesson_cases.calibrate(self.root, 1, key, self.store)
         return key, self.settle(key, "case", "X", "A")
 
     def test_a_refused_case_goes_back_to_its_author_with_what_each_check_showed(self):
@@ -316,11 +316,56 @@ class LessonCases(unittest.TestCase):
         self.assertIn("- value (result.txt holds A): 0 of 3 without, 3 of 3 with.", task["request"])
         self.assertNotIn(key, [p["key"] for p in learning.proposals(self.root, 1)])    # being mended: not his to deal with
         # the author takes the stray check out and calibrates again: the case is kept and the owner's go carries on
-        lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
-        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        with patch.object(regression, "api_judge", self.judge_of_removals(corrected=())):
+            lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        self.assertEqual([r["id"] for r in self.read(key)["taken_out"]], ["extra"])
+        lesson_cases.calibrate(self.root, 1, key, self.store)
         put(self.store, task["id"], "finished")
         self.assertIn(self.settle(key, "case", "X", "A")["status"], ("calibrated", "approved"))
         self.assertNotIn("repair_task", self.read(key))
+
+    def test_a_reworded_edit_is_calibrated_in_its_new_words(self):
+        key = self.lesson(rule="Save the value the owner named")
+        lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        self.assertIn("Save the value the owner named", lesson_cases.record(key, learning.read(self.root, 1, key))["rule"])
+        learning.propose_change(self.root, 1, key, self.skill, "", "Save exactly the letter he named, in result.txt.",
+                                {"claim": "The skill says nothing about it.", "silent_at": "the rules", "alternatives": ["a", "b"]})
+        lesson_cases.calibrate(self.root, 1, key, self.store)
+        told = [self.store.get(r["task"])["request"] for r in self.read(key)["calibration"]["runs"] if r["arm"] == "ceiling"]
+        self.assertTrue(all("Save exactly the letter he named" in request for request in told), told[0])
+        self.assertFalse(any("Save the value the owner named" in request for request in told))
+        self.assertEqual(self.read(key)["rule"], "Save exactly the letter he named, in result.txt.")
+
+    def judge_of_removals(self, corrected):
+        """A judge of removed checks that says the named ids ask for what the owner corrected."""
+        def judge(prompt, schema):
+            asked = json.loads(prompt)
+            self.assertIn("what_went_wrong_and_what_the_owner_said", asked)
+            return json.dumps({"items": [{"id": c["id"], "corrected": c["id"] in corrected, "reason": "it is the defect he named"} for c in asked["checks_being_removed"]]})
+        return judge
+
+    def test_a_mending_may_not_take_out_the_check_for_what_the_owner_corrected(self):
+        """2026-11-30: handed back a refused case about reviewing a spec, the author classed the two checks for the
+        defects the owner had named as "not decided by the rule" and removed them; the case then calibrated and the
+        edit would have been applied as proven. Whether a check is the owner's correction is not the author's call."""
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        with patch.object(regression, "api_judge", self.judge_of_removals(corrected=("extra",))):
+            with self.assertRaisesRegex(ValueError, "extra asks for what .* corrected .*reword the edit"):
+                lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        self.assertEqual([r["id"] for r in self.read(key)["requirements"]], ["value", "extra"])      # the case is as it was
+        self.assertNotIn("taken_out", self.read(key))
+        with patch.object(regression, "api_judge", side_effect=TimeoutError("no answer")):           # no verdict, no removal
+            with self.assertRaises(TimeoutError):
+                lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        self.assertEqual(len(self.read(key)["requirements"]), 2)
+
+    def test_what_a_mending_took_out_is_shown_with_the_edit(self):
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        with patch.object(regression, "api_judge", self.judge_of_removals(corrected=())):
+            lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        learning._update(self.root, 1, key, lambda d: (d.pop("case_requested", None), d.pop("auto_apply", None)))
+        shown = next(p for p in learning.proposals(self.root, 1) if p["key"] == key)["shown"]
+        self.assertIn("TAKEN OUT OF THE TRIAL CASE WHEN IT WAS MENDED: extra (extra.txt holds the write-up)", shown)
 
     def test_a_mending_that_ends_without_a_case_returns_the_edit_with_the_authors_finding(self):
         key, case = self.refused_for_a_check_the_rule_does_not_decide()
@@ -342,8 +387,8 @@ class LessonCases(unittest.TestCase):
             self.assertEqual(self.read(key)["revisions"], revision)
             put(self.store, self.read(key)["repair_task"], "finished")
             extra = dict(id="extra", description="extra.txt holds the write-up", check=dict(kind="text", path="extra.txt", expected="Z"))
-            lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A"), extra])   # mended badly
-            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+            lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A"), extra])   # mended badly: nothing removed
+            lesson_cases.calibrate(self.root, 1, key, self.store)
             self.settle(key, "case", "X", "A")
         lesson = learning.read(self.root, 1, key)
         self.assertEqual(lesson["case"]["revisions"], lesson_cases.CASE_REPAIRS)       # no third task

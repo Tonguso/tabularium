@@ -169,7 +169,7 @@ class ParkedActions:
         if edit and self.config.role.learns:                      # a skill-edit verdict is settled in code, like a parked action
             try:
                 outcome = learning.settle_go(self.AGENT_DIR, chat, edit['key'], edit['verdict'],
-                                             self._recall.note(chat, text, "dashboard"), text, self._background, self.SYSTEM_PROMPT)
+                                             self._recall.note(chat, text, "dashboard"), text, self._background)
             except ValueError as exc:
                 outcome = f"Not done: {exc}"
             self.send_message(chat, outcome)

@@ -524,6 +524,9 @@ def proposals(root, chat):
         if not block_reason and not has_cases and case_state == 'rejected':
             verdict_note = (case_obj.get('calibration') or {}).get('verdict') or 'rejected'
             block_reason = f'Case calibration refused ({verdict_note}).'
+        if case_obj.get('taken_out'):     # a mended case: what it no longer checks is his to see before he trusts its trial
+            shown += '\n\nTAKEN OUT OF THE TRIAL CASE WHEN IT WAS MENDED: ' + '; '.join(
+                f"{r['id']} ({' '.join(str(r.get('description', '')).split())[:160]})" for r in case_obj['taken_out'])
         if block_reason: shown += '\n\nNO TRIAL POSSIBLE: ' + block_reason
         if trial.get('notified') and trial.get('report'):
             try: shown += '\n\nTRIAL DONE:\n' + Path(trial['report']).read_text(encoding='utf-8')[:3000]
@@ -637,13 +640,11 @@ VERDICTS = ('apply it, no trial needed', 'apply it', 'drop it', 'draft a case fi
 GO = re.compile(r"^Skill edit (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$")
 
 
-def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt=''):
+def settle_go(root, chat, key, verdict, source_id, quote, store):
     """The owner's verdict on a proposed edit, settled immediately. drop: retired. apply, no trial: applied. apply: runs a
     paired trial from Lesson #1 onward (approving a calibrated case or driving background case calibration first when a
     TaskStore is present), auto-applying on a clean pass and returning to his list only when calibration or the trial
     fails."""
-    if not system_prompt and (Path(root) / 'SKILL.md').exists():
-        system_prompt = (Path(root) / 'SKILL.md').read_text(encoding='utf-8')
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()
@@ -681,7 +682,7 @@ def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt='
             d.pop('go_blocked', None)
         _update(root, chat, key, mark_prep)
         if case_obj.get('requirements'):
-            calibration = lesson_cases.calibrate(root, chat, key, store, system_prompt or 'Complete the supplied task using the supplied skill.')
+            calibration = lesson_cases.calibrate(root, chat, key, store)
             return f"Skill edit {key}: calibrating its trial case ({len(calibration['tasks'])} runs); the paired trial and adoption follow automatically."
         store.start(chat, f"[Skill trial prep {key}] Fill the benchmark case for {key} (lesson action=case) with objective requirements and oracle_basis, then start calibration (lesson action=calibrate). Every requirement must be decided by the rule alone: someone who follows the rule, knowing nothing else about the incident, meets it; someone who does not, probably misses it. Do not message {roster.owner()}.", "", extra={'notify_telegram': False, 'meta': True},
                     completion_items=[{"item": f"Benchmark case for {key} filled with objective requirements and oracle_basis",
@@ -693,7 +694,7 @@ def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt='
         if store is None:
             raise ValueError('No background task store available to run the trial.')
         _update(root, chat, key, lambda d: (d.update(auto_apply={'source_id': int(source_id), 'quote': quote, 'at': time.time()}), d.pop('go_blocked', None)))
-        out = trials.start(root, chat, key, {}, store, system_prompt or 'Complete the supplied task using the supplied skill.')
+        out = trials.start(root, chat, key, {}, store)
         return (f"Skill edit {key}: trial queued, {len(out['tasks'])} runs. Clean passes apply automatically; "
                 "failures return to your list with the report.")
     except ValueError as exc:
@@ -941,7 +942,7 @@ def execute(agent, chat, inputs):
                                            inputs["new_text"], inputs.get("keys") or []), ensure_ascii=False)
         if action == "trial":
             from tabularium.learning import trials
-            return json.dumps(trials.start(agent.AGENT_DIR, chat, inputs["key"], inputs, agent._background, agent.SYSTEM_PROMPT),
+            return json.dumps(trials.start(agent.AGENT_DIR, chat, inputs["key"], inputs, agent._background),
                               ensure_ascii=False)
         if action == "approve":
             return json.dumps(approve(agent.AGENT_DIR, chat, inputs["key"], inputs["source_message_id"],
@@ -962,7 +963,7 @@ def execute(agent, chat, inputs):
                                                 inputs.get("request"), inputs.get("oracle_basis"), inputs.get("requirements"),
                                                 inputs.get("fixtures")), ensure_ascii=False)
         if action == "calibrate":
-            return json.dumps(lesson_cases.calibrate(agent.AGENT_DIR, chat, inputs["key"], agent._background, agent.SYSTEM_PROMPT,
+            return json.dumps(lesson_cases.calibrate(agent.AGENT_DIR, chat, inputs["key"], agent._background,
                                                      inputs.get("slot", "case"), inputs.get("max_steps", 12)), ensure_ascii=False)
         if action == "approve_case":
             return json.dumps(lesson_cases.approve(agent.AGENT_DIR, chat, inputs["key"], inputs["source_message_id"], inputs["quote"],

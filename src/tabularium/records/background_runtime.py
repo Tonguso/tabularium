@@ -1784,7 +1784,7 @@ def worker(ident, agent_dir, role, attempt=None):
                 "Keep relevant findings, evidence and deliverables; avoid an administrative preamble."
             )
             if task_context.get("trial"):
-                agent.SYSTEM_PROMPT = trials.worker_prompt(task_context)
+                agent.SYSTEM_PROMPT = trials.worker_prompt(task_context, agent.SYSTEM_PROMPT)
             from tabularium.memory.memory_store import atomic_text
             from tabularium.records import worktree
             wt_info = None if task_context.get("trial") else worktree.ensure_task_worktree(store, ident)

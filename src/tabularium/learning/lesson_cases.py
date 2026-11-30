@@ -194,20 +194,73 @@ def case_id(key, slot):
 
 
 def record(key, d, slot="case"):
-    """The benchmark case assembled from a lesson's slot, in the shape regression.validate_case checks."""
+    """The benchmark case assembled from a lesson's slot, in the shape regression.validate_case checks. Until its case
+    is approved a lesson's rule is the edit as it is proposed now: the case kept the wording it was drafted with, so
+    an edit reworded after a refusal was calibrated, with the rule "stated outright", in the words it had replaced
+    (2026-11-30)."""
     c = d.get(slot) or {}
     reviewed = c.get("reviewed_by") or DRAFT_REVIEWER
+    proposed = ((d.get("proposal") or {}).get("new_text") or "").strip()
+    rule = proposed[:500] if slot == "case" and proposed and c.get("status") != "approved" else c.get("rule", "")
     return dict(id=case_id(key, slot), version=c.get("version", 1), task_type=(d.get("task_types") or ["other"])[0],
-                request=c.get("request", ""), rule=c.get("rule", ""), split=c.get("split", "development"),
+                request=c.get("request", ""), rule=rule, split=c.get("split", "development"),
                 lesson_from=c.get("from", [key]), oracle=dict(basis=c.get("oracle_basis", ""), reviewed_by=reviewed, version=c.get("version", 1)),
                 requirements=c.get("requirements", []), **({"fixtures": c["fixtures"]} if c.get("fixtures") else {}))
 
 
+CORRECTED_SCHEMA = {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+    "id": {"type": "string"}, "corrected": {"type": "boolean"}, "reason": {"type": "string"}},
+    "required": ["id", "corrected", "reason"], "additionalProperties": False}}}, "required": ["items"], "additionalProperties": False}
+
+
+def taken_out(before, after):
+    """The checks of a case that a revision removes or rewrites: [requirement as it was]."""
+    kept = {r.get("id"): r for r in after or []}
+    return [r for r in before or [] if r.get("id") not in kept or kept[r["id"]].get("check") != r.get("check")
+            or kept[r["id"]].get("description") != r.get("description")]
+
+
+def owners_correction(lesson, removed):
+    """Which of the checks a mending wants out ask for the very thing the owner corrected: {id: reason}. Decided by
+    a judge with the lesson's failure in front of it, not by the author of the case: a case that keeps failing is
+    easiest to pass by deleting the check that matters (2026-11-30: a case about a spec review lost its two checks
+    for the defects the owner had named, and the edit would have been applied as proven)."""
+    failure = str(lesson.get("failure") or lesson.get("title") or "").strip()
+    if not removed or not failure:
+        return {}
+    prompt = json.dumps(dict(
+        what_went_wrong_and_what_the_owner_said=failure,
+        rule_proposed=(lesson.get("proposal") or {}).get("new_text", ""),
+        checks_being_removed=[dict(id=r["id"], description=r.get("description", ""), check=r.get("check")) for r in removed],
+        instruction=("For each check: corrected=true if it asks for the very thing the owner's correction was about (the "
+                     "defect he named, the behaviour he asked for); corrected=false if it asks for something else about "
+                     "the task (the form or quality of a deliverable, a side detail). Return every id exactly once.")), ensure_ascii=False)
+    answer = regression.api_judge(prompt, CORRECTED_SCHEMA)
+    items = json.loads(answer[0] if isinstance(answer, tuple) else answer)["items"]
+    if {i["id"] for i in items} != {r["id"] for r in removed}:
+        raise ValueError("The judge did not answer for every removed check; try the revision again.")
+    return {i["id"]: i["reason"] for i in items if i["corrected"] is True}
+
+
 def fill(root, chat, key, slot="case", request=None, oracle_basis=None, requirements=None, fixtures=None):
     """The agent's draft of the oracle, the checkable points and the fixtures the run needs (regression.validate_fixtures).
-    Validated as a benchmark case; status back to draft."""
+    Validated as a benchmark case; status back to draft. A revision of a refused case may not take out a check that
+    asks for what the owner corrected (owners_correction); what it does take out is kept on the case and shown to him."""
     if slot not in SLOTS:
         raise ValueError("slot is case or reserved.")
+    removed = []
+    if requirements is not None and slot == "case":
+        lesson = learning.read(root, chat, key)
+        earlier = lesson.get(slot) or {}
+        if int(earlier.get("revisions", 0)) > 0:
+            removed = taken_out(earlier.get("requirements"), requirements)
+            held = owners_correction(lesson, removed)
+            if held:
+                from tabularium.core import roster
+                raise ValueError("; ".join(f"{name} asks for what {roster.owner()} corrected ({why})" for name, why in held.items())
+                                 + ". It stays in the case as it is. If the rule as worded does not produce it, the edit is too weak: "
+                                   "reword the edit (lesson action=propose with a sharper new_text) and calibrate the case against "
+                                   "that, or end the task saying so. Do not take the check out.")
 
     def change(d):
         c = d.get(slot)
@@ -221,6 +274,8 @@ def fill(root, chat, key, slot="case", request=None, oracle_basis=None, requirem
             c["oracle_basis"] = str(oracle_basis).strip()
         if requirements is not None:
             c["requirements"] = requirements
+            if removed:
+                c["taken_out"] = (c.get("taken_out") or []) + [dict(id=r["id"], description=r.get("description", "")) for r in removed]
         if fixtures is not None:
             c["fixtures"] = fixtures
         if not c.get("request"):
@@ -234,7 +289,7 @@ def fill(root, chat, key, slot="case", request=None, oracle_basis=None, requirem
                 next=f"calibrate: {RUNS} isolated runs per arm decide whether the case can tell the rule apart; then the owner's yes adds it to the benchmark.")
 
 
-def calibrate(root, chat, key, store, system_prompt, slot="case", max_steps=12, runs=RUNS):
+def calibrate(root, chat, key, store, slot="case", max_steps=12, runs=RUNS):
     """RUNS isolated runs per arm of the drafted case with the lesson's skill as it stands: floor (the request alone)
     and ceiling (the request with the rule stated outright). Graded by reconcile() against the band once all settle."""
     root = Path(root).resolve()
@@ -258,19 +313,18 @@ def calibrate(root, chat, key, store, system_prompt, slot="case", max_steps=12, 
     folder.mkdir(parents=True)
     skill = folder / "baseline.md"
     skill.write_text(baseline, encoding="utf-8")
-    from tabularium.learning import trials
-    prompt = trials.skill_prompt(system_prompt, baseline, baseline)
     calibration = dict(folder=str(folder), case_id=case["id"], runs=[], done=False, started=time.time(), max_steps=max_steps)
     for arm in ("floor", "ceiling"):
         request = case["request"] + ("" if arm == "floor" else "\n\nRule to apply, stated by the owner: " + case["rule"])
         trial = dict(lesson=key, cohort=str(folder), arm=arm, max_steps=max_steps, skill=str(skill), skill_sha=learning._sha(skill),
-                     system_prompt=prompt, overrides={str(method): str(skill)}, calibration=slot, fixtures=case.get("fixtures") or {})
+                     overrides={str(method): str(skill)}, calibration=slot, fixtures=case.get("fixtures") or {})
         for n in range(1, max(1, int(runs)) + 1):
             row = store.start(chat, f"[Calibration {folder.name}/{arm}-{n}] " + request, "", extra={"trial": trial, "notify_telegram": False})
             calibration["runs"].append(dict(task=row["id"], arm=arm))
 
     def change(d):
         d[slot]["status"] = "calibrating"
+        d[slot]["rule"] = case["rule"]            # the wording these runs are told: what an approval then freezes
         d[slot]["calibration"] = calibration
     learning._update(root, chat, key, change)
     return dict(key=key, slot=slot, status="calibrating", tasks=[r["task"] for r in calibration["runs"]],
@@ -377,9 +431,7 @@ def reconcile(store, now=None):
                         approve(store.agent_dir, row["chat"], row["key"], auto["source_id"], auto["quote"], "case")
                         learning._update(store.agent_dir, row["chat"], row["key"], lambda dd: dd.pop("case_requested", None))
                         from tabularium.learning import trials
-                        skill_md = Path(store.agent_dir) / "SKILL.md"
-                        prompt = skill_md.read_text(encoding="utf-8") if skill_md.exists() else "Complete the supplied task using the supplied skill."
-                        trials.start(store.agent_dir, row["chat"], row["key"], {}, store, prompt)
+                        trials.start(store.agent_dir, row["chat"], row["key"], {}, store)
                     except ValueError as exc:
                         def mark_blocked(dd, msg=str(exc), auto=auto):
                             dd.pop("case_requested", None)
