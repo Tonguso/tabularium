@@ -70,8 +70,8 @@ class DashboardMessaging(unittest.TestCase):
         from tests.agent_harness import make_agent
         from tabularium.channels.messaging import decode
         from tabularium.core.reply_envelope import Reply
-        from tabularium.core.roster import AGENTS
-        for name in AGENTS:
+        from tabularium.core import roster
+        for name in roster.agents():
             root = self.root / name
             root.mkdir()
             a = make_agent(name, root)

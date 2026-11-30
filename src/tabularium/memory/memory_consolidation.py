@@ -1,10 +1,10 @@
 """Memory consolidation with a check (2026-10-20): clean-ups from the weekly review go through the lesson flow.
 
 The weekly review lists duplicates, expired facts and stale sections. Before this the agent proposed them in chat and,
-on Alex's yes, rewrote memory.md sentence by sentence through `remember old/new`, and nothing measured whether the
+on the owner's yes, rewrote memory.md sentence by sentence through `remember old/new`, and nothing measured whether the
 agent still knew what it knew. Now a clean-up is a candidate copy of memory.md that is never live: the agent gathers
 the edits (`propose`), the memory exam runs against the candidate and against the live file on the same questions
-(`trial`), Alex sees both scores with the diff, and only his go applies it (`apply`). A correction Alex just gave
+(`trial`), the owner sees both scores with the diff, and only his go applies it (`apply`). A correction the owner just gave
 still lands immediately through `remember old/new`; this path is for tidying, which is where the risk of losing
 something lives. One candidate at a time per agent, in task_state/memory_candidate.{md,json}."""
 import difflib
@@ -12,6 +12,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from tabularium.core import roster
 
 from tabularium.memory import memory_exam
 
@@ -45,7 +46,7 @@ def propose(agent_dir, old, new, reason=""):
         raise ValueError("A consolidation edit needs the exact current text (old).")
     record = status(agent_dir)
     if record.get("trial"):
-        raise ValueError("The candidate has been trialled; apply it, discard it, or wait for Alex's verdict before adding edits.")
+        raise ValueError(f"The candidate has been trialled; apply it, discard it, or wait for {roster.owner()}'s verdict before adding edits.")
     live = agent_dir / "memory.md"
     text = cand.read_text(encoding="utf-8") if cand.exists() else live.read_text(encoding="utf-8-sig")
     if text.count(old) != 1:
@@ -115,14 +116,14 @@ def _score(rec):
 
 
 def apply(agent_dir):
-    """Alex said yes: the candidate becomes memory.md (old text backed up), the candidate is cleared."""
+    """The owner said yes: the candidate becomes memory.md (old text backed up), the candidate is cleared."""
     agent_dir = Path(agent_dir)
     cand, meta = _paths(agent_dir)
     record = status(agent_dir)
     if not cand.exists():
         raise ValueError("No candidate to apply.")
     if not record.get("trial"):
-        raise ValueError("Run the trial first so Alex sees the exam before and after.")
+        raise ValueError(f"Run the trial first so {roster.owner()} sees the exam before and after.")
     live = agent_dir / "memory.md"
     current = live.read_text(encoding="utf-8-sig")
     if record.get("base") and _digest(current) != record["base"]:
@@ -145,7 +146,7 @@ def discard(agent_dir):
 
 
 def summary(agent_dir):
-    """What the agent tells Alex: the edits, and the exam before/after once trialled."""
+    """What the agent tells the owner: the edits, and the exam before/after once trialled."""
     record = status(agent_dir)
     if not record:
         return "No memory candidate."
@@ -164,7 +165,7 @@ def summary(agent_dir):
         lines.append(f"Memory exam on the same questions: live {b['correct']}/{b['partial']}/{b['wrong']} "
                      f"(correct/partial/wrong) → candidate {a['correct']}/{a['partial']}/{a['wrong']}."
                      + (f" Exam error: {a['error'] or b['error']}" if a["error"] or b["error"] else ""))
-        lines.append("Awaiting Alex's go to apply.")
+        lines.append(f"Awaiting {roster.owner()}'s go to apply.")
     else:
-        lines.append("Not yet trialled: run the trial before showing it to Alex.")
+        lines.append(f"Not yet trialled: run the trial before showing it to {roster.owner()}.")
     return "\n".join(lines)

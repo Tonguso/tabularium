@@ -330,7 +330,7 @@ class EpisodeLifecycleTests(unittest.TestCase):
             continue_turn(agent, messages, 1, lambda: run(agent, messages, 1, RedundantReadProvider()))
 
     def test_worker_restart_archives_prior_episode_and_resets_seed(self):
-        from tabularium.core.roster import ROLES
+        from tabularium.core import roster
         from tabularium.records.background_runtime import TaskStore, worker
 
         agent_root = self.root / "vit_restart"
@@ -340,7 +340,7 @@ class EpisodeLifecycleTests(unittest.TestCase):
         style_file = agent_root / "skills" / "talk-like-a-human-being" / "runtime-core.md"
         style_file.parent.mkdir(parents=True, exist_ok=True)
         style_file.write_text("Speak plainly.\n", encoding="utf-8")
-        store = TaskStore(agent_root, ROLES["engineer"])
+        store = TaskStore(agent_root, roster.role("engineer"))
         started = store.start(1, "Repair stuck worker job", "Repository path: sample_repo", completion_items=WORK)
         ident = started["id"]
         claimed = store.claim_next()
@@ -375,7 +375,7 @@ class EpisodeLifecycleTests(unittest.TestCase):
             "ENGINEER_TELEGRAM_BOT_TOKEN": "4:d",
         }
         with patch.dict("os.environ", env), patch("tabularium.core.engine.AgentRuntime.run_turn", fake_run_turn):
-            worker(ident, agent_root, ROLES["engineer"], claimed["attempt"])
+            worker(ident, agent_root, roster.role("engineer"), claimed["attempt"])
 
         ep_path = folder / "task_state" / "episodes" / "episode_001.json"
         self.assertTrue(ep_path.exists())

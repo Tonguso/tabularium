@@ -1,8 +1,8 @@
-"""Brief-quality rules for Cato's delegations: the parts of "give clear orders" that can be enforced.
+"""Brief-quality rules for the coordinator's delegations: the parts of "give clear orders" that can be enforced.
 
 A chief of staff's brief fails in four ways that have nothing to do with wording: too many jobs in one,
 no arithmetic (units x unit cost vs budget), no priority, and not knowing what the delegate can do.
-Cal #17 (2026-10-06) had all four with a perfectly articulate brief. These rules refuse such a brief
+Research request #17 (2026-10-06) had all four with a perfectly articulate brief. These rules refuse such a brief
 before dispatch; the work-delegation skill holds the judgment the rules cannot make, plus worked
 examples under references/briefs/ that grow from the scorecard.
 """
@@ -13,7 +13,9 @@ import re
 import time
 from pathlib import Path
 
-ROOT = _home()/'coordinator'
+from tabularium.core import roster
+
+ROOT = _home()/roster.role_of('coordinator').name
 SKILL = ROOT / 'skills' / 'work-delegation'
 CARDS = SKILL / 'references' / 'delegates'
 BRIEFS = SKILL / 'references' / 'briefs'
@@ -58,7 +60,7 @@ def guesses_refusal(guesses, verdict):
     text = str(verdict or '').strip()
     if text.lower() == 'ok' or text.lower().startswith('wrong:'):
         return ''
-    return ("accept needs guesses_verdict for the delegate's stated assumptions: 'ok' if each matches Alex's intent, or "
+    return ("accept needs guesses_verdict for the delegate's stated assumptions: 'ok' if each matches " + roster.owner() + "'s intent, or "
             "'wrong: <which assumption and what was meant>' (then rework the items it affected). Assumptions: "
             + '; '.join(str(g)[:140] for g in real))
 
@@ -78,7 +80,7 @@ def _under(path, roots):
 
 
 def path_refusal(agent, card, output_path='', *texts):
-    """Refuse a brief that tells the delegate to save somewhere it cannot write (Cal #17: Cato's scratch)."""
+    """Refuse a brief that tells the delegate to save somewhere it cannot write (research request #17: the coordinator's scratch)."""
     roots = card.get('writable_paths') or []
     if not roots:
         return None
@@ -92,23 +94,23 @@ def path_refusal(agent, card, output_path='', *texts):
             before = text[max(0, match.start() - 80):match.start()]
             if SAVE_WORDS.search(before):
                 return (f"The brief tells {agent} to save to {path}, which it cannot write. Writable: {', '.join(roots)}. "
-                        'Fix the path (Cal #17 spent part of its budget discovering this).')
+                        'Fix the path (a delegate once spent part of its budget discovering this).')
     return None
 
 
 # ── The decision to delegate at all ─────────────────────────────────────────────────────────────
 # Multi-agent costs ~15x a single agent's tokens (Anthropic) and matches a single agent at equal budget
 # unless the work is parallel across many units, exceeds one context window, needs a capability the
-# orchestrator lacks, or needs a check it cannot do on itself (2026 equal-budget studies). Alex: Cato
+# orchestrator lacks, or needs a check it cannot do on itself (2026 equal-budget studies). The owner: the coordinator
 # must make that call, not delegate by reflex. So the call is written down and priced.
 
 
 def append_lesson(request_id, agent, lesson, items_unmet, briefs_dir=None):
-    """Counter-examples accumulate where Cato reads before writing the next brief (deduplicated by request_id)."""
+    """Counter-examples accumulate where the coordinator reads before writing the next brief (deduplicated by request_id)."""
     base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
     base.mkdir(parents=True, exist_ok=True)
     path = base / 'lessons.md'
-    header = '# Brief lessons (written by Cato at acceptance when a critical item was not met)\n\n'
+    header = '# Brief lessons (written by ' + roster.called('coordinator') + ' at acceptance when a critical item was not met)\n\n'
     new_line = f"- {time.strftime('%Y-%m-%d')} {agent} {request_id} (unmet items {items_unmet}): {' '.join(str(lesson).split())}"
     if not path.exists():
         path.write_text(header + new_line + '\n', encoding='utf-8')

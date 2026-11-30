@@ -6,7 +6,7 @@ from pathlib import Path
 from tests.agent_harness import make_agent
 from tabularium.records import verification
 from tabularium.learning import regression
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.core.reply_envelope import Reply
 WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]   # judged work is born with its contract
 
@@ -31,7 +31,7 @@ class EfficiencyTests(unittest.TestCase):
         return agent._background.checkpoint(1, 1, 'Saved progress', 'Continue', [], guesses=['none'], completion_items=items)
 
     def test_later_work_keeps_unrelated_proof_but_blocks_completion_for_every_agent(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.agent(name); store = agent._background
             first = self.item(agent, 'towers')
             self.declare(agent, [first])
@@ -84,7 +84,7 @@ class EfficiencyTests(unittest.TestCase):
                 process.terminate(); process.wait(timeout=5)
 
     def test_unchanged_proof_is_reused_without_running_the_tool_again(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.agent(name); store = agent._background
             self.declare(agent, [self.item(agent, 'towers')])
             verification.execute(agent, 1, 1, 1)
@@ -122,7 +122,7 @@ class EfficiencyTests(unittest.TestCase):
 
     def test_each_real_turn_keeps_old_proof_when_later_work_arrives(self):
         from types import SimpleNamespace as NS
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.agent(name); store = agent._background
             first = self.item(agent, 'towers')
             second = self.item(agent, 'carriers')
@@ -182,14 +182,14 @@ class EfficiencyTests(unittest.TestCase):
         self.assertIn(item['item'], agent._background.contract(1))
 
     def test_progress_checkpoint_has_no_role_based_reporting_gate(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.agent(name)
             result = agent._execute_tool_unguarded('task_checkpoint', dict(completed='Saved file', next_action='Continue', evidence=[]), 1)
             self.assertNotIn('not saved', str(result), name)
             self.assertTrue((agent._background.directory(1) / 'checkpoint.json').exists())
 
     def test_preset_verification_is_not_a_second_worker_workflow(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.agent(name); store = agent._background
             case = regression.load_cases(store.agent_dir)[0]
             (store.directory(1) / 'context.json').write_text(json.dumps({'eval': {'case': case['id'], 'benchmark': regression.fingerprint([case])}}))

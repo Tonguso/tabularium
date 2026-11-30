@@ -11,14 +11,14 @@ from pathlib import Path
 import sqlite3
 import time
 
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.memory.fts_index import fts_match_expr, index_text, query_tokens
 
 
 def eligible(agent_dir) -> bool:
     """Only roles with `learns=True` participate in shared work facts; private roles never touch it."""
     name = Path(agent_dir).resolve().name
-    role = ROLES.get(name)
+    role = roster.find(name)
     if role is not None:
         return bool(role.learns)
     return True

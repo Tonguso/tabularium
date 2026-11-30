@@ -1,5 +1,5 @@
 """Durable Telegram inbox (DurableInbox), atomic JSON writes, tool-history recovery and the everyday-style prompt,
-shared by all four agents and the dashboard. The agent runtime itself is engine.AgentRuntime."""
+shared by every agent and the dashboard. The agent runtime itself is engine.AgentRuntime."""
 from tabularium.ops import release
 import functools
 import json
@@ -42,7 +42,7 @@ def atomic_json(path, value):
             os.unlink(tmp)
 
 
-FOLLOW_UP_SECONDS = 3     # bubbles Alex types this close together are one message (2026-10-16)
+FOLLOW_UP_SECONDS = 3     # bubbles the owner types this close together are one message (2026-10-16)
 
 
 _CJK = re.compile(r'[\u4e00-\u9fff]')
@@ -86,7 +86,7 @@ class DurableInbox:
         self.database = self.directory / 'inbox.sqlite3'
         self.send, self.bypass = send, bypass
         self.handlers = {}
-        self.tell = tell              # tell(message, note): a turn about a file Alex sent that could not be read
+        self.tell = tell              # tell(message, note): a turn about a file the owner sent that could not be read
         self.wake = threading.Event()
         self.shutdown = threading.Event()
         self.local = threading.local()
@@ -333,7 +333,7 @@ class DurableInbox:
         return getattr(self.local, 'message_id', None)
 
     def turn_messages(self):
-        """[(message_id, text)] of Alex's messages the running turn has taken in: its own, then follow-ups."""
+        """[(message_id, text)] of the owner's messages the running turn has taken in: its own, then follow-ups."""
         return list(getattr(self.local, 'turn_messages', None) or [])
 
     def turn_sources(self, chat):
@@ -352,14 +352,14 @@ class DurableInbox:
             db.close()
 
     def superseded(self, chat, message_id):
-        """True when Alex has sent `chat` another message after `message_id`: a reply then quotes what it answers,
-        as Alex does himself when several threads run at once (2026-10-20). Otherwise the reply follows his
+        """True when the owner has sent `chat` another message after `message_id`: a reply then quotes what it answers,
+        as the owner does himself when several threads run at once (2026-10-20). Otherwise the reply follows his
         latest message and a quote would be noise."""
         with self.db() as db:
             return db.execute("SELECT 1 FROM jobs WHERE chat=? AND id>(SELECT id FROM jobs WHERE chat=? AND message=?) LIMIT 1", (chat, chat, message_id)).fetchone() is not None
 
     def follow_ups(self, chat, job, presses=False):
-        """Pending text messages Alex sent to `chat` after job `job` started, oldest first, as (id, Message).
+        """Pending text messages the owner sent to `chat` after job `job` started, oldest first, as (id, Message).
         presses: his taps on an ask's buttons too, for the running turn; a tap is never folded into a typed bubble."""
         from tabularium.channels.messaging import decode
         from tabularium.channels.owner_telegram import is_owner
@@ -379,7 +379,7 @@ class DurableInbox:
 
         They settle with that turn, not before it (2026-11-19). Marking them done on pickup meant a turn that
         then crashed left the message neither answered nor failed, so recovery_note, which lists only
-        interrupted/held/failed, could never surface it: Alex's second question of 20:40 was lost that way."""
+        interrupted/held/failed, could never surface it: the owner's second question of 20:40 was lost that way."""
         if ids:
             with self.db() as db:
                 db.executemany("UPDATE jobs SET status='running' WHERE id=? AND status='pending'", [(i,) for i in ids])

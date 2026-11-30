@@ -6,7 +6,7 @@ from unittest.mock import patch
 from tabularium.ops import agent_control
 from tabularium.ops import supervisor
 from tabularium.ops import release
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.records.worker_lease import WorkerLease
 from tabularium.core.agent_runtime import atomic_json
 
@@ -15,7 +15,7 @@ class ReleaseFlow(unittest.TestCase):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.root=Path(temp.name)
         self.target={'commit':'tested','digest':'abc'}
-        self.children=[supervisor.Child(n) for n in AGENTS+('dashboard',)]
+        self.children=[supervisor.Child(n) for n in roster.agents()+('dashboard',)]
         for name,value in [('ROOT',self.root),('STATE',self.root/'logs/supervisor_state.json')]:
             p=patch.object(supervisor,name,value);p.start();self.addCleanup(p.stop)
         p=patch.object(release,'identity',return_value=self.target,create=True);p.start();self.addCleanup(p.stop)
@@ -134,7 +134,7 @@ class TestedSource(unittest.TestCase):
         for p in patches:p.start()
         try:
             release.test_version(Path(temp.name),target)
-            self.assertEqual([Path(c[0]).name for c in calls],['python.exe'])
+            self.assertEqual([Path(c[0]).name for c in calls],['python.exe']*len(release.suites(release.REPO)))   # one run per suite of the checkouttests
         finally:
             for p in reversed(patches):p.stop()
 

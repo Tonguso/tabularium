@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from tests.agent_harness import make_agent
 from tabularium.records import verification
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.core.reply_envelope import Reply
 from tabularium.records.background_runtime import TaskStore
 
@@ -32,7 +32,7 @@ class RequirementsTests(unittest.TestCase):
         return agent._background.checkpoint(1, 1, '', '', [], guesses=['none'], completion_items=items)
 
     def test_omission_cannot_erase_an_unfinished_requirement_in_any_role(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.setup_agent(name)
             self.checkpoint(agent, [self.item('towers'), self.item('carriers')])
             self.checkpoint(agent, [self.item('towers')])
@@ -63,7 +63,7 @@ class RequirementsTests(unittest.TestCase):
         self.assertEqual(len(store.contract_items('r1')), 2)
 
     def test_later_instruction_is_retained_and_verified_before_all_roles_finish(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.setup_agent(name)
             store = agent._background
             self.checkpoint(agent, [self.item('towers')])
@@ -115,7 +115,7 @@ class RequirementsTests(unittest.TestCase):
         self.assertNotIn('4550', text)  # do not reveal oracle answers to the worker
 
     def test_explicit_next_id_can_add_an_obligation_on_both_provider_schemas(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent = self.setup_agent(name)
             self.checkpoint(agent, [self.item('towers')])
             for provider in ('anthropic', 'openai'):

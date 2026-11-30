@@ -5,11 +5,12 @@ import time
 from pathlib import Path
 from datetime import datetime
 from tabularium.core.outcome import Failed
+from tabularium.core import roster
 from tabularium.records.worker_lease import busy
 from tabularium.records import lifecycle
 TOOL = {
     "name": "task_decision",
-    "description": "Persist a task's question BEFORE asking it; list unanswered decisions; answer using an exact user quote. When Alex's current message is the answer, give decision_id and the quote and leave source_id out; otherwise give source_id from search_conversations. A Telegram reply identifies a candidate question only. Record an answer only when his words actually resolve it; clarification and unrelated instructions leave it pending. Answer queues continuation atomically. Never substitute an assistant suggestion for the user's decision. For an exact action answering a worker's pending question, prepare with its decision_id, tool and inputs: this reuses that decision and requests exact approval. Prepare does not execute or approve anything, and it is never a way to ask approval for your own action: run that action; the runtime parks it by itself if it needs Alex's word. Parked actions are approved only by his own yes.",
+    "description": "Persist a task's question BEFORE asking it; list unanswered decisions; answer using an exact user quote. When {owner}'s current message is the answer, give decision_id and the quote and leave source_id out; otherwise give source_id from search_conversations. A Telegram reply identifies a candidate question only. Record an answer only when his words actually resolve it; clarification and unrelated instructions leave it pending. Answer queues continuation atomically. Never substitute an assistant suggestion for the user's decision. For an exact action answering a worker's pending question, prepare with its decision_id, tool and inputs: this reuses that decision and requests exact approval. Prepare does not execute or approve anything, and it is never a way to ask approval for your own action: run that action; the runtime parks it by itself if it needs {owner}'s word. Parked actions are approved only by his own yes.",
     "input_schema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["list", "ask", "answer", "prepare"]},
         "task_id": {"type": "integer"}, "question": {"type": "string"},
@@ -111,7 +112,7 @@ def ask(store, chat, ident, question):
         if ident:
             # notified=1: the question is delivered by whoever asked it (the foreground reply that carries it, or
             # the worker's finish move, which resets the flag for the monitor to send result.txt). Leaving the
-            # default 0 made the monitor re-send the task's OLD result each time Cato asked about it from the
+            # default 0 made the monitor re-send the task's OLD result each time the coordinator asked about it from the
             # foreground: "Portable Tiro is ready to use" went out three times on 2026-10-22 (19:41, 21:03, 21:04).
             lifecycle.move(db, ident, "ask", "needs_answer", "Waiting for decision #" + str(key), notified=1)
         db.commit()
@@ -264,12 +265,12 @@ def finish_action(store, chat, decision, outcome):
 
 
 def answer_from_current(agent, chat, decision, answer, quote):
-    """Answer a decision from the message Alex sent in this turn: no archive search, the quote is checked against
+    """Answer a decision from the message the owner sent in this turn: no archive search, the quote is checked against
     that message itself."""
     inbox = agent._inbox
     message_id = inbox.answering() if hasattr(inbox, "answering") else None
     if not message_id:
-        raise ValueError("No current message from Alex in this turn; give source_id from search_conversations.")
+        raise ValueError(f"No current message from {roster.owner()} in this turn; give source_id from search_conversations.")
     with inbox.db() as db:
         row = db.execute("SELECT payload FROM jobs WHERE chat=? AND message=?", (chat, message_id)).fetchone()
     text = ""
@@ -277,13 +278,13 @@ def answer_from_current(agent, chat, decision, answer, quote):
         raw = json.loads(row[0])
         text = raw.get("text") or raw.get("caption") or ""
     if not quote.strip() or quote not in text:
-        raise ValueError("The quote is not in Alex's current message.")
+        raise ValueError(f"The quote is not in {roster.owner()}'s current message.")
     return answer_record(agent._background, chat, decision, answer,
                          json.dumps({"message_id": message_id, "quote": quote}, ensure_ascii=False))
 
 
 def genuine_source(store, chat, source):
-    """Alex's own words reach the archive two ways: the chat's conversation file, and the inbox queue for a message
+    """The owner's own words reach the archive two ways: the chat's conversation file, and the inbox queue for a message
     that arrived while the agent was busy (2026-10-20: his 18:24 answer sat in inbox.sqlite3 and was refused as a
     quote). Both are his. A worker's copy under task_state/background is a brief, not his message."""
     base = source.split("#", 1)[0]
@@ -336,7 +337,7 @@ def answer_record(store, chat, decision, answer, source):
         if row["state"] != "pending" and not (row["task"] == 0 and row["state"] == "lapsed"):
             raise ValueError("Decision is no longer pending.")
         if row["kind"] == "action":
-            raise ValueError("A parked action runs only on Alex's own yes to it, not through task_decision.")
+            raise ValueError(f"A parked action runs only on {roster.owner()}'s own yes to it, not through task_decision.")
         task = db.execute("SELECT status FROM tasks WHERE id=?", (row["task"],)).fetchone()
         if row["task"] == 0:
             db.execute("UPDATE decisions SET state='answered',answer=?,source=?,updated=? WHERE id=?",
@@ -367,7 +368,7 @@ def answer_record(store, chat, decision, answer, source):
 
 def _settle_owner_tier_worktree(store, decision_row):
     import re
-    m = re.match(r"^Request (\S+) is accepted by Cato and is owner tier\b", str(decision_row.get("question") or ""))
+    m = re.match(r"^Request (\S+) is accepted by " + re.escape(roster.called("coordinator")) + r" and is owner tier\b", str(decision_row.get("question") or ""))
     if not m or not decision_row.get("task"):
         return
     from tabularium.records import verification, worktree
@@ -430,7 +431,7 @@ def completion_evidence(store, ident, result, context, checkpoint):
         except ValueError as exc:
             reasons.append(str(exc))
     else:
-        # No bookkeeping test here (2026-10-24, Alex: [quote removed]): whether every instruction carries a
+        # No bookkeeping test here (2026-10-24, the owner: [quote removed]): whether every instruction carries a
         # declared requirement is guidance in the worker's context, never evidence that work is incomplete. The
         # runtime's own resume note (control 235 on task 348) was counted as an uncovered instruction.
         requirements, _ = verification.contract(store, ident)
@@ -471,7 +472,7 @@ def completion_evidence(store, ident, result, context, checkpoint):
 def finish(store, ident, result, *, commit=True, notes=None):
     """One decision, previewed before the final reply and rechecked when committing task state. `notes` are the
     runtime's own bookkeeping for the dashboard's task segment (route, the delegate's account, a repeated lesson):
-    they never join the text Alex receives (2026-10-26 and 2026-10-31, Alex on COST and [Route] lines)."""
+    they never join the text the owner receives (2026-10-26 and 2026-10-31, the owner on COST and [Route] lines)."""
     folder = store.directory(ident)
     errors = []
     values = []
@@ -532,10 +533,10 @@ def finish(store, ident, result, *, commit=True, notes=None):
         pending = list(db.execute("SELECT request_id,status FROM delegations WHERE task=? AND status NOT IN ('read','cancelled')", (ident,)))
         decisions = db.execute("SELECT 1 FROM decisions WHERE task=? AND state='pending'", (ident,)).fetchone()
         controls = db.execute("SELECT 1 FROM controls WHERE task=? AND applied=0", (ident,)).fetchone()
-        # Who acts next (2026-11-28). Every ending names one: the worker again, a delegate, Alex, or nobody because
+        # Who acts next (2026-11-28). Every ending names one: the worker again, a delegate, the owner, or nobody because
         # the work is done. Until today an ending this table did not name fell into needs_attention, which nobody
         # owns and nothing wakes: 21 of the coordinator's tasks sat there, 12 of them with a hand-off, and on
-        # 2026-11-28 a study stood still for three hours because Cal returned a minute before its worker paused,
+        # 2026-11-28 a study stood still for three hours because the librarian returned a minute before its worker paused,
         # while the same return a minute later would have woken it (poll_waiting).
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
@@ -572,7 +573,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
         stopped_short = (commit and state == "needs_attention" and not isolated and not delegated
                          and getattr(result, "task_outcome", "none") != "completed")
         if stopped_short:
-            # Stopped short with nothing else working on it: Alex decides. A worker that claimed completion and
+            # Stopped short with nothing else working on it: the owner decides. A worker that claimed completion and
             # failed a check stays needs_attention, the delivered work the dashboard's Checks are for.
             now = time.time()
             decision = db.execute("INSERT INTO decisions(task,chat,question,created,updated) VALUES (?,?,?,?,?)",
@@ -621,7 +622,7 @@ def completion_feedback(agent, chat, result):
                       '\nRepair these specific gaps using the existing artifacts and tools. Preserve valid proof; '
                       'do not repeat completed actions. If work is complete, declare task_outcome=completed. '
                       'If a real blocker prevents repair, record it and declare blocked or ask the needed question. '
-                      'These diagnostics are runtime feedback, not a message from Alex.')
+                      'These diagnostics are runtime feedback, not a message from ' + roster.owner() + '.')
 
 
 def live(store, chat, ident):
@@ -669,7 +670,7 @@ def context(store, chat, task=None):
         outcomes = [dict(r) for r in db.execute(
             "SELECT id,task,question,state,answer FROM decisions WHERE chat=? AND kind='action' AND state<>'pending' "
             "AND (? IS NULL OR task=?) ORDER BY updated DESC LIMIT 6", (chat, task, task))]
-        # Alex's recent answers to this chat's questions, whichever turn or worker asked them: a ruling binds every
+        # The owner's recent answers to this chat's questions, whichever turn or worker asked them: a ruling binds every
         # later question, so no one offers again what he refused (2026-11-08: the same "delete the left piece"
         # option came back four times in one morning, from the foreground and from a worker that never saw his no).
         rulings = [dict(id=r['id'], question=r['question'][:300], answer=r['answer'][:300]) for r in db.execute(
@@ -707,15 +708,15 @@ def context(store, chat, task=None):
     if outcomes:
         evidence['action_outcomes'] = outcomes
     if rulings:
-        evidence['owner_rulings'] = {'note': "Alex's answers in this chat over the last two days, newest first. They bind "
+        evidence['owner_rulings'] = {'note': roster.owner() + "'s answers in this chat over the last two days, newest first. They bind "
                                              "every later question here and in every worker: never offer again what he refused.",
                                      'answers': rulings}
     if unanswered:
-        evidence['questions_not_answered'] = {'count': unanswered, 'note': "Conversation questions of the last week that Alex "
+        evidence['questions_not_answered'] = {'count': unanswered, 'note': "Conversation questions of the last week that " + roster.owner() + " "
                                               "moved past without answering; not shown here (task_decision list has them). "
                                               "Ask one again only when its matter is live, never as a reminder."}
     if aside:
-        evidence['tasks_set_aside'] = {'count': aside, 'note': "Stopped tasks Alex has moved past; not shown here "
+        evidence['tasks_set_aside'] = {'count': aside, 'note': "Stopped tasks " + roster.owner() + " has moved past; not shown here "
                                        "(background_task status lists them). Resume one only when he asks for that work."}
     return "[Live task evidence; historical assistant claims are not current status]\n" + json.dumps(evidence, ensure_ascii=False)
 
@@ -737,9 +738,9 @@ def execute(agent, chat, inputs):
             tool, values = inputs["tool"], inputs["inputs"]
             decision_id = int(inputs.get("decision_id") or 0)
             if not decision_id:
-                # 2026-11-13: the coordinator parked a read-only command this way and told Alex the system had held it.
+                # 2026-11-13: the coordinator parked a read-only command this way and told the owner the system had held it.
                 raise ValueError("Prepare attaches an exact action to a worker's pending question. An action of your own "
-                                 "is run, not prepared: the runtime parks it by itself if it needs Alex's word.")
+                                 f"is run, not prepared: the runtime parks it by itself if it needs {roster.owner()}'s word.")
             schemas = {(t.get('function') or t)['name']: (t.get('function') or t)
                        for t in agent.available_tools('anthropic')}
             if tool not in ('send_email', 'execute_command') or tool not in schemas:
@@ -770,8 +771,8 @@ def execute(agent, chat, inputs):
 
 def _log_mismatch(agent, mismatches):
     """A reply whose task statuses disagree with the records is logged, not annotated. Until 2026-10-20 22:09 a
-    line like "（状态更正：任务 241 在等您决定）" was appended to Alex's chat: internal task numbers, from records that
-    were themselves stale (decision 10 was old and Cato was right), stuck even onto Cato's apology for them. The
+    line like "（状态更正：任务 241 在等您决定）" was appended to the owner's chat: internal task numbers, from records that
+    were themselves stale (decision 10 was old and the coordinator was right), stuck even onto the coordinator's apology for them. The
     records are attached to every turn before the agent writes; after it writes, a disagreement is evidence for
     the logs and the trace, never text in his chat."""
     label = "unchecked" if mismatches is None else ";".join(f"{r.get('task_id')}:{r.get('state')}" for r in mismatches)
@@ -784,7 +785,7 @@ def _log_mismatch(agent, mismatches):
 def declaration_error(store, chat, result, task):
     """Why the reply's declared decision cannot be bound, or None. A pure check: the turn loop bounces the draft on
     it once, and verify_reply falls back to a new question instead of ending the turn (2026-10-27 23:27, the
-    refusal text reached Alex as "Task stopped")."""
+    refusal text reached the owner as "Task stopped")."""
     decision = int(getattr(result, 'decision_id', 0))
     if not decision:
         return None

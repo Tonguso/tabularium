@@ -11,12 +11,12 @@ from tests.agent_harness import make_agent, put
 from tabularium.records.background_runtime import TaskStore
 from tabularium.records import verification
 from tabularium.records import task_decisions
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 
 
 def bind_delegate(store, task, request, items, agent='vit'):
     name, table = ('engineer', 'engineering_requests') if agent == 'vit' else ('librarian', 'research_requests')
-    remote = TaskStore(store.agent_dir.parent / name, ROLES[name])
+    remote = TaskStore(store.agent_dir.parent / name, roster.role(name))
     child = remote.start(store.get(task)['chat'], 'Synthetic delegated brief', completion_items=items)['id']
     db = sqlite3.connect(remote.database)
     try:
@@ -215,7 +215,7 @@ class DelegationAgreement(unittest.TestCase):
                     request_id=request_id,brief='Explain the tradeoff from supplied evidence',purpose='Synthetic comparison',
                     completion_condition='Tradeoff explained',completion_items=self.items,budget_tokens=1000,
                     allowed_paths=[str(client.ROOT)],_runner=runner))
-                remote=TaskStore(client.ROOT,ROLES[name]); child=response['task_id']
+                remote=TaskStore(client.ROOT,roster.role(name)); child=response['task_id']
                 remote.ask(1,child,'Include uncertainty?')
                 self.agent.tool_delegate(action='answer',agent=short,chat_id=1,task_id=self.task,
                     request_id=request_id,note='Yes, explain uncertainty',_runner=runner)

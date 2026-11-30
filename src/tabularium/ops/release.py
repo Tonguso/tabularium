@@ -17,12 +17,24 @@ MARKER = "RELEASE.json"           # written beside the package in a snapshot: th
 SNAPSHOTS = ".release"            # <home>/.release/<commit>/src/tabularium
 PIDS = ".pids"                    # <snapshot>/.pids/<pid>: the processes running this snapshot; it is never pruned under them
 KEEP_SNAPSHOTS = 2
-# What a release is: the package it ships (archive() packs exactly this) and the suite that certifies it. Agent folders
+# What a release is: the package it ships (archive() packs exactly this) and the suites that certify it. Agent folders
 # are the home's data, read live by the running agents: the dashboard writes routing.json there and agents edit their
 # own skills. Counted as source they failed every release that met a dashboard save (three on 2026-11-15) and could stop
 # an agent at startup ('Source changed during agent startup').
 SHIPPED = "src/tabularium/"
-CERTIFIED = (SHIPPED, "tests/")
+
+
+def certified(name):
+    """True for a tracked file a release is made of: the package, the suite, or a suite kept in an agent's folder."""
+    parts = name.split("/")
+    return name.startswith((SHIPPED, "tests/")) or (len(parts) > 2 and parts[1] == "tests")
+
+
+def suites(checkout):
+    """The test folders of a checkout: its own, then any an agent folder carries (one that holds tests; a left-over
+    empty folder is not a suite)."""
+    return ("tests", *sorted(p.parent.name + "/tests" for p in Path(checkout).glob("*/tests")
+                             if p.parent.name != "src" and any(p.glob("test_*.py"))))
 
 ROOT = _home()
 
@@ -96,7 +108,7 @@ def commit(checkout=None):
 
 
 def uncommitted(checkout=None):
-    """Tracked release files (SHIPPED and its suite) changed since the last commit; [] when clean. The home's data in
+    """Tracked release files (SHIPPED and its suites) changed since the last commit; [] when clean. The home's data in
     the agent folders is not a release file, whatever git tracks."""
     repo = Path(checkout) if checkout else REPO
     if repo is None:
@@ -106,7 +118,7 @@ def uncommitted(checkout=None):
     if out.returncode:
         raise RuntimeError("git status failed: " + out.stderr.strip()[:300])
     changed = [line[3:].split(" -> ")[-1].strip('"') for line in out.stdout.splitlines() if line.strip()]
-    return [name for name in changed if name.startswith(CERTIFIED)]
+    return [name for name in changed if certified(name)]
 
 
 def identity(checkout=None):
@@ -151,7 +163,7 @@ def snapshot(target, root=None):
     export of the same release is reused; snapshots beyond KEEP_SNAPSHOTS go. None without a checkout (an installed
     package runs itself). Until 2026-11-12 every process imported the package from the working tree, so an edit on
     disk reached running agents through their lazy imports and every new worker before any test or commit (the
-    themes->dockets rename on disk broke the docket loop in all four agents for two hours)."""
+    themes->dockets rename on disk broke the docket loop in every agent for two hours)."""
     if REPO is None or not target or not target.get("commit"):
         return None
     base = Path(root or ROOT) / SNAPSHOTS / target["commit"]
@@ -206,7 +218,8 @@ def test_version(root, target):
     python = str(Path(sys.executable).with_name('python.exe')) if sys.platform == 'win32' else sys.executable
     settings = config.settings_keys(root)
     env = {k: v for k, v in child_env(REPO).items() if k not in settings}
-    for directory in ('tests',):
+    env['TABULARIUM_ROSTER'] = str(REPO / 'tests' / 'roster.json')     # the suites' own cast, never this home's
+    for directory in suites(REPO):
         result = subprocess.run([python, '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', str(REPO/directory)],
                                 capture_output=True, timeout=600, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

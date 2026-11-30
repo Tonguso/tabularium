@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from tabularium.ops import agent_control
 from tabularium.ops import supervisor
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.core.agent_runtime import atomic_json
 
 
@@ -22,15 +22,15 @@ class RestartEvidence(unittest.TestCase):
     def test_status_never_uses_idle_from_a_dead_process(self):
         now = time.time()
         atomic_json(self.root/'logs/supervisor_state.json', {'updated': now, 'children': {
-            name: {'running': False, 'pid': None} for name in AGENTS}})
-        for name in AGENTS:
+            name: {'running': False, 'pid': None} for name in roster.agents()}})
+        for name in roster.agents():
             atomic_json(self.root/name/'task_state/health.json', {'pid': 42, 'phase': 'idle', 'last_progress': now})
         result = agent_control.status(self.root)
         self.assertNotIn('idle', result)
         self.assertNotIn('pid=42', result)
 
     def test_three_planned_exits_restart_immediately_for_every_agent(self):
-        for name in AGENTS:
+        for name in roster.agents():
             child = supervisor.Child(name)
             for number in range(3):
                 child.instance = str(number)
@@ -74,8 +74,8 @@ class LiveEvidence(unittest.TestCase):
         self.record = {'pid': self.pid, 'created': self.created, 'instance': 'current', 'python_pid': self.pid,
                        'started': self.created, 'running': True}
         self.state = {'pid': self.pid, 'created': self.created, 'updated': self.now,
-                      'children': {name: dict(self.record) for name in AGENTS}}
-        for name in AGENTS:
+                      'children': {name: dict(self.record) for name in roster.agents()}}
+        for name in roster.agents():
             atomic_json(self.root/name/'task_state/health.json', {'pid': self.pid, 'instance': 'current',
                         'phase': 'idle', 'last_progress': self.now})
             atomic_json(self.root/name/'task_state/transport.json', {'pid': self.pid, 'poll_ok': True, 'time': self.now})
@@ -90,17 +90,17 @@ class LiveEvidence(unittest.TestCase):
     def test_a_health_file_written_after_the_status_clock_was_read_is_fresh_not_stale(self):
         # The agents write health every second; a status call samples its clock first, so a file a few
         # milliseconds newer than that clock is the normal case, not evidence of anything (2026-10-27).
-        for name in AGENTS:
+        for name in roster.agents():
             atomic_json(self.root/name/'task_state/health.json', {'pid': self.pid, 'instance': 'current',
                         'phase': 'idle', 'last_progress': self.now+0.05})
             atomic_json(self.root/name/'task_state/transport.json', {'pid': self.pid, 'poll_ok': True, 'time': self.now+0.05})
         self.state['updated'] = self.now+0.05
         self.save()
-        self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in AGENTS))
+        self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in roster.agents()))
 
     def test_ready_requires_fresh_owned_health_and_live_supervisor(self):
-        self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in AGENTS))
-        for name in AGENTS:
+        self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in roster.agents()))
+        for name in roster.agents():
             for bad in [{'instance': 'old'}, {'last_progress': self.now-151}, {'pid': 99999999}]:
                 health = {'pid': self.pid, 'instance': 'current', 'phase': 'idle', 'last_progress': self.now}
                 atomic_json(self.root/name/'task_state/health.json', dict(health, **bad))
@@ -159,7 +159,7 @@ class LiveEvidence(unittest.TestCase):
         try:
             agent_control.request_restart(root=self.root)
             children=[]
-            for name in AGENTS:
+            for name in roster.agents():
                 child=supervisor.Child(name);child.adopted=self.pid;child.instance='current';children.append(child)
             future=Future();future.set_result(target)
             supervisor.release_step(children,None,lambda *a:future)
@@ -229,7 +229,7 @@ a.serve_forever()
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        for name in AGENTS:
+        for name in roster.agents():
             folder = root/name
             folder.mkdir()
             instance = name+'-instance'

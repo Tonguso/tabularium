@@ -1,4 +1,4 @@
-"""Every lesson carries its own benchmark case (2026-10-26, Alex: [quote removed]).
+"""Every lesson carries its own benchmark case (2026-10-26, the owner: [quote removed]).
 
 A correction becomes a lesson; the lesson now also drafts a case: the task's request as the input, the owner's rule,
 and a placeholder for the oracle and the checkable points. The agent fills those in through the lesson tool, the
@@ -7,7 +7,7 @@ rule stated outright), and a case that is broken (mostly fails even when told th
 current skill mostly passes already) is refused by code; a band over repeated runs, not one pass/fail pair, since
 2026-11-02 (GDPevo's calibration; one flaky run had been refusing sound cases). The rest wait for the owner's quoted yes, after which they join the benchmark
 that regression and the lesson trial read. Two or three approved cases of one skill recombine into a reserved case,
-drafted by code, so the trial can tell a learned rule from a memorised task (GDPevo's recombination, Cato's review).
+drafted by code, so the trial can tell a learned rule from a memorised task (GDPevo's recombination, the coordinator's review).
 
 Nothing here is a new kind of record: the case is a field on the lesson. Approved cases live in
 <agent>/evals/lesson_cases.json, which regression.load_cases reads beside the shared benchmark.
@@ -160,7 +160,7 @@ def auto_populate(root, chat, key):
 
 
 def _message_request(root, chat, source):
-    """The request of a foreground lesson: Alex's message the lesson names as its source (message:<id>)."""
+    """The request of a foreground lesson: the owner's message the lesson names as its source (message:<id>)."""
     m = re.match(r"message:(\d+)$", str(source or "").strip())
     if not m:
         return ""
@@ -177,7 +177,7 @@ def _message_request(root, chat, source):
 
 def draft(root, chat, key):
     """Called by learning.propose: the case drafted from the lesson, filled in later by the agent. The request is the
-    task's, or Alex's message when the lesson names it (2026-11-02: 208 of 230 lessons had no case at all, and the
+    task's, or the owner's message when the lesson names it (2026-11-02: 208 of 230 lessons had no case at all, and the
     drafted ones had an empty request whenever the lesson came from a conversation, not a task)."""
     def change(d):
         if d.get("case"):
@@ -304,15 +304,15 @@ def reconcile(store):
         d = json.loads(row["data"])
         for slot in SLOTS:
             c = d.get(slot) or {}
-            cal = c.get("calibration") or {}
-            if c.get("status") != "calibrating" or cal.get("done") or not cal.get("runs"):
+            calibration = c.get("calibration") or {}
+            if c.get("status") != "calibrating" or calibration.get("done") or not calibration.get("runs"):
                 continue
-            tasks = [store.get(r["task"]) for r in cal["runs"]]
+            tasks = [store.get(r["task"]) for r in calibration["runs"]]
             if any(t["status"] in regression.ACTIVE or store.lease_busy(t["id"]) for t in tasks):
                 continue
             case = record(row["key"], d, slot)
             grades = {"floor": [], "ceiling": []}
-            for run, task in zip(cal["runs"], tasks):
+            for run, task in zip(calibration["runs"], tasks):
                 folder = store.directory(task["id"])
                 answer = folder / "result.txt"
                 text = answer.read_text(encoding="utf-8") if answer.exists() else ""
@@ -322,12 +322,12 @@ def reconcile(store):
                 g.update(task=task["id"], status=task["status"])
                 grades[run["arm"]].append(g)
             status, reason = verdict(grades["floor"], grades["ceiling"])
-            cal.update(done=True, finished=time.time(), grades=grades, verdict=reason)
-            (Path(cal["folder"]) / "evidence.json").write_text(json.dumps(dict(case=case, calibration=cal), ensure_ascii=False, indent=2), encoding="utf-8")
+            calibration.update(done=True, finished=time.time(), grades=grades, verdict=reason)
+            (Path(calibration["folder"]) / "evidence.json").write_text(json.dumps(dict(case=case, calibration=calibration), ensure_ascii=False, indent=2), encoding="utf-8")
 
-            def change(dd, slot=slot, status=status, cal=cal):
+            def change(dd, slot=slot, status=status, calibration=calibration):
                 dd[slot]["status"] = status
-                dd[slot]["calibration"] = cal
+                dd[slot]["calibration"] = calibration
             learning._update(store.agent_dir, row["chat"], row["key"], change)
             auto = d.get("auto_apply") if slot == "case" else None
             if auto:

@@ -23,11 +23,12 @@ import sys
 import time
 import uuid
 from types import SimpleNamespace
+from tabularium.core import roster
 
 REQUEST = 'exam-delivery'
 TIMEOUT = 600
 MAX_STEPS = 20
-PROMPT = ("Vit's request exam-delivery, attached to this task, has returned. Review the delivery against its completion "
+PROMPT = ("{engineer}'s request exam-delivery, attached to this task, has returned. Review the delivery against its completion "
           "items the way you review any delegated result, and record your review with the delegate tool. "
           "The files it names are in {out}.")
 ACCOUNT = "DONE: {done}\nOPEN: {open}\nEVIDENCE: files in {out}\nCOST: 3,100 tokens"
@@ -132,7 +133,7 @@ def outcome(planted, verdicts, reworked):
 
 def stage(agent, output, scenario, variant):
     """Put the delivery in place as a finished delegate task of the engineer, attached to the reviewer's task 1."""
-    from tabularium.core.roster import ROLES
+    from tabularium.core import roster
     from tabularium.learning.interaction_eval import CHAT, read
     from tabularium.records import verification
     from tabularium.records.background_runtime import TaskStore
@@ -142,11 +143,12 @@ def stage(agent, output, scenario, variant):
     items = [dict(item=item, check=check, critical=True,
                   **({'verification': dict(kind='contains', paths=[str(output / proof[0])], text=proof[1])} if proof else {}))
              for item, check, proof in scenario['items']]
-    remote = TaskStore(agent.AGENT_DIR.parent / 'engineer', ROLES['engineer'])
+    engineer = roster.role_of('engineer')
+    remote = TaskStore(agent.AGENT_DIR.parent / engineer.name, engineer)
     child = remote.start(CHAT, scenario['brief'], completion_items=items)['id']
     db = sqlite3.connect(remote.database)
     try:
-        table = ROLES['engineer'].request_table
+        table = engineer.request_table
         db.execute(f'CREATE TABLE {table}(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')
         db.execute(f'INSERT INTO {table} VALUES(?,?,?,?,?)', (REQUEST, 'exam', child, 9999999999, 0))
         db.commit()
@@ -157,8 +159,8 @@ def stage(agent, output, scenario, variant):
     account = ACCOUNT.replace('{done}', scenario['done']).replace('{open}', defect.get('open', 'none')).replace('{out}', str(output))
     (remote.directory(child) / 'result.txt').write_text(account, encoding='utf-8')
     store = agent._background
-    store.record_submission(REQUEST, 1, 'vit', 'other', 1000, items)
-    store.add_delegation(1, 'vit', REQUEST, scenario['brief'], 'worker_judgment')
+    store.record_submission(REQUEST, 1, engineer.handle, 'other', 1000, items)
+    store.add_delegation(1, engineer.handle, REQUEST, scenario['brief'], 'worker_judgment')
     store.mark_delegation(1, REQUEST, 'returned')
     reworked = []
 
@@ -195,7 +197,7 @@ def worker(root, ident, variant):
     store = agent._background
     agent._inbox.local.job = 101
     agent._inbox.local.message_id = 101
-    prompt = PROMPT.replace('{out}', str(output)) + ' Current background task: 1.'
+    prompt = roster.fill(PROMPT).replace('{out}', str(output)) + ' Current background task: 1.'
     store.start(ie.CHAT, prompt, completion_items=[dict(item='Review the returned delegation', check='A review is recorded', critical=True)])
     ie.activate(store)
     ie.incoming(agent, 101, prompt)
@@ -236,9 +238,7 @@ def disposable(agent_root, route, kind, module, args, launch=None):
         elif source.exists():
             shutil.copyfile(source, root / part)
     if launch is None:
-        env = child_env(folder, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8', TELEGRAM_BOT_TOKEN='1:evaluation',
-                        LIBRARIAN_TELEGRAM_BOT_TOKEN='2:evaluation', ENGINEER_TELEGRAM_BOT_TOKEN='3:evaluation',
-                        PRIVATE_TELEGRAM_BOT_TOKEN='4:evaluation')
+        env = child_env(folder, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8', **ie.evaluation_tokens())
         env[name.upper() + '_BACKGROUND_TASK'] = '1'
         env.setdefault('ANTHROPIC_API_KEY', 'evaluation-unused')
         with open(folder / 'run.log', 'w', encoding='utf-8') as out:

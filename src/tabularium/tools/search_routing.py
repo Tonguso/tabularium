@@ -1,6 +1,6 @@
 """Model-native web search, tried in each agent's own primary-model route order.
 
-Search order for every agent (Alex, 2026-10-06):
+Search order for every agent (the owner, 2026-10-06):
     AnySearch -> Tavily -> the agent's routing.json sequence, e.g.
     ChatGPT subscription -> Claude subscription -> OpenAI API -> Anthropic API.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.models.provider_routing import KINDS, config, read
 
-# Engine order shared by all four agents, set on the dashboard (Manage model page). Read on every search.
+# Engine order shared by every agent, set on the dashboard (Manage model page). Read on every search.
 ENGINES = ("anysearch", "tavily", "model")
 ENGINE_LABELS = {"anysearch": "AnySearch", "tavily": "Tavily", "model": "model routes"}
 DEFAULT_ORDER_FILE = Path(__file__).resolve().parent / "search_order.json"     # the package default

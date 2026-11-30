@@ -6,7 +6,7 @@ import unittest
 from tests.agent_harness import make_agent
 from tabularium.records.background_runtime import TaskStore
 from tabularium.records.task_decisions import answer_record
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]   # judged work is born with its contract
 
 
@@ -17,7 +17,7 @@ class ContextLoadingTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_worker_scope_and_full_contract_for_every_role(self):
-        for name in AGENTS:
+        for name in roster.agents():
             root = self.root / name
             root.mkdir()
             agent = make_agent(name, root, background=True)

@@ -1,4 +1,4 @@
-"""Lessons: one flow, Alex's (2026-10-12); a lesson names its cause (2026-11-10).
+"""Lessons: one flow, the owner's (2026-10-12); a lesson names its cause (2026-11-10).
 
     record  ->  show the proposed improvement  ->  apply it after his go  ->  check whether it works
     candidate   proposed                          applied                    verified (or back to candidate)
@@ -6,14 +6,14 @@
 Before this there were three paths that disagreed: approve a lesson and then separately approve a skill edit
 (approve / mark_folded), an operator-only deploy that injected "validated guidance" beside the skill (deploy /
 guidance, never used), and a weekly script that batched candidates into grouped changes (learning_loop.py). Now the
-thing Alex approves is the exact edit, the runtime applies exactly that edit, and the lesson stays open until a real
+thing the owner approves is the exact edit, the runtime applies exactly that edit, and the lesson stays open until a real
 task shows whether the failure recurred. A model cannot move a lesson past 'candidate' through project_record; only
-these functions change its status, and approval needs Alex's own words from the conversation record.
+these functions change its status, and approval needs the owner's own words from the conversation record.
 
-2026-10-24, after Cato's survey of learning frameworks (ACE's delta edits): an approved lesson that adds a rule is
+2026-10-24, after the coordinator's survey of learning frameworks (ACE's delta edits): an approved lesson that adds a rule is
 appended as one entry in the skill's "## Lessons" ledger, tagged with its key, never as a rewrite of the skill's
 prose. Every check on a later task counts for the entry (helped / hurt), and a verified entry keeps being counted.
-The weekly digest names entries that hurt more than they helped and entries that look alike, for Alex to retire or
+The weekly digest names entries that hurt more than they helped and entries that look alike, for the owner to retire or
 merge; retire removes the entry on his words. Nothing here grades a lesson from the agent's opinion: counts come from
 recorded checks, each with evidence.
 
@@ -33,6 +33,7 @@ import re
 import sqlite3
 import time
 from tabularium.records.project_store import ProjectStore
+from tabularium.core import roster
 
 OPEN = ("candidate", "proposed", "applied")
 LEDGER = "## Lessons"
@@ -84,7 +85,7 @@ def propose(root, chat, content, source, task_type='other'):
     previous = store.manage(chat, 'read', 'lesson', key)
     if 'error' not in previous: return key
     store.manage(chat, 'save', 'lesson', key, dict(title=content[:160], failure=content, source=source,
-        candidate_change=content, checks=[], limitations='Candidate: show Alex the proposed skill edit before anything changes.',
+        candidate_change=content, checks=[], limitations=f'Candidate: show {roster.owner()} the proposed skill edit before anything changes.',
         status='candidate', task_types=[task_type], created=time.time()))
     from tabularium.learning import lesson_cases   # every lesson carries its own benchmark case (2026-10-26)
     lesson_cases.draft(root, chat, key)
@@ -92,7 +93,7 @@ def propose(root, chat, content, source, task_type='other'):
 
 
 def owner_said(root, chat, source_id, quote):
-    """Alex's own words: message id + exact quote, checked against the conversation record, or ValueError."""
+    """The owner's own words: message id + exact quote, checked against the conversation record, or ValueError."""
     recall = Path(root).resolve() / 'task_state/conversation_recall.sqlite3'
     with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
         row = db.execute('SELECT speaker,text FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
@@ -179,7 +180,7 @@ def validate_check_script(code: str):
 
 
 def still_applies(method, p):
-    """The edit still applies as Alex saw it: the passage it replaces appears exactly once. Other changes to the same
+    """The edit still applies as the owner saw it: the passage it replaces appears exactly once. Other changes to the same
     file, sibling edits and version bumps among them, do not invalidate it (2026-11-08: ten approved edits had failed
     a whole-file hash check because other approved edits landed first)."""
     method = Path(method)
@@ -206,11 +207,18 @@ def _skill_file(root, method_path, allow_new_check=False):
 
 STOP = {'about', 'after', 'again', 'against', 'always', 'another', 'because', 'before', 'being', 'between', 'could',
         'every', 'first', 'never', 'other', 'should', 'since', 'still', 'their', 'there', 'these', 'those', 'through',
-        'under', 'until', 'where', 'which', 'while', 'without', 'within', 'would', 'owner', 'coordinator', 'skill', 'skills'}
+        'under', 'until', 'where', 'which', 'while', 'without', 'within', 'would', 'skill', 'skills'}
+
+
+def names():
+    """The owner's and the agents' names as the roster has them, lower-cased: in every lesson, so never distinctive."""
+    cast = roster.current()
+    return {word.lower() for word in (cast.owner, *(n for agent in cast.agents for n in (agent.name, agent.display, agent.short)))}
 
 
 def distinctive(text):
-    return {w for w in re.findall(r"[a-z]{5,}", str(text).lower()) if w not in STOP}
+    stop = STOP | names()
+    return {w for w in re.findall(r"[a-z]{5,}", str(text).lower()) if w not in stop}
 
 
 def overlaps(root, method, anchor):
@@ -369,7 +377,7 @@ def check_explains(root, chat, key, method, explains, rewrite=True, current_text
         raise ValueError('One instance without a receipt is an observation, not a cause: name the other observations '
                          'this cause explains (explains), or record it from the task or message that showed it.')
     # Two pending rewrites conflict only when they touch overlapping spans or the same section of the skill file
-    # (2026-11-28: a Mobilerun Portal tweak on coordinator/SKILL.md had blocked an unrelated quant-research rule).
+    # (2026-11-28: a Mobilerun Portal tweak on the coordinator's SKILL.md had blocked an unrelated quant-research rule).
     method_text = method.read_text(encoding='utf-8', errors='replace') if method.is_file() else ''
     standing = [k for k, d in _lessons(root, chat, ('proposed',))
                 if k != key and k not in keys and (d.get('proposal') or {}).get('current_text')
@@ -383,7 +391,7 @@ def check_explains(root, chat, key, method, explains, rewrite=True, current_text
 
 
 def propose_change(root, chat, key, method_path, current_text, new_text, cause=None, explains=None):
-    """Step 2: the exact edit Alex will see, with its cause (check_cause) and the observations it explains
+    """Step 2: the exact edit the owner will see, with its cause (check_cause) and the observations it explains
     (check_explains). current_text must occur exactly once in the skill file; empty appends new_text as a ledger
     entry, allowed only where the cause says the method is silent and while the ledger is under LEDGER_CAP — or writes
     a deterministic Python check script under skills/<skill>/checks/*.py (0 prompt tokens). The file's hash is kept,
@@ -473,9 +481,9 @@ def propose_fold(root, chat, method_path, current_text, new_text, keys, source='
 
 
 def record(root, chat, content, source, method_path, current_text, new_text, task_type='other', cause=None, explains=None):
-    """One step: the lesson and the exact skill edit it proposes, registered for Alex's go. A lesson without its edit
+    """One step: the lesson and the exact skill edit it proposes, registered for the owner's go. A lesson without its edit
     is not recorded (2026-11-01: 183 candidates had been recorded, and of the last 41 only 6 ever got as far as a
-    draft; Alex: [quote removed]). The edit is checked before anything is saved."""
+    draft; the owner: [quote removed]). The edit is checked before anything is saved."""
     check_script = is_check_script(root, method_path)
     method = _skill_file(root, method_path, allow_new_check=check_script)
     text = method.read_text(encoding='utf-8') if method.is_file() else ''
@@ -490,7 +498,7 @@ def record(root, chat, content, source, method_path, current_text, new_text, tas
 
 
 def proposals(root, chat):
-    """Edits awaiting Alex's go, oldest first: what the dashboard shows and the weekly message carries."""
+    """Edits awaiting the owner's go, oldest first: what the dashboard shows and the weekly message carries."""
     from tabularium.learning import lesson_cases
     out = []
     for key, d in _lessons(root, chat, ('proposed',)):
@@ -558,7 +566,7 @@ def render_change(text, key, p):
 
 
 def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
-    """Step 3: Alex's go, in his own words (message id + exact quote, checked against the conversation record),
+    """Step 3: the owner's go, in his own words (message id + exact quote, checked against the conversation record),
     applies exactly the proposed edit and bumps the skill's patch version. Status 'applied'. A finished trial
     (tabularium.learning.trials) comes first, so he judges independent checks and actual outputs rather than the argument for the edit; skip_trial
     only when he said no trial is needed, and the lesson records that it was skipped (2026-10-20)."""
@@ -571,13 +579,13 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
 
     def change(d):
         if d.get('status') != 'proposed' or not d.get('proposal'):
-            raise ValueError('Nothing to approve: show Alex the proposed edit first (action=propose).')
+            raise ValueError(f'Nothing to approve: show {roster.owner()} the proposed edit first (action=propose).')
         from tabularium.learning.trials import evidence_matches
         matched = evidence_matches(d)
         if d.get('trial', {}).get('version') == 2 and not d['trial'].get('notified'):
             raise ValueError('Wait for the trial comparison before approving or skipping it.')
         if not matched and not skip_trial:
-            raise ValueError('Run the trial first (lesson action=trial) so Alex sees both outputs, or pass skip_trial '
+            raise ValueError(f'Run the trial first (lesson action=trial) so {roster.owner()} sees both outputs, or pass skip_trial '
                              'only if he said no trial is needed.')
         if skip_trial and not matched:
             d['trial_skipped'] = {'quote': quote, 'at': time.time(), 'reason': reason}
@@ -623,14 +631,14 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
 
 
 VERDICTS = ('apply it, no trial needed', 'apply it', 'drop it', 'draft a case first')
-# Alex's verdict typed by hand in Telegram. The dashboard's buttons do not come through here: they carry key
+# The owner's verdict typed by hand in Telegram. The dashboard's buttons do not come through here: they carry key
 # and verdict as fields on the message (2026-11-19), so a note he adds, or a second click folded into the same
 # bubble, cannot change what he decided.
 GO = re.compile(r"^Skill edit (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$")
 
 
 def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt=''):
-    """Alex's verdict on a proposed edit, settled immediately. drop: retired. apply, no trial: applied. apply: runs a
+    """The owner's verdict on a proposed edit, settled immediately. drop: retired. apply, no trial: applied. apply: runs a
     paired trial from Lesson #1 onward (approving a calibrated case or driving background case calibration first when a
     TaskStore is present), auto-applying on a clean pass and returning to his list only when calibration or the trial
     fails."""
@@ -640,7 +648,7 @@ def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt='
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()
     if verdict == 'apply it, no trial needed':
-        out = approve(root, chat, key, source_id, quote, skip_trial=True, reason='Alex: no trial needed')
+        out = approve(root, chat, key, source_id, quote, skip_trial=True, reason=f'{roster.owner()}: no trial needed')
         return f"Skill edit {key} applied to {Path(out['skill']).name}, no trial."
     if verdict == 'draft a case first':
         owner_said(root, chat, source_id, quote)
@@ -673,9 +681,9 @@ def settle_go(root, chat, key, verdict, source_id, quote, store, system_prompt='
             d.pop('go_blocked', None)
         _update(root, chat, key, mark_prep)
         if case_obj.get('requirements'):
-            cal = lesson_cases.calibrate(root, chat, key, store, system_prompt or 'Complete the supplied task using the supplied skill.')
-            return f"Skill edit {key}: calibrating its trial case ({len(cal['tasks'])} runs); the paired trial and adoption follow automatically."
-        store.start(chat, f"[Skill trial prep {key}] Fill the benchmark case for {key} (lesson action=case) with objective requirements and oracle_basis, then start calibration (lesson action=calibrate). Do not message Alex.", "", extra={'notify_telegram': False, 'meta': True},
+            calibration = lesson_cases.calibrate(root, chat, key, store, system_prompt or 'Complete the supplied task using the supplied skill.')
+            return f"Skill edit {key}: calibrating its trial case ({len(calibration['tasks'])} runs); the paired trial and adoption follow automatically."
+        store.start(chat, f"[Skill trial prep {key}] Fill the benchmark case for {key} (lesson action=case) with objective requirements and oracle_basis, then start calibration (lesson action=calibrate). Do not message {roster.owner()}.", "", extra={'notify_telegram': False, 'meta': True},
                     completion_items=[{"item": f"Benchmark case for {key} filled with objective requirements and oracle_basis",
                                        "check": "lesson action=case accepted the case", "critical": True},
                                       {"item": f"Calibration of {key}'s case started",
@@ -775,7 +783,7 @@ def record_check(root, chat, key, worked, evidence, task=None, receipt=None, met
 
 
 def retire(root, chat, key, source_id, quote):
-    """Remove a ledger entry on Alex's words (message id + exact quote, as for approve), or drop a proposed edit he
+    """Remove a ledger entry on the owner's words (message id + exact quote, as for approve), or drop a proposed edit he
     has said no to (2026-11-02: the dashboard's "Drop"). A lesson that sharpened a rule in place has no entry to
     remove: it is marked retired and the digest says the rule needs a new proposal."""
     root = Path(root).resolve()
@@ -822,7 +830,7 @@ def _lessons(root, chat, statuses):
 
 
 TAGS = {'applied': 'APPLIED to the skill: on this task, check whether the failure recurred, then record it (lesson action=checked)',
-        'proposed': 'edit proposed, awaiting Alex\'s go',
+        'proposed': 'edit proposed, awaiting {owner}\'s go',
         'candidate': 'candidate, unapproved: use judgment'}
 
 
@@ -884,8 +892,8 @@ def hints(root, chat, task_type='', limit=6, query=''):
 
     def tag(d):
         if d['status'] == 'proposed' and d.get('case_requested'):
-            return "Alex wants a case before the trial: fill the lesson's case (lesson action=case), calibrate it, then run the trial"
-        return TAGS[d['status']]
+            return f"{roster.owner()} wants a case before the trial: fill the lesson's case (lesson action=case), calibrate it, then run the trial"
+        return roster.fill(TAGS[d['status']])
     return '\n'.join(f"- [{key}] ({tag(d)}) {d.get('candidate_change') or d.get('title')}" for key, d in chosen[:limit])
 
 
@@ -896,7 +904,7 @@ def _grams(text):
 
 def similar(root, chat, content, threshold=0.3):
     """Key of an open lesson this content restates (character-bigram Jaccard: a paraphrase scores ~0.75, the same docket
-    ~0.33, unrelated lessons ~0.15-0.2), else ''. Information for the agent and for Alex; it authorizes nothing."""
+    ~0.33, unrelated lessons ~0.15-0.2), else ''. Information for the agent and for the owner; it authorizes nothing."""
     g = _grams(content)
     if not g: return ''
     best = ('', 0.0)
@@ -908,13 +916,13 @@ def similar(root, chat, content, threshold=0.3):
     return best[0]
 
 
-TOOL = {"name":"lesson","description":"Turn an observed failure into a change of method, Alex's way: name the cause, show him the edit, apply it on his go, then measure whether it worked. A failure is an observation (recorded by remember kind=lesson, or by a task checkpoint); a lesson is a claim about the decision in a method that allowed it. The act is never an append to a list of rules: before proposing, read every skill the cause could touch and ask what should change anywhere; the edit is a deletion, a replacement or a rephrase of what let the failure happen, in one skill or several in the same go, and only where the method is truly silent an addition. propose: (re)draft the edit of a recorded lesson: method_path the skill file; cause {claim: the decision in the method that allowed the failure, not the failure restated, in one or two sentences; anchor: the passage quoted exactly from the method, which current_text must then contain, because the edit rewrites that rule and never lengthens it (new_text is at most as long as current_text); deletes: the words of the anchor that carried that decision, quoted from it, which must be gone from new_text (a rule kept with a new one beside it is a patch and is refused); alternatives: two different designs for this method considered before the edit, one line each, the edit being the one chosen; siblings: the runtime searches your other skills for passages carrying the same rule and refuses the proposal until each is listed here with current_text quoted exactly and new_text (changed in the same go, no longer) or keep (why it stays); or silent_at: where the method says nothing, the only case in which current_text may be empty to add one entry to the skill's '## Lessons' ledger (never past five entries)}; explains: keys of the other open observations this cause accounts for (one instance is enough only when it comes from a task record or Alex's message); new_text in the skill's own voice, or empty with current_text quoted to delete that passage outright; siblings may likewise carry delete: true. The runtime checks the anchor and the observations, shows every proposal to Alex on the dashboard and in a weekly message, and settles his verdict ('Skill edit <key>: apply it' / 'apply it, no trial needed' / 'drop it' / 'draft a case first') before any turn; you see the outcome in the conversation and do nothing for it. fold: ledger entries with measured checks (keys) absorbed into the prose: current_text the prose to rewrite, new_text the prose that now carries them; on his go the runtime rewrites and removes the entries in one write. trial: compare frozen skills on reviewed benchmark cases using disjoint development_cases and heldout_cases IDs, repetitions and max_steps; exposed cases cannot be reused as held-out evidence; small samples are screening, never proof. approve: only after Alex says yes in his own words (message id and exact quote), normally after the trial; skip_trial=true only if he said no trial is needed; the runtime applies exactly the proposed edit and bumps the skill's version; you never edit the file yourself for a lesson. checked: after the next real task where the failure could have recurred: worked, evidence, and for a measured check the task id, a receipt (task:<id>, verification:<id> or message:<id>) and method_sha (the hash of the method file the task ran under); without those three the check is a judgement, kept but counting nothing; a measured recurrence reopens the lesson. group / ungroup: membership of a docket (docket key, members: observation keys; group also takes method_path and cause): the runtime proposes membership from similarity and opens a method review at three observations in sixty days; only you confirm it, and ungroup reverses it without loss. retire: drop a proposed edit, or remove an applied ledger entry, on Alex's quoted words. case: fill in the lesson's drafted benchmark case (oracle_basis, requirements with id, description and a check of kind json/text/csv/xlsx/judgment, and fixtures: input files, a scripted delegate result, a scripted verification result or scripted search results, so a method about delegating, verifying or reading inputs can be exercised) so code can grade it; calibrate: isolated runs per arm, after which the runtime refuses a case that mostly fails even with the rule stated or mostly passes without it; approve_case: Alex's quoted yes adds a calibrated case to the benchmark; recombine: draft a reserved (held-out) case from this and one or two other approved cases of the same skill.",
-  "input_schema":{"type":"object","properties":{"action":{"type":"string","enum":["propose","fold","group","ungroup","trial","approve","checked","retire","case","calibrate","approve_case","recombine"]},"slot":{"type":"string","enum":["case","reserved"]},"request":{"type":"string","description":"case: the task as Alex would ask it (defaults to the lesson's task request)"},"oracle_basis":{"type":"string","description":"case: how the expected answer was established, independent of the agent"},"requirements":{"type":"array","items":{"type":"object"},"description":"case: benchmark requirements, each with id, description and a check"},"fixtures":{"type":"object","description":"case: what the trial run needs, provided without side effects: files [{path, content}] placed in the run's inputs folder; delegate {result} returned by a scripted delegate; verify {exit_code, output} returned by execute_command; search [{title, url, snippet}] returned by web_search"},"with_keys":{"type":"array","items":{"type":"string"},"description":"recombine: one or two other lesson keys of the same skill"},"key":{"type":"string"},"cause":{"type":"object","properties":{"claim":{"type":"string"},"anchor":{"type":"string"},"silent_at":{"type":"string"},"deletes":{"type":"string"},"alternatives":{"type":"array","items":{"type":"string"}},"siblings":{"type":"array","items":{"type":"object","properties":{"method_path":{"type":"string"},"current_text":{"type":"string"},"new_text":{"type":"string"},"keep":{"type":"string"},"delete":{"type":"boolean"}}}}},"description":"propose: the decision in the method that allowed the failure, anchored in the method (anchor quoted exactly) or silent_at; group: the same object, its claim kept on the docket"},"explains":{"type":"array","items":{"type":"string"},"description":"propose: keys of the other open observations this cause accounts for"},"keys":{"type":"array","items":{"type":"string"},"description":"fold: the ledger entries to absorb"},"docket":{"type":"string","description":"group, ungroup: the docket key (group: empty starts a new docket)"},"members":{"type":"array","items":{"type":"string"},"description":"group, ungroup: observation keys"},"note":{"type":"string","description":"ungroup: why"},"development_cases":{"type":"array","items":{"type":"string"}},"heldout_cases":{"type":"array","items":{"type":"string"}},"repetitions":{"type":"integer","minimum":1,"maximum":5},"max_steps":{"type":"integer","minimum":1,"maximum":60},"skip_trial":{"type":"boolean","description":"approve: only when Alex said no trial is needed"},"method_path":{"type":"string","description":"propose, fold: the SKILL.md or references file under skills/"},"current_text":{"type":"string"},"new_text":{"type":"string"},"source_message_id":{"type":"integer"},"quote":{"type":"string"},"worked":{"type":"boolean"},"evidence":{"type":"string"},"task":{"type":"integer","description":"checked: the task where the failure could have recurred"},"receipt":{"type":"string","description":"checked: task:<id>, verification:<id> or message:<id>"},"method_sha":{"type":"string","description":"checked: the hash of the method file the task ran under"}},"required":["action"]}}
+TOOL = {"name":"lesson","description":"Turn an observed failure into a change of method, {owner}'s way: name the cause, show him the edit, apply it on his go, then measure whether it worked. A failure is an observation (recorded by remember kind=lesson, or by a task checkpoint); a lesson is a claim about the decision in a method that allowed it. The act is never an append to a list of rules: before proposing, read every skill the cause could touch and ask what should change anywhere; the edit is a deletion, a replacement or a rephrase of what let the failure happen, in one skill or several in the same go, and only where the method is truly silent an addition. propose: (re)draft the edit of a recorded lesson: method_path the skill file; cause {claim: the decision in the method that allowed the failure, not the failure restated, in one or two sentences; anchor: the passage quoted exactly from the method, which current_text must then contain, because the edit rewrites that rule and never lengthens it (new_text is at most as long as current_text); deletes: the words of the anchor that carried that decision, quoted from it, which must be gone from new_text (a rule kept with a new one beside it is a patch and is refused); alternatives: two different designs for this method considered before the edit, one line each, the edit being the one chosen; siblings: the runtime searches your other skills for passages carrying the same rule and refuses the proposal until each is listed here with current_text quoted exactly and new_text (changed in the same go, no longer) or keep (why it stays); or silent_at: where the method says nothing, the only case in which current_text may be empty to add one entry to the skill's '## Lessons' ledger (never past five entries)}; explains: keys of the other open observations this cause accounts for (one instance is enough only when it comes from a task record or {owner}'s message); new_text in the skill's own voice, or empty with current_text quoted to delete that passage outright; siblings may likewise carry delete: true. The runtime checks the anchor and the observations, shows every proposal to {owner} on the dashboard and in a weekly message, and settles his verdict ('Skill edit <key>: apply it' / 'apply it, no trial needed' / 'drop it' / 'draft a case first') before any turn; you see the outcome in the conversation and do nothing for it. fold: ledger entries with measured checks (keys) absorbed into the prose: current_text the prose to rewrite, new_text the prose that now carries them; on his go the runtime rewrites and removes the entries in one write. trial: compare frozen skills on reviewed benchmark cases using disjoint development_cases and heldout_cases IDs, repetitions and max_steps; exposed cases cannot be reused as held-out evidence; small samples are screening, never proof. approve: only after {owner} says yes in his own words (message id and exact quote), normally after the trial; skip_trial=true only if he said no trial is needed; the runtime applies exactly the proposed edit and bumps the skill's version; you never edit the file yourself for a lesson. checked: after the next real task where the failure could have recurred: worked, evidence, and for a measured check the task id, a receipt (task:<id>, verification:<id> or message:<id>) and method_sha (the hash of the method file the task ran under); without those three the check is a judgement, kept but counting nothing; a measured recurrence reopens the lesson. group / ungroup: membership of a docket (docket key, members: observation keys; group also takes method_path and cause): the runtime proposes membership from similarity and opens a method review at three observations in sixty days; only you confirm it, and ungroup reverses it without loss. retire: drop a proposed edit, or remove an applied ledger entry, on {owner}'s quoted words. case: fill in the lesson's drafted benchmark case (oracle_basis, requirements with id, description and a check of kind json/text/csv/xlsx/judgment, and fixtures: input files, a scripted delegate result, a scripted verification result or scripted search results, so a method about delegating, verifying or reading inputs can be exercised) so code can grade it; calibrate: isolated runs per arm, after which the runtime refuses a case that mostly fails even with the rule stated or mostly passes without it; approve_case: {owner}'s quoted yes adds a calibrated case to the benchmark; recombine: draft a reserved (held-out) case from this and one or two other approved cases of the same skill.",
+  "input_schema":{"type":"object","properties":{"action":{"type":"string","enum":["propose","fold","group","ungroup","trial","approve","checked","retire","case","calibrate","approve_case","recombine"]},"slot":{"type":"string","enum":["case","reserved"]},"request":{"type":"string","description":"case: the task as {owner} would ask it (defaults to the lesson's task request)"},"oracle_basis":{"type":"string","description":"case: how the expected answer was established, independent of the agent"},"requirements":{"type":"array","items":{"type":"object"},"description":"case: benchmark requirements, each with id, description and a check"},"fixtures":{"type":"object","description":"case: what the trial run needs, provided without side effects: files [{path, content}] placed in the run's inputs folder; delegate {result} returned by a scripted delegate; verify {exit_code, output} returned by execute_command; search [{title, url, snippet}] returned by web_search"},"with_keys":{"type":"array","items":{"type":"string"},"description":"recombine: one or two other lesson keys of the same skill"},"key":{"type":"string"},"cause":{"type":"object","properties":{"claim":{"type":"string"},"anchor":{"type":"string"},"silent_at":{"type":"string"},"deletes":{"type":"string"},"alternatives":{"type":"array","items":{"type":"string"}},"siblings":{"type":"array","items":{"type":"object","properties":{"method_path":{"type":"string"},"current_text":{"type":"string"},"new_text":{"type":"string"},"keep":{"type":"string"},"delete":{"type":"boolean"}}}}},"description":"propose: the decision in the method that allowed the failure, anchored in the method (anchor quoted exactly) or silent_at; group: the same object, its claim kept on the docket"},"explains":{"type":"array","items":{"type":"string"},"description":"propose: keys of the other open observations this cause accounts for"},"keys":{"type":"array","items":{"type":"string"},"description":"fold: the ledger entries to absorb"},"docket":{"type":"string","description":"group, ungroup: the docket key (group: empty starts a new docket)"},"members":{"type":"array","items":{"type":"string"},"description":"group, ungroup: observation keys"},"note":{"type":"string","description":"ungroup: why"},"development_cases":{"type":"array","items":{"type":"string"}},"heldout_cases":{"type":"array","items":{"type":"string"}},"repetitions":{"type":"integer","minimum":1,"maximum":5},"max_steps":{"type":"integer","minimum":1,"maximum":60},"skip_trial":{"type":"boolean","description":"approve: only when {owner} said no trial is needed"},"method_path":{"type":"string","description":"propose, fold: the SKILL.md or references file under skills/"},"current_text":{"type":"string"},"new_text":{"type":"string"},"source_message_id":{"type":"integer"},"quote":{"type":"string"},"worked":{"type":"boolean"},"evidence":{"type":"string"},"task":{"type":"integer","description":"checked: the task where the failure could have recurred"},"receipt":{"type":"string","description":"checked: task:<id>, verification:<id> or message:<id>"},"method_sha":{"type":"string","description":"checked: the hash of the method file the task ran under"}},"required":["action"]}}
 
 
 def execute(agent, chat, inputs):
-    """The lesson tool for any agent whose role learns (Cato since 2026-10-10; Cal and Vit since 2026-10-20, when
-    Alex's corrections started producing diagnosed lessons for them too)."""
+    """The lesson tool for any agent whose role learns (the coordinator since 2026-10-10; the librarian and the engineer since 2026-10-20, when
+    the owner's corrections started producing diagnosed lessons for them too)."""
     import json
     try:
         action = inputs.get("action")
@@ -988,7 +996,7 @@ def expire(root, chat, days=EXPIRE_DAYS, now=None):
 
 
 def digest(root, chat, limit=5):
-    """The few open lessons worth Alex's eye: proposals awaiting him, then candidates grouped by docket with their
+    """The few open lessons worth the owner's eye: proposals awaiting him, then candidates grouped by docket with their
     repeat counts, most repeated first. Text for a weekly message."""
     rows = _lessons(root, chat, OPEN + ('verified',))
     proposed = [(k, d) for k, d in rows if d.get('status') == 'proposed']
@@ -1016,7 +1024,7 @@ def digest(root, chat, limit=5):
     gap = regression.route_gap(root)
     if gap:
         lines.append(gap)
-    # Curation of the ledger (ACE): retire what hurts, merge what repeats. Proposals only; Alex decides.
+    # Curation of the ledger (ACE): retire what hurts, merge what repeats. Proposals only; the owner decides.
     for key, d in entries:
         if d.get('hurt', 0) > d.get('helped', 0) and d.get('hurt', 0) >= 2:
             lines.append(f"- RETIRE? {key}: hurt {d['hurt']}, helped {d.get('helped', 0)}: {(d.get('title') or '')[:120]}")
@@ -1150,7 +1158,7 @@ def task_type_for(request):
         return 'engineering'
     if any(w in text for w in ('ppt', 'slide', 'powerpoint', '述职', '幻灯片')):
         return 'presentation'
-    if any(w in text for w in ('delegate', 'brief', 'librarian', 'engineer')):
+    if any(w in text for w in ('delegate', 'brief', *(agent.name for agent in roster.current().agents if agent.request_table))):
         return 'delegation'
     if any(w in text for w in ('research', 'sources', 'evidence', 'literature', '研究', '文献', '调研')):
         return 'research'

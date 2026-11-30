@@ -55,8 +55,8 @@ class PackageImports(unittest.TestCase):
 
     def test_the_roster_names_a_role_module_for_every_slot(self):
         sys.path.insert(0, str(SRC))
-        from tabularium.core.roster import ROLES
-        for name, role in ROLES.items():
+        from tabularium.core import roster
+        for name, role in [(agent.name, agent) for agent in roster.current().agents]:
             self.assertTrue((SRC / "tabularium" / "agents" / f"{role.entry}.py").is_file(), name)
 
 

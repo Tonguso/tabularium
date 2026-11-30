@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "owner": {"name": "Alex", "never_written": ["亚历克斯"]},
+  "agents": [
+    {"key": "coordinator", "role": "coordinator", "display_name": "Cato", "short_name": "Cato",
+     "title": "Chief of staff", "avatar": ""},
+    {"key": "private", "role": "private", "display_name": "Tacitus", "short_name": "Tacitus",
+     "title": "Private agent", "avatar": ""},
+    {"key": "librarian", "role": "librarian", "display_name": "Callimachus", "short_name": "Cal",
+     "title": "Librarian & knowledge steward", "avatar": "", "handle": "cal"},
+    {"key": "engineer", "role": "engineer", "display_name": "Vitruvius", "short_name": "Vit",
+     "title": "Engineer & web designer", "avatar": "", "handle": "vit"}
+  ]
+}

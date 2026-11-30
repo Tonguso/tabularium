@@ -36,7 +36,7 @@ class WebTools:
         },
         {
             "name": "browser_screenshot",
-            "description": "Take a screenshot of the current browser page and send it to Alex on Telegram. Use after browser_navigate to show Alex what the page looks like.",
+            "description": "Take a screenshot of the current browser page and send it to {owner} on Telegram. Use after browser_navigate to show {owner} what the page looks like.",
             "input_schema": {"type": "object", "properties": {}, "required": []},
         },
         {
@@ -167,7 +167,7 @@ class WebTools:
         return self.AGENT_DIR / "task_state" / "anysearch_state.json"
 
     def tool_web_search_anysearch(self, query: str):
-        """AnySearch (api.anysearch.com), second in the search order (Alex, 2026-10-06):
+        """AnySearch (api.anysearch.com), second in the search order (the owner, 2026-10-06):
         Tavily -> AnySearch -> OpenAI native web_search. Returns formatted results, or None when
         unavailable or empty so the caller moves on. Rate/quota/auth refusals pause it briefly
         (task_state/anysearch_state.json) instead of being retried on every search. Works
@@ -219,8 +219,8 @@ class WebTools:
         return search_routing.model_search(self, query, chat_id)
 
     def tool_web_search(self, query: str, chat_id: int = 0) -> str:
-        """Engines in the order set on the dashboard (search_order.json, shared by all four agents).
-        Default AnySearch -> Tavily -> model routes (Alex, 2026-10-06/07)."""
+        """Engines in the order set on the dashboard (search_order.json, shared by every agent).
+        Default AnySearch -> Tavily -> model routes (the owner, 2026-10-06/07)."""
         from tabularium.tools import search_routing as _search
         for engine in _search.read_order():
             if engine == "anysearch":

@@ -1,13 +1,13 @@
-"""Research-quality signal: are the agent's answers to real past tasks drifting? (2026-10-24, Alex: [quote removed])
+"""Research-quality signal: are the agent's answers to real past tasks drifting? (2026-10-24, the owner: [quote removed])
 
 The regression eval (tabularium.learning.regression) decides pass or fail from declared checks on synthetic cases, and it is
-right to: a model grading a model's prose passed a wrong file. But nothing then tracks the work Alex cares about,
+right to: a model grading a model's prose passed a wrong file. But nothing then tracks the work the owner cares about,
 research with no deterministic answer. This module keeps a labelled signal, never a score: a few of the collected
 real cases (<agent>/evals/cases.json, the "candidates" the eval does not grade) are rerun in isolation, and a cheap
 model says only whether the new answer is closer to what was asked than the earlier accepted answer, about the same,
 or further. Three weeks of "further" on research tasks means something changed; one run means little.
 
-    tabularium eval coordinator --signal 3
+    tabularium eval <agent> --signal 3
 
 Reruns carry an eval context without a benchmark fingerprint: isolated (nothing sent, delegated or started) but
 with the agent's normal tools, so a research rerun can search. Results: <agent>/task_state/research_signal/<stamp>.json.
@@ -17,6 +17,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from tabularium.core import roster
 
 from tabularium.learning import regression
 CLOSENESS = ("closer", "same", "further")
@@ -60,7 +61,7 @@ def start(store, chat, case):
     """Queue one isolated rerun of a real case: eval context, no benchmark binding, normal tools."""
     request = f"[Eval signal {case['id']} {uuid.uuid4().hex[:8]}] " + case["request"]
     note = ("\n\n[Rerun of a finished task, to see whether the current skills and model still answer it as well. Nothing "
-            "from this run goes to Alex or anyone else: sending, delivering, delegating and starting tasks are switched "
+            f"from this run goes to {roster.owner()} or anyone else: sending, delivering, delegating and starting tasks are switched "
             "off. Save files only under your task folder's trial_output. Do the task exactly as asked, as well as you can.]")
     row = store.start(chat, request, case.get("context", "") + note,
                       extra={"eval": {"case": case["id"], "signal": True}, "notify_telegram": False})

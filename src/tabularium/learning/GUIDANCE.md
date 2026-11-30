@@ -5,11 +5,11 @@ default or omission without which the failure could not have happened. Before pr
 open observations (project_record list kind=lesson) and name the ones the cause explains. The edit removes the cause;
 a rule that must be remembered means the method still permits the failure.
 
-One flow for every lesson: record, show, apply on Alex's go, measure.
+One flow for every lesson: record, show, apply on {owner}'s go, measure.
 1. Propose: remember(kind='lesson', content, source, method_path, cause, anchor or silent_at, explains, old, new), or
    lesson(action='propose') on an observation already recorded. The anchor is quoted exactly from the method and the
    edit rewrites it; old is empty only where the method is silent, and the ledger never grows past five entries. The
-   runtime shows the edit to Alex on the dashboard and in the weekly message; send it yourself only if he asks.
+   runtime shows the edit to {owner} on the dashboard and in the weekly message; send it yourself only if he asks.
 2. His verdict arrives as "Skill edit <key>: apply it", "apply it, no trial needed", "drop it" or "draft a case
    first", and the runtime settles it before your turn. "apply it" runs the trial on the skill's cases; without usable
    cases nothing is applied and he chooses. When he asks for a case first, fill and calibrate the lesson's case

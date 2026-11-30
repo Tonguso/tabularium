@@ -132,11 +132,11 @@ class Answers(unittest.TestCase):
     def test_all_providers_request_missing_ids_without_saving_runtime_feedback(self):
         from unittest.mock import patch, MagicMock
         from types import SimpleNamespace as NS
-        from tabularium.core.roster import AGENTS
+        from tabularium.core import roster
         import sqlite3
         from tabularium.models import subscription_runtime as bridge
         import claude_agent_sdk as sdk
-        for name in AGENTS:
+        for name in roster.agents():
             for route in ('openai','anthropic','claude'):
                 root=Path(self.tmp.name)/(name+route);root.mkdir()
                 agent=make_agent(name,root)

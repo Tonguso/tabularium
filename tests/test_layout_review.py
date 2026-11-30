@@ -132,26 +132,60 @@ class Launch(unittest.TestCase):
                 reloaded._dpapi()
         importlib.reload(module)
 
-    def test_dashboard_shows_a_slot_without_an_agent_folder_as_not_set_up(self):
+    def test_dashboard_shows_the_rosters_agents_and_no_other(self):
+        """Until 2026-11-30 the dashboard drew a card for each of four agents named in the package, and the ones a
+        home had not made read "not set up". An agent is on the board because the home's roster lists it; one whose
+        folder is not written yet says how to write it."""
         import importlib
         from unittest.mock import Mock
-        from tabularium.core.roster import AGENTS
-        with patch('tabularium.records.background_runtime.TaskStore', return_value=Mock()):
-            dashboard = importlib.import_module('tabularium.dashboard.server')
+        from tabularium import cli
+        from tabularium.core import roster
+        dashboard = importlib.import_module('tabularium.dashboard.server')
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
-            first, second = AGENTS[0], AGENTS[1]
-            (home / first).mkdir()
-            (home / first / 'SKILL.md').write_text('an agent', encoding='utf-8')
-            with patch.object(dashboard, 'ROOT', home), patch.object(dashboard, 'TASKS', Mock()), patch.object(dashboard, 'TASK_STORES', {}):
+            written = cli.init(home, ['coordinator', '--key', 'portia', '--name', 'Portia', '--title', 'Chief of staff', '--owner', 'Sam'])
+            self.assertIn(str(home / 'roster.json'), written)
+            env = {k: v for k, v in os.environ.items() if k != 'TABULARIUM_ROSTER'}
+            with patch.dict(os.environ, dict(env, TABULARIUM_HOME=str(home)), clear=True), \
+                 patch.object(dashboard, 'ROOT', home), patch.object(dashboard, 'TASKS', Mock()), patch.object(dashboard, 'TASK_STORES', {}):
+                state = dashboard.state()
+                self.assertEqual(list(state['agents']), ['portia'])
+                self.assertNotIn('setup', state['agents']['portia'])
+                self.assertEqual(state['roster']['owner'], 'Sam')
+                self.assertEqual([(a['key'], a['role'], a['display_name'], a['title'], a['avatar_url']) for a in state['roster']['agents']],
+                                 [('portia', 'coordinator', 'Portia', 'Chief of staff', '/assets/avatar/portia')])
+                picture, kind = dashboard.avatar('portia')
+                self.assertEqual(kind, 'image/svg+xml')
+                self.assertIn(b'>P</text>', picture)                     # no picture named: its initial, drawn
+                # in the roster, its folder not written: the card says how, with the same next step init prints
+                roster.add(home, {'key': 'vera', 'role': 'engineer', 'display_name': 'Vera', 'short_name': 'Vera', 'title': 'Engineer', 'avatar': ''})
                 agents = dashboard.state()['agents']
-            self.assertNotIn('setup', agents[first])
-            self.assertEqual(agents[second]['status'], 'not set up')
-            self.assertEqual(agents[second]['errors'], [])
-            self.assertEqual(agents[second]['setup']['command'], f'tabularium --home {home} init {second}')
-            self.assertIn(str(home / second / 'SKILL.md'), agents[second]['setup']['next'])
-            from tabularium import cli
-            self.assertTrue(cli.init(home, [second]).endswith(agents[second]['setup']['next']))
+                self.assertEqual(list(agents), ['portia', 'vera'])
+                self.assertEqual((agents['vera']['status'], agents['vera']['errors']), ('not set up', []))
+                self.assertEqual(agents['vera']['setup']['command'], f'tabularium --home {home} init engineer --key vera')
+                self.assertTrue(cli.init(home, ['engineer', '--key', 'vera']).endswith(agents['vera']['setup']['next']))
+                self.assertNotIn('setup', dashboard.state()['agents']['vera'])
+
+    def test_init_adds_one_agent_and_never_a_second_in_its_role(self):
+        from tabularium import cli
+        from tabularium.core import roster
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(home)
+            self.assertIn('--owner', cli.init(home, ['coordinator']))            # nobody to ask, no name for the owner: nothing written
+            self.assertFalse((home / 'roster.json').exists() or (home / 'coordinator').exists())
+            self.assertTrue(cli.init(home, ['butler']).startswith('usage:'))
+            asked = []
+            answers = iter(['Portia', '', 'Chief of staff', 'Sam'])
+            cli.init(home, ['coordinator'], lambda question: asked.append(question) or next(answers))
+            cast = roster.load(home / 'roster.json')
+            agent = cast.role('coordinator')                                     # the key is the role's word unless one is given
+            self.assertEqual((cast.owner, agent.display, agent.short, agent.title), ('Sam', 'Portia', 'Portia', 'Chief of staff'))
+            self.assertEqual(len(asked), 4)
+            self.assertTrue((home / 'coordinator' / 'SKILL.md').exists())
+            self.assertIn("## Sam's Affairs", (home / 'coordinator' / 'memory.md').read_text(encoding='utf-8'))   # the heading the runtime looks for
+            self.assertIn('already has a coordinator', cli.init(home, ['coordinator', '--key', 'second']))
+            self.assertIn('Nothing to write', cli.init(home, ['coordinator']))   # again: the same agent, nothing renamed
+            self.assertEqual(roster.load(home / 'roster.json').keys(), ('coordinator',))
 
     def test_an_agent_made_by_init_starts_with_one_model_key_or_none(self):
         """The Quickstart on a clean install (2026-11-27): init wrote no style core, which every agent reads at start,
@@ -160,19 +194,19 @@ class Launch(unittest.TestCase):
         import os
         from tabularium import cli
         from tabularium.agents import build
-        from tabularium.core.roster import AGENTS
-        slot = AGENTS[0]
+        slot = 'portia'
         with tempfile.TemporaryDirectory() as home:
             home = Path(home)
-            cli.init(home, [slot])
-            env = {k: v for k, v in os.environ.items() if not k.endswith('_API_KEY')}
+            cli.init(home, ['coordinator', '--key', slot, '--name', 'Portia', '--owner', 'Sam'])
+            env = {k: v for k, v in os.environ.items() if not k.endswith('_API_KEY') and k != 'TABULARIUM_ROSTER'}
             env.update({'OPENAI_API_KEY': 'test', 'TELEGRAM_BOT_TOKEN': '1:a', 'OWNER_TELEGRAM_USER_ID': '1',
-                        f'{slot.upper()}_BACKGROUND_TASK': '1'})
+                        'TABULARIUM_HOME': str(home), f'{slot.upper()}_BACKGROUND_TASK': '1'})
             (home / slot / 'task_state' / 'background' / '1').mkdir(parents=True)
             with patch.dict(os.environ, env, clear=True):
                 agent = build(home / slot, slot)
             self.assertEqual(agent.ANTHROPIC_API_KEY, '')
             self.assertIn('Everyday communication core', agent.SYSTEM_PROMPT)
+            self.assertEqual((agent.config.name, agent.config.display, agent.config.role.entry), ('portia', 'Portia', 'coordinator'))
 
 
 if __name__ == '__main__':

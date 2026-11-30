@@ -10,8 +10,13 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+from tabularium.core import roster
+
 ROOT = Path(__file__).resolve().parents[1]
-AGENTS = ("coordinator", "private", "librarian", "engineer")
+# The suite's cast, whoever runs the suite: a test that moves to a temporary home still finds it (2026-11-30: a
+# release run by a supervisor that did not name it failed two such tests).
+os.environ.setdefault("TABULARIUM_ROSTER", str(ROOT / "tests" / "roster.json"))
+AGENTS = roster.agents()                 # the suite's cast: tests/roster.json (conftest, or the release, names it)
 STYLE = Path("skills/talk-like-a-human-being/runtime-core.md")
 
 
@@ -21,18 +26,20 @@ def load_agent(agent, root):
     root = Path(root)
     (root / "SKILL.md").write_text("# Test identity\nAnswer briefly.\n", encoding="utf-8")
     (root / "memory.md").write_text("# Memory\n\n## Core\n- test\n", encoding="utf-8")
-    if (ROOT / agent / STYLE).exists():
-        (root / STYLE).parent.mkdir(parents=True, exist_ok=True)
-        (root / STYLE).write_bytes((ROOT / agent / STYLE).read_bytes())
+    style = ROOT / agent / STYLE                # the checkout's copy for this agent, else the one init would write
+    style = style if style.exists() else ROOT / "src" / "tabularium" / "templates" / "runtime-core.md"
+    (root / STYLE).parent.mkdir(parents=True, exist_ok=True)
+    (root / STYLE).write_bytes(style.read_bytes())
     (root / "task_state" / "background" / "1").mkdir(parents=True, exist_ok=True)
     from tabularium.records import background_runtime                 # the worker namespace expects its task row to exist
-    store = background_runtime.TaskStore(root)
+    store = background_runtime.TaskStore(root, roster.role(agent))
     with store.db() as db:
         db.execute("INSERT OR IGNORE INTO tasks(id,chat,request,status,created,updated) VALUES (1,1,'self-test','running',0,0)")
     env = {"ANTHROPIC_API_KEY": "test", "OPENAI_API_KEY": "test", "SEARCH_PROVIDER": "anthropic",
-           f"{agent.upper()}_BACKGROUND_TASK": "1", f"{agent.upper()}_AGENTMAIL_API_KEY": "am_test", "TELEGRAM_BOT_TOKEN": "1:a", "PRIVATE_TELEGRAM_BOT_TOKEN": "2:b",
-           "LIBRARIAN_TELEGRAM_BOT_TOKEN": "3:c", "ENGINEER_TELEGRAM_BOT_TOKEN": "4:d"}
-    from tabularium.agents import build
+           f"{agent.upper()}_BACKGROUND_TASK": "1", f"{agent.upper()}_AGENTMAIL_API_KEY": "am_test"}
+    from tabularium.agents import build, token_env
+    cast = roster.current()                                           # a bot token of its own for every agent of the cast
+    env.update({token_env(other, cast): f"{number}:{'abcdefgh'[number - 1]}" for number, other in enumerate(cast.agents, 1)})
     with patch.dict(os.environ, env):
         runtime = build(root, agent)
     return {"runtime": runtime}

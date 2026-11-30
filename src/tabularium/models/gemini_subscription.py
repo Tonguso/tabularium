@@ -14,6 +14,7 @@ import time
 import uuid
 
 from tabularium.paths import home as _home
+from tabularium.core import roster
 from tabularium.core.context_window import archive_preview
 from tabularium.core.outcome import Failed
 from tabularium.core.session_lifecycle import SessionLimit
@@ -70,7 +71,7 @@ def gemini_subscription_env():
         USERPROFILE=home,
         HOME=home,
         # The CLI spawns a background updater on every run; under CREATE_NO_WINDOW that child gets a console of its
-        # own, which is the window that flashed on Alex's screen at every message (2026-11-15). The value must be
+        # own, which is the window that flashed on the owner's screen at every message (2026-11-15). The value must be
         # the word true: 1 and yes are ignored (checked against the CLI's own log).
         AGY_CLI_DISABLE_AUTO_UPDATE='true',
     )
@@ -204,7 +205,7 @@ def cleanup_agy_conversation(conversation_id):
 def tool_catalogue(mcp_tools):
     """The agent's tools as the session definition states them. The CLI loads MCP tools lazily: the model gets the
     names only and is told to read each tool's schema from a file in the CLI's app folder, which it has no tool to
-    read (2026-11-15 18:10: Cato's first two calls of the turn were read_file on those paths, refused by the boundary,
+    read (2026-11-15 18:10: the coordinator's first two calls of the turn were read_file on those paths, refused by the boundary,
     and it never found out what delegate or background_task take). The other routes declare the tools natively; here
     the definition carries them."""
     lines = ['# Your tools', 'Call each through call_mcp_tool on server "agent" with these arguments; there is no schema file to read.', '']
@@ -445,7 +446,7 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
             content = content or [{'type': 'text', 'text': '(no output)'}]
             for entry in arrived:
                 content.append({'type': 'text', 'text': (
-                    entry['content'] + '\n[Alex sent this while you were working. It continues or changes what '
+                    entry['content'] + '\n[' + roster.owner() + ' sent this while you were working. It continues or changes what '
                     'he asked, from now on: apply it before your next step.]')})
             bounded = bound_result(content, agent.AGENT_DIR / 'context_archive' / 'results')
             if isinstance(bounded, Failed):
@@ -572,7 +573,7 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
         def feed_stdin():
             # Written on its own thread, after the readers are running. Written first on the turn thread, the whole
             # prompt sat in a pipe nobody drained while agy filled its own output pipe: both blocked for good, the turn
-            # never started and the supervisor killed the agent (2026-11-15 16:16, Cato's first Gemini turn).
+            # never started and the supervisor killed the agent (2026-11-15 16:16, the coordinator's first Gemini turn).
             try:
                 proc.stdin.write(json.dumps({'event': 'user', 'message': {'content': prompt_text}}, ensure_ascii=False) + '\n')
                 proc.stdin.flush()

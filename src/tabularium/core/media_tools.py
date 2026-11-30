@@ -1,6 +1,7 @@
 """The tools that make or deliver a file: photos with marks, generated and edited images, documents, and the
 independent review of a finished output.
 """
+from tabularium.core import roster
 from tabularium.paths import tool_env
 import base64
 import io
@@ -70,7 +71,7 @@ class MediaTools:
             return f"Failed to send photo: {e}"
 
     def tool_edit_image(self, prompt: str, chat_id: int, quality: str = "medium") -> str:
-        """Edit the last photo Alex sent, per his instruction, and send back the result."""
+        """Edit the last photo the owner sent, per his instruction, and send back the result."""
         if not self.OPENAI_API_KEY:
             return "Image editing needs OPENAI_API_KEY in .env."
         src = self._last_photo.get(chat_id)
@@ -79,7 +80,7 @@ class MediaTools:
             if saved and Path(saved[0]["path"]).is_file():
                 src = Path(saved[0]["path"]).read_bytes()
         if not src:
-            return "No photo to edit — ask Alex to send the photo first, then say what to change."
+            return f"No photo to edit — ask {roster.owner()} to send the photo first, then say what to change."
 
         q = (quality or "medium").lower()
         if q not in ("low", "medium", "high"):
@@ -101,13 +102,13 @@ class MediaTools:
             buf = io.BytesIO(data)
             buf.name = "edited.png"
             self.bot.send_photo(chat_id, buf, caption=prompt[:1000])
-            return ("Edited image sent. Do not repeat the prompt back to Alex; he can see it.")
+            return (f"Edited image sent. Do not repeat the prompt back to {roster.owner()}; he can see it.")
         except Exception as e:
             return f"Edited but failed to send: {e}"
 
     def tool_generate_image(self, prompt: str, chat_id: int, orientation: str = "square",
                             quality: str = "medium") -> str:
-        """Generate an image with OpenAI's image model and send it to Alex on Telegram."""
+        """Generate an image with OpenAI's image model and send it to the owner on Telegram."""
         if not self.OPENAI_API_KEY:
             return "Image generation needs OPENAI_API_KEY in .env."
 
@@ -133,7 +134,7 @@ class MediaTools:
             buf.name = "image.png"
             self.bot.send_photo(chat_id, buf, caption=prompt[:1000])
             return (f"Image generated and sent ({size}, {q} quality). "
-                    "Do not repeat the prompt back to Alex; he can see it.")
+                    f"Do not repeat the prompt back to {roster.owner()}; he can see it.")
         except Exception as e:
             return f"Generated but failed to send: {e}"
 
@@ -160,7 +161,7 @@ class MediaTools:
             return "Quality review unavailable: " + str(exc)
 
     def tool_send_document(self, path: str, chat_id: int, caption: str = "") -> str:
-        """Send a local file (spreadsheet, PDF, doc, etc.) to Alex on Telegram."""
+        """Send a local file (spreadsheet, PDF, doc, etc.) to the owner on Telegram."""
         try:
             p = Path(path)
             if not p.exists():

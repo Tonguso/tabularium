@@ -5,13 +5,13 @@ dies its traceback dies with the window. That made the 2026-08-28 shutdown undia
 reboot, no sleep, no crash record — and no log either.
 
 This tees stdout/stderr to <home>/logs/<name>.log while STILL printing to the console
-(Alex reads the windows), records a banner on start, and installs hooks so an unhandled
+(the owner reads the windows), records a banner on start, and installs hooks so an unhandled
 exception or a normal exit is written to the log before the process goes away.
 
 Usage — first thing after imports, before any other setup:
 
     from tabularium.core.agent_logging import start_logging
-    start_logging("coordinator")
+    start_logging("<agent key>")
 """
 from tabularium.paths import logs as _logs
 import re
@@ -24,7 +24,7 @@ HEARTBEAT_SECONDS = 120             # ~700 lines/day; pins time of death to with
 
 
 # Credentials never reach a log file (2026-10-21: a Telegram connection error printed the request URL, which
-# carries the bot token, into coordinator.log and coordinator-launch.log). Bot tokens are digits:secret; API keys start sk-.
+# carries the bot token, into the agent's log and its launch log). Bot tokens are digits:secret; API keys start sk-.
 SECRETS = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}|sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}")
 
 
@@ -168,7 +168,7 @@ def start_logging(name: str) -> Path:
     sys.excepthook = _on_exception
     threading.excepthook = _on_thread_exception
 
-    # Heartbeat. Without this the log goes silent whenever Alex isn't messaging, so a death
+    # Heartbeat. Without this the log goes silent whenever the owner isn't messaging, so a death
     # while he's at work is indistinguishable from an idle afternoon and the last log line only
     # marks the last conversation. With it, the final heartbeat IS the time of death.
     def _beat():

@@ -1,5 +1,6 @@
 """The research-report reader: listing and reading the reports of a subscribed group through the agent's own script.
 """
+from tabularium.core import roster
 from tabularium.paths import tool_env
 import json
 import subprocess
@@ -43,7 +44,7 @@ class ResearchReports:
             lines.append(f"\n{i}. [{post.get('date', '?')}] {names}\n"
                          f"Visible post summary{' (COLLAPSED / incomplete)' if post.get('summary_collapsed') else ''}:\n"
                          f"{post.get('summary', '')}")
-        lines.append("\nDiscuss candidate themes and supporting summaries with Alex first. "
+        lines.append(f"\nDiscuss candidate themes and supporting summaries with {roster.owner()} first. "
                      "Wait for his report selection before a PDF deep dive. If this scan is archived, "
                      "read its remaining sections before claiming to have reviewed every summary.")
         return self._cap_result("\n".join(lines), limit=40000)
@@ -59,7 +60,7 @@ class ResearchReports:
             return group_error
         if not filter.strip():
             return ("Summary-first workflow: no selected report filename filter was provided. "
-                    "No PDFs will be downloaded. Scan summaries, discuss with Alex, then deep-read his choices.\n\n"
+                    f"No PDFs will be downloaded. Scan summaries, discuss with {roster.owner()}, then deep-read his choices.\n\n"
                     + self.tool_list_research_reports(date_from, date_to, group_url))
         max_reports = max_reports or 5
 
@@ -114,7 +115,7 @@ class ResearchReports:
                         where = str(out_path)
                     note = (f"\n\n[PREVIEW: first {cut} of {len(text)} chars shown (about the first "
                             f"{preview_pages} of {npages} pages). Full text: {where} . Read further slices "
-                            f"only if needed, or re-call with full=true if Alex asks for the whole report.]")
+                            f"only if needed, or re-call with full=true if {roster.owner()} asks for the whole report.]")
                     text = text[:cut]
             blocks.append(
                 f"=== {r.get('filename', '?')} ({r.get('date', '?')}, {npages} pages) ===\n"

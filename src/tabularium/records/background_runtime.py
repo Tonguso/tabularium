@@ -1,9 +1,9 @@
-"""Shared background runtime for all four agents (converged 2026-10-07 from four per-agent copies).
+"""Shared background runtime for all agents (converged 2026-10-07 from four per-agent copies).
 
 One background worker per agent plus the normal foreground chat; durable SQLite controls. Roles are
-declared in tabularium.core.roster and passed to TaskStore: Cato owns Cal/Vit requests (delegation parking,
-delivery gate, scorecard), Cal and Vit run delegate requests under the caller's cap and notify through
-the request tables, Tacitus runs his own tasks. Workers are started as `tabularium worker <id> --agent <dir> --role <name>`."""
+declared in tabularium.core.roster and passed to TaskStore: the coordinator owns delegate requests (delegation parking,
+delivery gate, scorecard), the librarian and the engineer run delegate requests under the caller's cap and notify through
+the request tables, the private agent runs its own tasks. Workers are started as `tabularium worker <id> --agent <dir> --role <name>`."""
 from tabularium.paths import child_env
 import json
 from contextlib import closing
@@ -20,7 +20,7 @@ from contextlib import contextmanager
 
 # This file lives in the shared Agents/ directory; make sure it is importable when run as a worker.
 from tabularium.core.agent_runtime import atomic_json
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.records import lifecycle
 from tabularium.core.outcome import Refused
 
@@ -36,18 +36,18 @@ READ_ONLY_ACTIONS = frozenset({
     "read_research_reports", "email_status", "verify_artifact", "view_image", "browser_screenshot", "browser_close",
 })
 TERMINAL = ("finished", "cancelled", "superseded")       # cancel on these is a no-op, said so in the summary
-# A worker whose delivery waits on an in-flight Cal/Vit request parks here. It holds no worker slot,
+# A worker whose delivery waits on an in-flight delegate request parks here. It holds no worker slot,
 # so queued tasks can run; the monitor polls delegate status (no model tokens) and requeues it.
 WAITING = "waiting_on_delegate"
 DELEGATE_POLL_SECONDS = 90
-# Measured 2026-10-06 over 19 real Cal/Vit jobs (reports/task_cost_history_2026-10-06.md): median 4 min,
+# Measured 2026-10-06 over 19 real delegate jobs (reports/task_cost_history_2026-10-06.md): median 4 min,
 # p90 7 min, longest 26 min. 2 x p90 (14 min) would cut off the longest real job, so 45 min covers every
 # observed job with margin while still flagging a stuck delegate the same evening, not three hours later.
 DELEGATE_MAX_WAIT_SECONDS = 45 * 60
-# "capped": the delegate paused at its budget with a partial result; Cato reads it and decides on an extension.
+# "capped": the delegate paused at its budget with a partial result; the coordinator reads it and decides on an extension.
 REMOTE_RETURNED = ("completed", "partial", "blocked", "timed_out", "cancelled", "capped", "infeasible")
 # Work the runtime starts about the agent's work (a correction diagnosis, a lesson trial, an eval rerun). It runs in
-# its own lane so it never holds the slot ahead of Alex's own tasks (2026-10-21: a diagnosis blocked a Tiro fix
+# its own lane so it never holds the slot ahead of the owner's own tasks (2026-10-21: a diagnosis blocked a Tiro fix
 # for half an hour), and it is not precedent for a skill's track record.
 META_PREFIXES = ("[Correction diagnosis]", "[Method review]", "[Trial ", "[Eval ", "[Evaluation ", "[Calibration ", "[Skill trial prep ")
 
@@ -60,18 +60,25 @@ def meta(request, context=None):
     return str(request or "").startswith(META_PREFIXES)
 
 
-NEEDS_ANSWER = "needs_answer"          # a delegate stopped on a question for Cato (2026-10-08); resume carries the answer
+NEEDS_ANSWER = "needs_answer"          # a delegate stopped on a question for the coordinator (2026-10-08); resume carries the answer
 QUESTION_PREFIX = "QUESTION:"
 # While a delegate is in flight a worker must park, not burn model turns sleeping/polling.
-# Lesson: a task looped execute_command 'Start-Sleep 55; read Cal health.json', ~55k tokens per turn.
+# Lesson: a task looped execute_command 'Start-Sleep 55; read the librarian's health.json', ~55k tokens per turn.
 IN_FLIGHT_REFUSAL = Refused("A delegate is in flight. Save task_checkpoint and end your turn; "
                             "the runtime parks you and resumes when the result returns.")
 # Only actual wait commands: a sleep/ping *command with a duration*, not any token containing the word
-# (task 70 found 'sleep_study.py' and 'ping_check' refused). Relative '..\cal\task_state' is caught too.
+# (task 70 found 'sleep_study.py' and 'ping_check' refused). Relative '..\<another agent>\task_state' is caught too.
 WAIT_COMMAND_RE = re.compile(r"(?:^|[;&|(]\s*|\bstart-)sleep\b\s*(?:-s(?:econds)?\s+)?\d|\btimeout(?:\.exe)?\s+/t\b|"
                              r"\bwait-\w+|\bping(?:\.exe)?\s+-(?:n|t|c)\b|\btime\.sleep\(|\bwaitforexit\b|"
                              r"thread\]::sleep|delegate_local\.py\b.*\bstatus\b", re.IGNORECASE)
-OTHER_AGENT_RE = re.compile(r"agents[\\/]+(?!coordinator\b)\w|\.\.[\\/]+(?!coordinator\b)\w+[\\/]", re.IGNORECASE)
+
+
+def other_agent_re(own):
+    """A path into an agent folder that is not `own` (the key of the store's agent): absolute or by '..'."""
+    mine = re.escape(own)
+    return re.compile(rf"agents[\\/]+(?!{mine}\b)\w|\.\.[\\/]+(?!{mine}\b)\w+[\\/]", re.IGNORECASE)
+
+
 STATE_FILE_RE = re.compile(r"task_state|checkpoint|health\.json", re.IGNORECASE)
 STATUS_REPEAT_SECONDS = 300
 
@@ -85,17 +92,19 @@ def worker_stalled(health, now, grace=STALL_GRACE):
     deadline = health.get("deadline")
     return bool(health.get("pid")) and bool(deadline) and now > float(deadline) + grace
 
-REPEAT_NOTE = ("This lesson restates candidate {key}. The same lesson twice means the method needs changing, not another note: "
-               "draft the skill edit and show it to Alex (lesson action=propose); his go applies it (lesson action=approve). "
-               "Until then it stays a candidate.")
+# Text constants that name someone carry identity tokens; they are read filled from the roster, as REPEAT_NOTE and
+# DECISION_QUOTE_RULE (module __getattr__, at the end of this file), at the time they are used.
+_REPEAT_NOTE = ("This lesson restates candidate {key}. The same lesson twice means the method needs changing, not another note: "
+                "draft the skill edit and show it to {owner} (lesson action=propose); his go applies it (lesson action=approve). "
+                "Until then it stays a candidate.")
 
 class TaskStore:
-    def __init__(self, agent_dir, role=ROLES["coordinator"], display=None):
-        """role: the agent's Role from tabularium.core.roster; display: the persona name used in messages to the owner.
-        Callers pass them; the defaults (the coordinator slot, named by its slot) are for tests on temp folders."""
+    def __init__(self, agent_dir, role=None, display=None):
+        """role: the agent's Role from tabularium.core.roster; display: the name used in messages to the owner.
+        Callers pass the role; without one the store is the coordinator's (tests on temp folders)."""
         self.agent_dir = Path(agent_dir)
-        self.role = role
-        self.display = display or role.name.capitalize()
+        self.role = role = role or roster.role_of("coordinator")
+        self.display = display or role.display
         self.monitoring = False
         self.answering = None           # set by the agent: () -> the Telegram message id the running turn answers
         self.root = self.agent_dir / "task_state" / "background"
@@ -124,7 +133,7 @@ class TaskStore:
             db.execute("CREATE TABLE IF NOT EXISTS worker_failures(task INTEGER PRIMARY KEY, note TEXT, created REAL, notified INTEGER DEFAULT 0)")
             db.execute("CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY, task INTEGER NOT NULL, chat INTEGER NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', answer TEXT, source TEXT, control INTEGER, created REAL NOT NULL, updated REAL NOT NULL)")
             decision_columns = {r[1] for r in db.execute("PRAGMA table_info(decisions)")}
-            # 2026-10-21: one record for everything Alex is asked. kind 'action' is a parked tool call (the exact tool
+            # 2026-10-21: one record for everything the owner is asked. kind 'action' is a parked tool call (the exact tool
             # and inputs) that runs only on his yes, replacing the 60-second in-memory confirmation; message_ids are the
             # Telegram messages that asked it, so his reply to one of them answers it directly.
             for column in ("kind TEXT NOT NULL DEFAULT 'question'", "action TEXT", "message_ids TEXT"):
@@ -246,7 +255,7 @@ class TaskStore:
                 current = db.execute("SELECT attempt FROM tasks WHERE id=?", (int(ident),)).fetchone()
                 if not current or current[0] != self.worker_attempt:
                     raise RuntimeError("Worker no longer owns this task attempt")
-            # A delegate request (Cal/Vit) reports through its request table, not a Telegram notice.
+            # A delegate request (delegate) reports through its request table, not a Telegram notice.
             local = False
             if self.role.request_table:
                 mapped = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (self.role.request_table,)).fetchone()
@@ -261,7 +270,7 @@ class TaskStore:
 
     def start(self, chat, request, context="", extra=None, parked_on=None, completion_items=None):
         """parked_on={'agent','request_id','purpose'}: the task is born waiting on that delegate (2026-10-21). A
-        foreground hand-off to Cal or Vit used to need a Cato task to RUN first, just to submit and park; with one
+        foreground hand-off to the librarian or the engineer used to need a coordinator task to RUN first, just to submit and park; with one
         worker slot busy, the hand-off itself queued behind unrelated work (Tiro, task 264). Now the delegate
         starts at once and the owner waits without a slot until poll_waiting wakes it with the result."""
         from tabularium.records.task_decisions import record_only
@@ -303,9 +312,9 @@ class TaskStore:
             self.directory(ident).mkdir(exist_ok=True)
             extra = dict(extra or {})
             if self.answering and not extra.get("message_id"):
-                extra["message_id"] = self.answering()         # the result quotes this message if Alex has moved on
+                extra["message_id"] = self.answering()         # the result quotes this message if the owner has moved on
             atomic_json(self.directory(ident) / "context.json", {"context": context, "request": request, "retries": 0, **extra})
-        # Start it now when a slot is free, so the reply describes what happened rather than what will (Alex,
+        # Start it now when a slot is free, so the reply describes what happened rather than what will (the owner,
         # 2026-10-11: "when a person says he is about to do something, he does it right after saying it").
         started = self.monitoring and self.launch_next() == ident      # only while this process serves the queue
         task = self.get(ident)
@@ -331,11 +340,11 @@ class TaskStore:
                 db.execute("UPDATE decisions SET state='cancelled',updated=? WHERE task=? AND state='pending'", (time.time(), int(ident)))
                 # A steer not yet delivered dies with the run it was for; a later resume starts from the request and its
                 # own instruction, not from instructions written for the cancelled run (2026-11-12: ten such steers waited
-                # on Cato's cancelled tasks, and a worker takes every undelivered control at start).
+                # on the coordinator's cancelled tasks, and a worker takes every undelivered control at start).
                 db.execute("UPDATE controls SET applied=1 WHERE task=? AND applied=0", (int(ident),))
                 # Cancel means "I no longer want this", whatever state it is in (2026-10-12). Before, a task that had
                 # already stopped (needs_attention, interrupted, needs_answer, capped, infeasible) was returned
-                # unchanged without an error: Cato told Alex "killed" twice while task 143 stayed open and was
+                # unchanged without an error: the coordinator told the owner "killed" twice while task 143 stayed open and was
                 # injected into every message as live background work, so he kept asking about it.
                 if task["status"] in TERMINAL:
                     task["summary"] = f"nothing to cancel: task {ident} is already {task['status']}"
@@ -390,7 +399,7 @@ class TaskStore:
     def contract(self, ident):
         """The task's contract: its brief plus every instruction added since, as one block of text (2026-10-12).
         Long workers only see the last 30-50 messages; on 2026-10-11 task 144 lost its brief at message 52 and
-        Alex's added carrier basket at message 73, then delivered towers only. The engine pins this block into
+        the owner's added carrier basket at message 73, then delivered towers only. The engine pins this block into
         every trimmed request and the finish check sets it next to the answer."""
         task = self.get(ident)
         brief = task["request"]
@@ -430,11 +439,17 @@ class TaskStore:
             lines.append("Instructions without declared requirements: " + str(missing))
         return "\n".join(lines)
 
-    # ── Pending delegations (Cal/Vit requests attached to a background task) ──
+    # ── Pending delegations (delegate requests attached to a background task) ──
     DELEGATION_RANK = {"staged": -1, "submitted": 0, "returned": 1, "read": 2, "cancelled": 2}
 
+    @staticmethod
+    def delegate_name(handle):
+        """What the delegate a request went to is called: the roster entry its recorded handle names, else the handle."""
+        agent = roster.current().by_handle(str(handle or "").lower())
+        return agent.short if agent else str(handle or "")
+
     def add_delegation(self, ident, agent, request_id, purpose, source, status="submitted"):
-        if source not in ("owner_decision", "worker_judgment"):
+        if source not in ("owner_decision", "worker_judgment"):     # rows written before 2026-11-30 carry the owner's name: read as "not worker_judgment"
             raise ValueError("source must be owner_decision or worker_judgment")
         now = time.time()
         with self.db() as db:
@@ -443,7 +458,7 @@ class TaskStore:
 
     def stage_delegation(self, ident, agent, request_id, purpose, source, inputs_from, request_payload):
         """Queue a downstream delegation behind `inputs_from` upstream request IDs so `poll_waiting` wires verified
-        upstream artifact paths/hashes and dispatches it automatically without waking Cato in between."""
+        upstream artifact paths/hashes and dispatches it automatically without waking the coordinator in between."""
         self.add_delegation(ident, agent, request_id, purpose, source, status="staged")
         folder = self.directory(ident) / "staged_delegations"
         folder.mkdir(parents=True, exist_ok=True)
@@ -494,14 +509,14 @@ class TaskStore:
         if not any(d["status"] == "submitted" for d in self.delegations(ident)):
             return None
         if WAIT_COMMAND_RE.search(command or "") or (
-                OTHER_AGENT_RE.search(command or "") and STATE_FILE_RE.search(command or "")):
+                other_agent_re(self.role.name).search(command or "") and STATE_FILE_RE.search(command or "")):
             return IN_FLIGHT_REFUSAL
         return None
 
     def path_refusal(self, ident, path):
         """IN_FLIGHT_REFUSAL when read_file targets another agent's task_state/checkpoint/health while a
         delegate is in flight. Relative paths resolve against the worker's cwd (the agent directory), so
-        '..\\librarian\\task_state\\...' is caught; the worker's own files and project files stay readable."""
+        '..\\<another agent>\\task_state\\...' is caught; the worker's own files and project files stay readable."""
         if not any(d["status"] == "submitted" for d in self.delegations(ident)):
             return None
         text = str(path or "")
@@ -509,8 +524,8 @@ class TaskStore:
             resolved = str((Path(text) if Path(text).is_absolute() else self.agent_dir / text).resolve())
         except (OSError, ValueError):
             resolved = text
-        probe = text + "\n" + resolved   # the raw '..\cal\...' form and where it actually points
-        if OTHER_AGENT_RE.search(probe) and STATE_FILE_RE.search(probe):
+        probe = text + "\n" + resolved   # the raw '..\<another agent>\...' form and where it actually points
+        if other_agent_re(self.role.name).search(probe) and STATE_FILE_RE.search(probe):
             return IN_FLIGHT_REFUSAL
         return None
 
@@ -568,8 +583,8 @@ class TaskStore:
 
     def delegate_account(self, ident):
         """The delegate's own head lines (DONE / OPEN / EVIDENCE / COST), unedited, for the dashboard's task segment
-        (2026-10-24, item 2 of the plan: Tiro was called ready three times on Cato's reading of Vit's reports; now
-        Vit's account sits next to the verdict, so Alex can read what Vit actually claimed and what he left open)."""
+        (2026-10-24, item 2 of the plan: Tiro was called ready three times on the coordinator's reading of the engineer's reports; now
+        the engineer's account sits next to the verdict, so the owner can read what the engineer actually claimed and what he left open)."""
         import re
         parts = []
         for d in self.delegations(ident):
@@ -584,11 +599,11 @@ class TaskStore:
                     lines.append(line.strip()[:400])
                 elif lines:
                     break                                       # the head block ends at the first other line
-            who = {"vit": "Vit", "cal": "Cal"}.get(str(d.get("agent", "")).lower(), str(d.get("agent", "")))
+            who = self.delegate_name(d.get("agent", ""))
             if lines:
                 parts.append(f"{who}'s own account ({d.get('purpose', '')}), unedited:\n" + "\n".join(lines))
             else:
-                parts.append(f"{who}'s result for {d.get('purpose', '')} carried no DONE / OPEN / EVIDENCE / COST lines; only Cato's reading above.")
+                parts.append(f"{who}'s result for {d.get('purpose', '')} carried no DONE / OPEN / EVIDENCE / COST lines; only {roster.called('coordinator')}'s reading above.")
         return "\n\n".join(parts)
 
     def mark_delegation(self, ident, request_id, status):
@@ -631,7 +646,7 @@ class TaskStore:
                 db.close()
 
     def record_guesses(self, request_id, guesses):
-        """The delegate's stated assumptions, copied from its checkpoint when Cato fetches status or result."""
+        """The delegate's stated assumptions, copied from its checkpoint when the coordinator fetches status or result."""
         with self.db() as db:
             db.execute("UPDATE scorecard SET guesses=? WHERE request_id=?", (json.dumps(list(guesses), ensure_ascii=False), request_id))
 
@@ -829,7 +844,7 @@ class TaskStore:
         up_ids = spec.get("inputs_from") or []
         by_id = {row["request_id"]: row for row in self.delegations(ident)}
         for up_id in up_ids:
-            rem = remote_by_id.get(up_id) or self.status_checker((by_id.get(up_id) or {}).get("agent", "cal"), up_id)
+            rem = remote_by_id.get(up_id) or self.status_checker((by_id.get(up_id) or {}).get("agent") or getattr(roster.by_role("librarian"), "handle", ""), up_id)
             if rem in ("blocked", "timed_out", "cancelled", "infeasible"):
                 self.mark_delegation(ident, d["request_id"], "cancelled")
                 return False
@@ -908,7 +923,7 @@ class TaskStore:
             return False
         seen.append(key)
         atomic_json(path, data)
-        who = "Cal" if delegation["agent"] == "cal" else "Vit"
+        who = self.delegate_name(delegation["agent"])
         task = self.get(ident)
         tag = f" (decision #{int(decision_id)})" if decision_id else ""
         self.control(task["chat"], ident, "steer",
@@ -922,7 +937,7 @@ class TaskStore:
         ending alike (task_decisions.finish). It names the delivery by its return time, so each delivery is handed
         over once."""
         d = next(x for x in self.delegations(ident) if x["request_id"] == request_id)
-        who = "Cal" if d["agent"] == "cal" else "Vit"
+        who = self.delegate_name(d["agent"])
         at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(d["updated"] or 0))
         return (f"{who} request {request_id} returned ({at}); read it with delegate(action='result', agent='{d['agent']}', "
                 f"request_id='{request_id}'), review it with delegate(action='accept', ...) and use it ({d['purpose']}).")
@@ -1034,12 +1049,12 @@ class TaskStore:
             if stalled:
                 for d in stalled:
                     stall_seen[d["request_id"]] = now
-                    who = "Cal" if d["agent"] == "cal" else "Vit"
+                    who = self.delegate_name(d["agent"])
                     self.control(task["chat"], ident, "steer",
                         f"{who} request {d['request_id']} ({d['purpose']}) has made no checkpoint or status progress for "
                         f"{DELEGATE_MAX_WAIT_SECONDS // 60} minutes while in flight. Inspect its delegate status, checkpoint, "
                         "logs, or running processes and resolve the stall (steer, rework, rescope, or cancel/replace); "
-                        "do not stop without resolving it unless Alex must make a scope decision.")
+                        f"do not stop without resolving it unless {roster.owner()} must make a scope decision.")
                 atomic_json(ctx_path, ctx_data)
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate stalled without progress; owner woken to inspect", notified=1, quiet=True)
@@ -1047,7 +1062,7 @@ class TaskStore:
     def activated_since(self, chat, since):
         """True when this chat accepted a start, resume or reopen at or after `since` (a turn's start time). The
         turn's "work started" claim is checked against this; until 2026-10-21 it compared the highest task id, so
-        a resumed or reopened task counted as nothing started (Cato's runtime report 2026-10-21-2242)."""
+        a resumed or reopened task counted as nothing started (the coordinator's runtime report 2026-10-21-2242)."""
         with self.db() as db:
             return db.execute(f"SELECT 1 FROM events e JOIN tasks t ON t.id=e.task WHERE t.chat=? AND e.at>=? "
                               f"AND e.op IN ({','.join('?' * len(lifecycle.ACTIVATIONS))}) LIMIT 1",
@@ -1175,10 +1190,10 @@ class TaskStore:
         value["items_done"] = sorted({int(i) for i in (items_done if items_done is not None else previous.get("items_done") or [])})
         # The plan (plan-first regime, 2026-10-08) persists like the estimate; a new one replaces it whole.
         # Ledger (Magentic-One task ledger, 2026-10-08): facts established, guesses still open, decisions with their owner
-        # ("Alex: [quote removed]Cato:"). Each list replaces the previous one whole when given, so the checkpoint is the current truth.
+        # (the owner's name or the coordinator's, then a colon). Each list replaces the previous one whole when given, so the checkpoint is the current truth.
         bad = unquoted_owner_decisions(decisions)
         if bad:
-            raise ValueError(DECISION_QUOTE_RULE + " Offending: " + bad)
+            raise ValueError(roster.fill(_DECISION_QUOTE_RULE) + " Offending: " + bad)
         for key, given in (("plan", plan), ("estimate_turns", estimate_turns), ("done_when", done_when), ("task_type", task_type),
                            ("facts", facts), ("guesses", guesses), ("decisions", decisions)):
             if given:
@@ -1199,19 +1214,19 @@ class TaskStore:
                 str(self.directory(ident) / "checkpoint.json"), value.get("task_type") or "other")
             if earlier and earlier != value["candidate_lesson"]:
                 value["repeat_lesson"] = {"key": earlier, "time": time.time()}
-                value["lesson_note"] = REPEAT_NOTE.format(key=earlier)
+                value["lesson_note"] = roster.fill(_REPEAT_NOTE).format(key=earlier)
             atomic_json(self.directory(ident)/"checkpoint.json", value)
         return dict(saved=True, task=ident, **{k: value[k] for k in ("candidate_lesson", "repeat_lesson", "lesson_note") if k in value})
 
     def repeat_lesson_open(self, ident):
         """The repeated-lesson note for the dashboard's task segment when a lesson restated an earlier candidate this task;
-        information for Alex, never an authorization to change a method (2026-10-10)."""
+        information for the owner, never an authorization to change a method (2026-10-10)."""
         try:
             rep = json.loads((self.directory(ident)/"checkpoint.json").read_text(encoding="utf-8")).get("repeat_lesson") or {}
         except (OSError, ValueError):
             return ""
         key = rep.get("key") if isinstance(rep, dict) else None
-        return f"lesson restates candidate {key}; propose the skill edit to Alex" if key else ""
+        return f"lesson restates candidate {key}; propose the skill edit to {roster.owner()}" if key else ""
 
     def route_line(self, ident):
         """'[Route] provider/billing N turns; ...' from the task's usage events, so the reader sees which model did the work."""
@@ -1227,8 +1242,8 @@ class TaskStore:
         return "[Route] " + "; ".join(f"{p}/{b} {n} turns" for p, b, n in rows) if rows else ""
 
     def lessons(self, chat, task_type="", skills=(), limit=6, query=""):
-        """Open lessons as labelled hints: applied ones to check on this task, proposals awaiting Alex, candidates
-        (Alex, 2026-10-10: a lesson the agent wrote yesterday should reach it today, marked as unapproved)."""
+        """Open lessons as labelled hints: applied ones to check on this task, proposals awaiting the owner, candidates
+        (the owner, 2026-10-10: a lesson the agent wrote yesterday should reach it today, marked as unapproved)."""
         from tabularium.learning.learning import hints
         return hints(self.agent_dir, chat, task_type, limit, query=query)
 
@@ -1358,7 +1373,7 @@ class TaskStore:
         started-but-unfinished, at most twice with backoff. Replaces the read_only mode: the evidence decides whether
         a rerun is safe, not a label chosen at the start. A stop this method will not rerun is recorded as a failure
         for report_worker_failures; a crash that reruns itself is never announced (2026-10-31, task 421: the notice
-        reached Alex's phone and the task was running again before he read it)."""
+        reached the owner's phone and the task was running again before he read it)."""
         with self.db() as db:
             rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE status='interrupted'")]
         for task in rows:
@@ -1405,12 +1420,12 @@ class TaskStore:
 
     def note_self_work(self, ident, folder):
         """A coordinator's own worker wrote a file outside the agent's folder: the task says so on the dashboard
-        (2026-11-15, Alex: engineering is for the engineer; the exception is visible, never forbidden)."""
+        (2026-11-15, the owner: engineering is for the engineer; the exception is visible, never forbidden)."""
         with self.db() as db:
             db.execute("UPDATE tasks SET self_work=? WHERE id=? AND (self_work IS NULL OR self_work='')", (str(folder), int(ident)))
 
     def failed_for_good(self, task):
-        """Record a stop that no automatic rerun will lift; report_worker_failures tells Alex once."""
+        """Record a stop that no automatic rerun will lift; report_worker_failures tells the owner once."""
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO worker_failures(task,note,created) VALUES (?,?,?)",
                        (int(task["id"]), task.get("note", ""), time.time()))
@@ -1497,7 +1512,7 @@ class TaskStore:
             owners = {r["id"] for r in rows if self.owner_alive(r["id"])}
             occupied = owners | {r["id"] for r in rows if r["status"] in ("starting", "running", "cancelling", "pausing")}
             queued = [r for r in rows if r["status"] == "queued" and r["id"] not in owners]
-            # Two lanes: Alex's work has the worker slots; runtime work (diagnoses, trials, eval reruns) has one lane
+            # Two lanes: the owner's work has the worker slots; runtime work (diagnoses, trials, eval reruns) has one lane
             # of its own, so neither waits behind the other.
             is_meta = lambda r: meta(r["request"], self.task_context(r["id"]))
             real_busy = sum(1 for i in occupied if not is_meta(by_id[i]))
@@ -1517,7 +1532,7 @@ class TaskStore:
     def report_worker_failures(self, send):
         """One plain notice when a background task has stopped for good (retry_interrupted will not rerun it),
         independent of result ownership, acknowledged only after sending succeeds. Never the exception name or the
-        worker's internal note: those are the task's attention segment on the dashboard (2026-10-31, Alex on
+        worker's internal note: those are the task's attention segment on the dashboard (2026-10-31, the owner on
         "Worker error: ReplyMissing. Inspect worker.log...": "what the hell is this")."""
         db = sqlite3.connect(self.database, timeout=30)
         db.row_factory = sqlite3.Row
@@ -1611,7 +1626,7 @@ class TaskStore:
             if decision and any(d['id'] == decision for d in self.decisions(task['chat'])):
                 from tabularium.core.reply_envelope import Reply
                 text = Reply(text, decision_id=decision)
-            quoted = context.get("message_id")                 # the result quotes its request when Alex has moved on
+            quoted = context.get("message_id")                 # the result quotes its request when the owner has moved on
             delivered = send(task["chat"], text, quoted) if quoted else send(task["chat"], text)
             if delivered is False:
                 raise OSError("Task result notification was not delivered")
@@ -1629,20 +1644,28 @@ class TaskStore:
                 time.sleep(2)
         threading.Thread(target=loop, daemon=True, name="background-monitor").start()
 
-DECISION_QUOTE_RULE = ("A decision labelled 'Alex:' must contain his words in quotation marks; "
-                       "otherwise label it 'Cato:' (your assumption) or 'System:' (a runtime rule).")
+_DECISION_QUOTE_RULE = ("A decision labelled '{owner}:' must contain his words in quotation marks; "
+                        "otherwise label it '{coordinator}:' (your assumption) or 'System:' (a runtime rule).")
 QUOTE_MARKS = ('"', '\u201c', '\u201d', '\u300c', '\u300d', '\u00ab', '\u00bb')
 
+def __getattr__(name):
+    """REPEAT_NOTE and DECISION_QUOTE_RULE, with the installation's names in them."""
+    if name in ("REPEAT_NOTE", "DECISION_QUOTE_RULE"):
+        return roster.fill(globals()["_" + name])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def unquoted_owner_decisions(decisions):
-    """Comma-joined 'Alex:' decisions that carry no quoted words; '' when all are fine."""
+    """Comma-joined decisions labelled with the owner's name that carry no quoted words; '' when all are fine."""
     items = decisions if isinstance(decisions, (list, tuple)) else ([decisions] if decisions else [])
     bad = [str(d).strip() for d in items
-           if re.match(r"\s*alex\s*:", str(d), re.I) and not any(q in str(d) for q in QUOTE_MARKS)]
+           if re.match(r"\s*" + re.escape(roster.owner()) + r"\s*:", str(d), re.I) and not any(q in str(d) for q in QUOTE_MARKS)]
     return "; ".join(b[:80] for b in bad)
 
 def unquoted_owner_lines(text):
     """Same check over the lines of a brief."""
-    return unquoted_owner_decisions([re.sub(r"^\s*-\s*", "", l) for l in (text or "").splitlines() if re.match(r"\s*(-\s*)?alex\s*:", l, re.I)])
+    label = re.compile(r"\s*(-\s*)?" + re.escape(roster.owner()) + r"\s*:", re.I)
+    return unquoted_owner_decisions([re.sub(r"^\s*-\s*", "", l) for l in (text or "").splitlines() if label.match(l)])
 
 
 
@@ -1770,7 +1793,7 @@ def worker(ident, agent_dir, role, attempt=None):
                     result = agent.run_turn(messages, chat)
             except agent.RunawayStop as exc:
                 # Runtime's own words only. The model's last text is not a reply (it can be working notes), and only
-                # the declared reply field or a runtime status ever reaches Alex (2026-10-12).
+                # the declared reply field or a runtime status ever reaches the owner (2026-10-12).
                 atomic_text(folder / "result.txt", "I stopped this background task: it kept repeating tool calls that "
                             "failed or were refused, so continuing would not have changed the result. Everything it "
                             "completed is saved. Detail: " + str(exc))
@@ -1780,7 +1803,7 @@ def worker(ident, agent_dir, role, attempt=None):
             # No budget branch here since 2026-10-08: nothing pauses or caps a worker. Loops end in RunawayStop above;
             # cost is reported in the result and the awareness line.
             atomic_text(folder / "result.txt", result or "No final answer generated; inspect saved tool records.")
-            # The result reaches Alex as the agent wrote it. The runtime's bookkeeping (which route did the work, the
+            # The result reaches the owner as the agent wrote it. The runtime's bookkeeping (which route did the work, the
             # delegate's own DONE / OPEN / EVIDENCE / COST lines, a repeated lesson) is a dashboard segment in
             # completion.json, never lines under his message (2026-10-26 "why are you showing me"; 2026-10-31).
             notes = dict(route=store.route_line(ident), account=store.delegate_account(ident),
@@ -1790,8 +1813,8 @@ def worker(ident, agent_dir, role, attempt=None):
                 return
             if state == "needs_attention":
                 decision = store.completion(ident) or {}
-                # The result reaches Alex as written; what the checks found is a dashboard segment (the verdict),
-                # never a prefix on his message (2026-10-24, Alex: [quote removed]).
+                # The result reaches the owner as written; what the checks found is a dashboard segment (the verdict),
+                # never a prefix on his message (2026-10-24, the owner: [quote removed]).
                 failed = [r for r in decision.get("reasons", []) if r.startswith("Check failed")]
                 if failed and not task_context.get("trial"):     # a failed declared check joins the next diagnosis (2026-10-24)
                     from tabularium.learning import corrections

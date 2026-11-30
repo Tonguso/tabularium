@@ -85,10 +85,10 @@ class SDKAccounting(unittest.TestCase):
         import claude_agent_sdk as sdk
         from tabularium.models import subscription_runtime as bridge
         from agent_harness import make_agent
-        from tabularium.core.roster import ROLES
+        from tabularium.core import roster
         tmp = tempfile.TemporaryDirectory()
         try:
-            for name, interrupted in [(n, stopped) for n in ROLES for stopped in (False,True)]:
+            for name, interrupted in [(n, stopped) for n in roster.agents() for stopped in (False,True)]:
                 folder = Path(tmp.name)/(name+str(interrupted))
                 folder.mkdir()
                 agent = make_agent(name, folder, background=True)

@@ -2,6 +2,7 @@
 import functools
 import os
 from pathlib import Path
+from tabularium.core import roster
 import re
 import tempfile
 import threading
@@ -161,7 +162,7 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
         if row is None or quote not in row["text"]:
             raise ValueError("Source message or exact quote not found for this chat.")
         if kind.startswith("user_") and row["speaker"] != "user":
-            raise ValueError("Assistant text cannot establish Alex's decision or preference.")
+            raise ValueError(f"Assistant text cannot establish {roster.owner()}'s decision or preference.")
         if kind == "assistant_proposal" and row["speaker"] != "assistant":
             raise ValueError("An assistant proposal requires an assistant source.")
         if kind == "observation":
@@ -221,7 +222,7 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
 
 def delete_section(path, heading):
     """Remove one markdown section (heading to the next heading of the same or higher level). Maintenance
-    operation since 2026-10-08: run by Alex or Claude Code through scripts/memory_delete_section.py, not by the
+    operation since 2026-10-08: run by the owner or Claude Code through scripts/memory_delete_section.py, not by the
     model. Backs up first. Returns a one-line report."""
     path = Path(path)
     with memory_lock(path):

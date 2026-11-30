@@ -66,17 +66,17 @@ class MediaPaths(unittest.TestCase):
         self.assertIn("transcribing it failed", agent.told[0])
 
     def test_catos_video_handler_sends_nothing_of_its_own(self):
-        from tabularium.agents.coordinator import CatoApp
+        from tabularium.agents.coordinator import CoordinatorApp
         agent = Agent()
         msg = message(video={'file_id': 'x', 'file_unique_id': 'x', 'width': 1, 'height': 1, 'duration': 1,
                              'file_size': video_intake.MAX_BYTES + 1})
-        CatoApp.handle_video(agent, msg)                              # too big: the agent is told
+        CoordinatorApp.handle_video(agent, msg)                              # too big: the agent is told
         self.assertEqual(agent.told, [video_intake.TOO_BIG_NOTE])
         msg = message(2, video={'file_id': 'y', 'file_unique_id': 'y', 'width': 1, 'height': 1, 'duration': 1, 'file_size': 10})
         saved = video_intake.download
         video_intake.download = Mock(side_effect=RuntimeError("network"))
         try:
-            CatoApp.handle_video(agent, msg)                          # failed: the agent is told
+            CoordinatorApp.handle_video(agent, msg)                          # failed: the agent is told
         finally:
             video_intake.download = saved
         self.assertIn("processing it failed", agent.told[1])

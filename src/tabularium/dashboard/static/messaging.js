@@ -89,7 +89,7 @@ const dashboardMedia = (() => {
     if(!pending){const cancel=el('button','Cancel reply','button secondary');cancel.type='button';cancel.onclick=()=>{selected=null;showQuestion();};question.append(cancel);}
   }
   async function load(){
-    if(loading||document.hidden||document.getElementById('messaging').hidden)return;
+    if(loading||document.hidden||document.getElementById('messaging').hidden||!select.value)return;
     loading=true;const agent=select.value;
     try{
       const data=await api('/api/messages?agent='+encodeURIComponent(agent));
@@ -104,7 +104,7 @@ const dashboardMedia = (() => {
         list.replaceChildren();
         for(const m of messages){
           const row=el('article',undefined,'message-row '+m.role);
-          row.append(el('div',(m.role==='user'?'You':agentNames[agent])+' · '+m.channel+' · '+new Date(m.time*1000).toLocaleString()+' · '+m.status,'message-meta'),el('p',m.text,'message-body'));
+          row.append(el('div',(m.role==='user'?'You':agentName(agent))+' · '+m.channel+' · '+new Date(m.time*1000).toLocaleString()+' · '+m.status,'message-meta'),el('p',m.text,'message-body'));
           if(m.attachment)row.append(el('p','Attachment: '+m.attachment.name,'message-meta'));
           const d=m.role==='assistant'&&data.decisions.find(d=>d.id===m.decision_id);
           if(d){const answer=el('button','Reply to this question','button secondary');answer.disabled=!!pending;answer.onclick=()=>{if(pending)return;selected=d;draft[agent]={text:input.value,question:selected};showQuestion();input.focus();};row.append(answer);}

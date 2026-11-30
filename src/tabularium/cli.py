@@ -1,16 +1,19 @@
 """The `tabularium` command: every process of an installation starts here.
 
-    tabularium [--home PATH] init <slot>            write an agent folder (SKILL.md, memory.md, agent.toml) and .env
-    tabularium [--home PATH] run <slot>             run one agent in the foreground
+    tabularium [--home PATH] init <role> [--key KEY] [--name NAME] [--short NAME] [--title TEXT] [--owner NAME]
+                                                    add an agent: its roster entry, its folder (SKILL.md, memory.md,
+                                                    agent.toml) and, on a new home, .env and POLICY.md
+    tabularium [--home PATH] run <agent>            run one agent in the foreground
     tabularium [--home PATH] dashboard              the local web page
     tabularium [--home PATH] supervisor             the process that owns the agents and the dashboard
-    tabularium [--home PATH] status | restart [slot ...] | start | open
-    tabularium [--home PATH] eval <slot> [...] | lessons [slot ...] | exam | review | corrections
-    tabularium [--home PATH] worker <task> --agent DIR --role SLOT [--attempt ID]     (started by the task store)
+    tabularium [--home PATH] status | restart [agent ...] | start | open
+    tabularium [--home PATH] eval <agent> [...] | lessons [agent ...] | exam | review | corrections
+    tabularium [--home PATH] worker <task> --agent DIR --role AGENT [--attempt ID]     (started by the task store)
 
 The home folder is --home, else TABULARIUM_HOME, else the current directory. Its .env is loaded before anything else
 is imported, and the variable is set so that every child process (workers, agents the supervisor starts) uses the same
-home. Slots are the roster's names: coordinator, librarian, engineer, private.
+home. A role is one of coordinator, private, librarian, engineer; an agent is named by its key in the home's
+roster.json, which init writes (see tabularium.core.roster).
 """
 import os
 import shutil
@@ -21,14 +24,53 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 LEGACY = {"status", "restart", "start", "open", "eval", "lessons", "exam", "review", "corrections"}
 
 
-def init(home, argv):
-    """An agent folder from the templates, plus .env and POLICY.md if the home has none. Never overwrites."""
-    from tabularium.core.roster import ROLES
-    if len(argv) != 1 or argv[0] not in ROLES:
-        return f"usage: tabularium init <slot>   (one of {', '.join(ROLES)})"
-    slot = argv[0]
+INIT_OPTIONS = ("--key", "--name", "--short", "--title", "--owner")
+
+
+def init(home, argv, ask=None):
+    """An agent of this installation: its entry in the home's roster, its folder from the templates, plus .env and
+    POLICY.md if the home has none. Never overwrites a file and never renames an agent the roster already has.
+    What the command line leaves out is asked with `ask(question)` when there is someone to ask, and otherwise
+    taken from the key (the name) and the role (the title); only the owner's name has no default."""
+    from tabularium.core import roster
+    usage = (f"usage: tabularium init <role> [--key KEY] [--name NAME] [--short NAME] [--title TEXT] [--owner NAME]"
+             f"   (roles: {', '.join(roster.BEHAVIOUR)})")
+    options, rest = {}, list(argv)
+    while len(rest) >= 3 and rest[-2] in INIT_OPTIONS:
+        options[rest[-2][2:]] = rest[-1]
+        rest = rest[:-2]
+    if len(rest) != 1 or rest[0] not in roster.BEHAVIOUR or any(not value.strip() for value in options.values()):
+        return usage
+    role = rest[0]
+    file = roster.path(home)
+    cast = roster.load(file) if file.exists() else None
+    held = cast.by_role(role) if cast else None
+    slot = options.get("key") or (held.name if held else role)
+    if held and held.name != slot:
+        return f"{file} already has a {role}: {held.name}. One agent fills a role."
+    if not held:
+        def answer(option, question, default):
+            given = options.get(option)
+            if not given and ask:
+                try:
+                    given = ask(question)
+                except EOFError:                    # a terminal that is not one after all: nobody answered
+                    given = ""
+            return (given or "").strip() or default
+        # A folder made before the roster existed named its agent in agent.toml; that name is the one to keep.
+        import tomllib
+        earlier = home / slot / "agent.toml"
+        known = tomllib.loads(earlier.read_text(encoding="utf-8")).get("display") if earlier.exists() else None
+        name = answer("name", f"What is this {role} called? ", known if isinstance(known, str) and known.strip() else slot.capitalize())
+        entry = {"key": slot, "role": role, "display_name": name, "short_name": answer("short", f"Its short name [{name}]: ", name),
+                 "title": answer("title", f"Its title on the dashboard [{role.capitalize()}]: ", role.capitalize()), "avatar": ""}
+        owner_name = None if cast else answer("owner", "What does it call you? ", "")
+        try:
+            roster.add(home, entry, owner_name or options.get("owner"))
+        except roster.RosterError as exc:
+            return str(exc)
     folder = home / slot
-    written = []
+    written = [str(file)] if not held else []
     # The style core is read by every agent at start (agent_runtime.everyday_style_prompt); until 2026-11-27 init did
     # not write it, so an agent made by the Quickstart stopped at its first start.
     for name, template in (("SKILL.md", "SKILL.md"), ("memory.md", "memory.md"), ("agent.toml", "agent.toml"),
@@ -37,7 +79,10 @@ def init(home, argv):
         target = folder / name
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(TEMPLATES / template, target)
+            if template == "memory.md":         # its one heading carries the owner's name, as the roster gives it
+                target.write_text(roster.fill((TEMPLATES / template).read_text(encoding="utf-8"), cast=roster.load(file)), encoding="utf-8")
+            else:
+                shutil.copyfile(TEMPLATES / template, target)
             written.append(str(target))
     for name, template in ((".env", "env.example"), ("POLICY.md", "POLICY.md")):
         target = home / name
@@ -56,12 +101,12 @@ def next_steps(home, slot):
 
 
 def worker(argv):
-    from tabularium.core.roster import ROLES
+    from tabularium.core import roster
     from tabularium.records.background_runtime import worker as run_worker
     if len(argv) < 5 or "--agent" not in argv or "--role" not in argv:
-        return "usage: tabularium worker <task id> --agent <agent dir> --role <slot> [--attempt <id>]"
+        return "usage: tabularium worker <task id> --agent <agent dir> --role <agent> [--attempt <id>]"
     attempt = argv[argv.index("--attempt") + 1] if "--attempt" in argv else None
-    run_worker(int(argv[0]), Path(argv[argv.index("--agent") + 1]), ROLES[argv[argv.index("--role") + 1]], attempt)
+    run_worker(int(argv[0]), Path(argv[argv.index("--agent") + 1]), roster.role(argv[argv.index("--role") + 1]), attempt)
     return None
 
 
@@ -71,9 +116,9 @@ def probe(argv):
     tested release before any process is replaced (ops/release.prove). The turn must be answered on the route the
     next live turn would try first; an answer from a fallback means that route failed. Prints one PROBE line."""
     import json
-    from tabularium.core.roster import ROLES
-    if len(argv) != 2 or argv[0] not in ROLES:
-        return "usage: tabularium probe <slot> <runtime folder>"
+    from tabularium.core import roster
+    if len(argv) != 2 or argv[0] not in roster.agents():
+        return "usage: tabularium probe <agent> <runtime folder>"
     os.environ["TABULARIUM_PROBE_DIR"] = str(Path(argv[1]).resolve())
     from tabularium import paths
     from tabularium.agents import build
@@ -103,11 +148,11 @@ def main(argv=None):
     command = argv[0] if argv else "help"
     rest = argv[1:]
     if command == "init":
-        print(init(home, rest))
+        print(init(home, rest, input if sys.stdin and sys.stdin.isatty() else None))
     elif command == "run":
-        from tabularium.core.roster import ROLES
-        if len(rest) != 1 or rest[0] not in ROLES:
-            sys.exit(f"usage: tabularium run <slot>   (one of {', '.join(ROLES)})")
+        from tabularium.core import roster
+        if len(rest) != 1 or rest[0] not in roster.agents():
+            sys.exit(f"usage: tabularium run <agent>   (one of {', '.join(roster.agents())})")
         from tabularium.core.agent_logging import start_logging
         start_logging(rest[0])
         from tabularium.agents import build

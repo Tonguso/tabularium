@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from tests.agent_harness import make_agent, put
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.core.turn_loop import run, Exchange
 from tabularium.core.session_lifecycle import continue_turn
 from tabularium.records.task_decisions import answer_record
@@ -19,7 +19,7 @@ class WaitingHandoff(unittest.TestCase):
         self.root = Path(self.temp.name)
 
     def test_question_mid_batch_preserves_completed_result_and_stops_next_action(self):
-        for name in ROLES:
+        for name in roster.agents():
             folder = self.root/name
             folder.mkdir()
             agent = make_agent(name, folder, background=True)
@@ -124,7 +124,7 @@ class SubscriptionWaiting(unittest.TestCase):
         from unittest.mock import patch
         from tabularium.models import subscription_runtime as bridge
         import claude_agent_sdk as sdk
-        for name in ROLES:
+        for name in roster.agents():
             folder = self.root/name
             folder.mkdir()
             agent = make_agent(name,folder,background=True)

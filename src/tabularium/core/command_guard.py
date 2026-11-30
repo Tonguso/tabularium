@@ -56,7 +56,7 @@ class CommandGuard:
     )
 
     KILL_REFUSAL = Refused("Refused, not executed: process kills must name literal PIDs (Stop-Process -Id N, "
-                           "taskkill /PID N). A by-name/filter kill stopped all four agents on 2026-10-06.")
+                           "taskkill /PID N). A by-name/filter kill stopped every agent on 2026-10-06.")
 
     COMMAND_TIMEOUT = 60
 
@@ -136,7 +136,7 @@ class CommandGuard:
                 return False                     # deletes something we cannot see: ask
         cwd_ok = cwd is not None and self._disposable(cwd)
         relative = self._relative_targets(statement)
-        # Relative names resolve against the folder the command cd'd into: "cd D:\Agents\coordinator;
+        # Relative names resolve against the folder the command cd'd into: "cd D:\Agents\<agent>;
         # Remove-Item scratch\x" is inside scratch even though the cd folder itself is not.
         if relative and not (cwd is not None and
                              all(self._disposable(cwd.rstrip('\\/') + '\\' + r) for r in relative)):

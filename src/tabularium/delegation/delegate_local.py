@@ -1,8 +1,9 @@
-"""Audited local Vit/Cal CLI. No agent launch, provider change or Telegram send.
-python delegate_local.py vit|cal submit --request-file request.json
-python delegate_local.py vit|cal status|result|cancel|resume --request-id ID
-python delegate_local.py vit|cal extend --request-file extend.json   ({request_id, budget_effective_tokens})
-python delegate_local.py export --agent vit --request-id ID --date YYYY-MM-DD --out PATH_PREFIX
+"""Audited local command line from the coordinator to its delegates. No agent launch, provider change or Telegram send.
+<delegate> is the handle the roster gives the librarian or the engineer.
+python delegate_local.py <delegate> submit --request-file request.json
+python delegate_local.py <delegate> status|result|cancel|resume --request-id ID
+python delegate_local.py <delegate> extend --request-file extend.json   ({request_id, budget_effective_tokens})
+python delegate_local.py export --agent <delegate> --request-id ID --date YYYY-MM-DD --out PATH_PREFIX
 Export reads remote evidence without calling clients (status can enforce deadlines).
 """
 from tabularium.paths import child_env
@@ -21,10 +22,24 @@ import sys
 import tempfile
 import uuid
 
-ROOT = _home()/'coordinator'
-AGENTS = {'vit': _home()/'engineer', 'cal': _home()/'librarian'}
-CLIENTS = {'vit': 'tabularium.delegation.work_client', 'cal': 'tabularium.delegation.research_client'}
-DB = ROOT/'reports'/'delegation_audit'/'events.sqlite3'
+from tabularium.core import roster
+
+# The delegate roles and the client module that carries a request to each.
+CLIENTS = {'engineer': 'tabularium.delegation.work_client', 'librarian': 'tabularium.delegation.research_client'}
+
+
+def coordinator():
+    """The roster entry of the agent whose requests these are."""
+    return roster.role_of('coordinator')
+
+
+def delegates():
+    """{handle: roster entry} of the delegates this installation has."""
+    return {agent.handle: agent for agent in roster.current().agents if agent.entry in CLIENTS}
+
+
+def audit_db():
+    return _home()/coordinator().name/'reports'/'delegation_audit'/'events.sqlite3'
 SECRET = re.compile(r'(?:sk-[A-Za-z0-9_-]{20,}|\b\d{7,12}:[A-Za-z0-9_-]{25,}|Bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:api[_ -]?key|password|access_token|refresh_token)\s*[=:]\s*[^\s,;]+)', re.I)
 PRIVATE = {'thinking','reasoning','chain_of_thought','analysis','credentials','authorization','api_key','password','access_token','refresh_token'}
 
@@ -42,7 +57,7 @@ def clean_input(text):
     return value
 
 def connection(path=None):
-    path=DB if path is None else path
+    path=audit_db() if path is None else path
     path.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(path,timeout=30)
     db.execute('CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, timestamp TEXT, agent TEXT, request_id TEXT, payload TEXT)')
@@ -52,7 +67,8 @@ def record(db, agent, request_id, payload):
     now=datetime.now().astimezone().isoformat()
     ident=str(uuid.uuid4())
     returned=payload.get('phase')=='return'
-    event={'event_id':ident,'timestamp':now,'agent':agent,'sender':agent if returned else 'coordinator','recipient':'coordinator' if returned else agent,'request_id':request_id,**safe(payload)}
+    owner=coordinator().name
+    event={'event_id':ident,'timestamp':now,'agent':agent,'sender':agent if returned else owner,'recipient':owner if returned else agent,'request_id':request_id,**safe(payload)}
     with db:
         db.execute('INSERT INTO events VALUES(?,?,?,?,?)',(ident,now,agent,request_id,json.dumps(event,ensure_ascii=False)))
     return ident
@@ -67,18 +83,19 @@ def invoke(agent, action, request_file=None, request_id=None, message=''):
         raise ValueError('request_id required')
     db=connection()
     operation=record(db,agent,request_id,{'phase':'intent','action':action,'request_raw':raw,'request':request,'message':message,'outcome':'not_yet_observed'})
-    args=[sys.executable,'-m',CLIENTS[agent],action]
+    target=delegates()[agent]
+    args=[sys.executable,'-m',CLIENTS[target.entry],action]
     temp=None
     try:
         if request:
-            scratch=ROOT/'scratch'; scratch.mkdir(exist_ok=True)
+            scratch=_home()/coordinator().name/'scratch'; scratch.mkdir(exist_ok=True)
             with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',suffix='.json',dir=scratch,delete=False) as file:
                 file.write(raw); temp=Path(file.name)
             args+=['--request-file',str(temp)]
         else:
             args+=['--request-id',request_id]
         if message:
-            if agent!='vit': raise ValueError('Cal does not support steering messages')
+            if target.entry!='engineer': raise ValueError(target.short+' does not support steering messages')
             args+=['--message',message]
         result=subprocess.run(args,capture_output=True,encoding='utf-8',errors='strict',timeout=50,env=child_env(PYTHONIOENCODING='utf-8'))
         try: response=json.loads(result.stdout)
@@ -96,11 +113,13 @@ def read_json(path):
     return safe(json.loads(path.read_text(encoding='utf-8')))
 
 def audit_events(agent=None,request_id=None,date=None,max_events=None):
-    if agent and agent not in AGENTS:
+    known=delegates()
+    if agent and agent not in known:
         raise ValueError('Unsupported audit agent')
-    if not DB.exists():
+    database=audit_db()
+    if not database.exists():
         return []
-    with closing(sqlite3.connect(DB.as_uri()+'?mode=ro',uri=True)) as db:
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
         sql='SELECT payload FROM events WHERE (? IS NULL OR agent=?) AND (? IS NULL OR request_id=?) AND (? IS NULL OR substr(timestamp,1,10)=?) ORDER BY timestamp,id'
         rows=db.execute(sql,(agent,agent,request_id,request_id,date,date))
         events=[]; size=0
@@ -113,17 +132,18 @@ def audit_events(agent=None,request_id=None,date=None,max_events=None):
         if 'agent' not in event:
             event['agent']=event['recipient']
             if event.get('phase')=='return':
-                event['sender'],event['recipient']=event['agent'],'coordinator'
+                event['sender'],event['recipient']=event['agent'],coordinator().name
                 event['export_normalization']='Direction corrected from initial wrapper schema; original stored event retained.'
     events=[e for e in events if (not agent or e.get('agent',e['recipient'])==agent) and (not request_id or e['request_id']==request_id) and (not date or e['timestamp'][:10]==date)]
-    return safe([e for e in events if e.get('agent') in AGENTS])
+    return safe([e for e in events if e.get('agent') in known])
 
 def audit_data(agent=None,request_id=None,date=None,events=None,max_bytes=None,owner_chat=None):
     events=audit_events(agent,request_id,date) if events is None else safe(events)
     snapshots=[]
-    for target,rid in sorted({(e['agent'],e['request_id']) for e in events if e.get('agent') in AGENTS}):
-        base=AGENTS[target]; database=base/'task_state'/'background'/'jobs.sqlite3'
-        table='engineering_requests' if target=='vit' else 'research_requests'
+    known=delegates()
+    for target,rid in sorted({(e['agent'],e['request_id']) for e in events if e.get('agent') in known}):
+        base=_home()/known[target].name; database=base/'task_state'/'background'/'jobs.sqlite3'
+        table=known[target].request_table
         snap={'agent':target,'request_id':rid,'observed_at':datetime.now().astimezone().isoformat(),'evidence':[]}
         try:
             db=sqlite3.connect(database.as_uri()+'?mode=ro',uri=True); db.row_factory=sqlite3.Row
@@ -179,10 +199,11 @@ def export(prefix,agent=None,request_id=None,date=None):
 def main():
     sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('agent',choices=['vit','cal','export'])
+    handles=sorted(delegates())
+    parser.add_argument('agent',choices=handles+['export'])
     parser.add_argument('action',nargs='?',choices=['submit','status','result','cancel','resume','steer','answer','extend','rework','rescope'])
     parser.add_argument('--request-file',type=Path); parser.add_argument('--request-id'); parser.add_argument('--message',default='')
-    parser.add_argument('--agent',dest='filter_agent',choices=['vit','cal']); parser.add_argument('--date'); parser.add_argument('--out',type=Path)
+    parser.add_argument('--agent',dest='filter_agent',choices=handles); parser.add_argument('--date'); parser.add_argument('--out',type=Path)
     args=parser.parse_args()
     if args.agent=='export':
         if not args.out: parser.error('--out required')

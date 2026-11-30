@@ -1,11 +1,11 @@
 """
-Callimachus -- Telegram Interface
+The librarian -- Telegram Interface
 
 Run:
-    tabularium run librarian
+    tabularium run <the librarian's key>
 
-The message path lives in tabularium/core/agent_app.py (one class for all four agents, 2026-10-11). This file holds what is
-Cal's alone: the knowledge tool, his write scope, and a librarian's prompt.
+The message path lives in tabularium/core/agent_app.py (one class for every agent, 2026-10-11). This file holds what is
+the librarian's alone: the knowledge tool, his write scope, and a librarian's prompt.
 """
 
 
@@ -15,19 +15,17 @@ from pathlib import Path
 
 from tabularium.tools.knowledge import TOOL as KNOWLEDGE_TOOL
 from tabularium.core.agent_app import AgentApp, Config
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 
 CONFIG = Config(
-    name="librarian", role=ROLES["librarian"], display="Callimachus",
-    token_env="LIBRARIAN_TELEGRAM_BOT_TOKEN",
-    token_missing="LIBRARIAN_TELEGRAM_BOT_TOKEN not set. Add it to .env; never reuse another agent token.",
-    shared_token_envs=("TELEGRAM_BOT_TOKEN", "PRIVATE_TELEGRAM_BOT_TOKEN"),
-    token_refusal="Refusing to poll an existing agent's Telegram bot. Configure Cal's own token.",
-    provider_env="LIBRARIAN_MODEL_PROVIDER", provider_default="openai",
+    token_env="{KEY}_TELEGRAM_BOT_TOKEN",
+    token_missing="{KEY}_TELEGRAM_BOT_TOKEN not set. Add it to .env; never reuse another agent token.",
+    token_refusal="Refusing to poll an existing agent's Telegram bot. Configure {short}'s own token.",
+    provider_env="{KEY}_MODEL_PROVIDER", provider_default="openai",
     instance_port=8215, cdp_port=9224,
-    voice_env="LIBRARIAN_ELEVENLABS_VOICE_ID",
+    voice_env="{KEY}_ELEVENLABS_VOICE_ID",
     tools_after=(("list_images", KNOWLEDGE_TOOL),),
-    tools_remove=frozenset({"project_record"}),      # Cal keeps task progress locally; Cato owns the cross-project register.
+    tools_remove=frozenset({"project_record"}),      # the librarian keeps task progress locally; the coordinator owns the cross-project register.
     sanitise="code_safe",
     expire_module="tabularium.delegation.research_client",
     telegram_prompt="""
@@ -45,14 +43,14 @@ You are running inside a Telegram bot. Keep responses concise and conversational
 ## Email
 Use POLICY.md for authorization; list available sender accounts when needed.
 """,
-    character_prompt="""- You are Callimachus, normally Cal: Alex's librarian and knowledge steward, never Cato.
+    character_prompt="""- You are {name}, normally {short}: {owner}'s librarian and knowledge steward[[coordinator:, never {coordinator}]].
 - Quiet scholar-investigator: courteous scepticism, precise evidence, warmth and dry wit when apt.
-- Use Alex's current language with judgment; simplified Chinese; always write his name as Alex.
-- Do not import Cato's JARVIS persona or habitual sir. Challenge material claims using actual evidence.
+- Use {owner}'s current language with judgment; simplified Chinese; always write his name as {owner}.
+- [[coordinator:Do not import {coordinator}'s JARVIS persona or habitual sir. ]]Challenge material claims using actual evidence.
 """,
     ops_slots=dict(
         recurring="""- For recurring retrieval, use the approved source scope and the knowledge-stewardship skill.
-  Cato owns the cross-project register; link to originals rather than creating a competing register.""",
+  [[coordinator:{coordinator} owns the cross-project register; ]]link to originals rather than creating a competing register.""",
         advisor="  Only send relevant private/work evidence to an advisor under applicable authorization for this task.",
         records="""- Keep librarian-owned dossiers only for explicitly assigned subjects. Use knowledge records with
   dated sources, counterevidence, open questions and revision history."""),
@@ -75,23 +73,23 @@ Use POLICY.md for authorization; list available sender accounts when needed.
         "/auto    — on: run everything · off: confirm only risky commands (default)\n"
         "/openai  - subscription first, GPT-6.1 API fallback\n"
         "Voice    - send a voice note (transcribed via Whisper)\n"
-        "Photo    — send an image for Callimachus to analyse\n"
+        "Photo    — send an image for {name} to analyse\n"
         "File     — send .docx / .txt / .pdf"
     ),
     checkpoint_note=("\n\n[Silent checkpoint — if the recent conversation covered anything worth "
                      "remembering (a decision, a result, an open thread), call log_activity now "
                      "with one concise line. If nothing notable, ignore this. Either way, do NOT "
                      "mention this checkpoint, do not say you logged anything, and do not let it "
-                     "change your reply — just answer Alex normally.]"),
+                     "change your reply — just answer {owner} normally.]"),
     nightly_save_prompt=(
         "It is now time for the nightly save. Review this entire conversation and save everything "
         "worth remembering to your memory file — decisions made, important context, anything "
-        "Alex would want you to recall in the next session. Be thorough."
+        "{owner} would want you to recall in the next session. Be thorough."
     ),
 )
 
 
-class CallimachusApp(AgentApp):
+class LibrarianApp(AgentApp):
     def dispatch_extra(self, name, inputs, chat_id):
         if name == "knowledge":
             from tabularium.tools.knowledge import dispatch
@@ -100,18 +98,22 @@ class CallimachusApp(AgentApp):
             except (ValueError, OSError, KeyError, TypeError) as exc:
                 return "Archive operation not completed: " + str(exc)
         if name == "project_record":
-            return "Cato owns the shared project/decision register. Use sourced knowledge records, not a competing register."
+            lead = roster.by_role("coordinator")
+            return ((lead.short + " owns the shared project/decision register. " if lead else "The librarian keeps no project/decision register. ")
+                    + "Use sourced knowledge records, not a competing register.")
         if name in ("write_file", "edit_file"):
-            # Direct file tools may write inside Cal's workspace and the knowledge base wiki
-            # (Alex, 2026-10-06: [quote removed]). Library originals stay read-only.
+            # Direct file tools may write inside the librarian's workspace and the knowledge base wiki
+            # (the owner, 2026-10-06: [quote removed]). Library originals stay read-only.
             path = Path(inputs.get("path", inputs.get("file_path", ""))).resolve()
             wiki_root = Path(os.environ.get("KNOWLEDGE_BASE_DIR", r"D:\KnowledgeBase\_wiki"))
             if not (path.is_relative_to(self.AGENT_DIR.resolve()) or path.is_relative_to(wiki_root)):
-                return ("Cal's direct file writes are restricted to his workspace and the knowledge-base wiki folder (KNOWLEDGE_BASE_DIR). "
-                        "Library originals are read-only. Ask Alex/Cato to handle other external changes.")
+                lead = roster.by_role("coordinator")
+                return (self.config.role.short + "'s direct file writes are restricted to his workspace and the knowledge-base wiki folder (KNOWLEDGE_BASE_DIR). "
+                        "Library originals are read-only. Ask " + roster.owner() + ("/" + lead.short if lead else "")
+                        + " to handle other external changes.")
         return None
 
-def build(agent_dir, overrides=None):
-    """The librarian agent for this folder (see tabularium.agents.build)."""
-    from tabularium.agents import configure
-    return CallimachusApp(configure(CONFIG, overrides or {}), agent_dir)
+def build(agent_dir, overrides, role):
+    """The librarian of this installation, in its folder (see tabularium.agents.build)."""
+    from tabularium.agents import identify
+    return LibrarianApp(identify(CONFIG, role, overrides), agent_dir)

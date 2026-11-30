@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from tests.agent_harness import make_agent, put
 from tabularium.records import task_decisions as td
 from tabularium.core.reply_envelope import Reply, reply
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]   # judged work is born with its contract
 
 
@@ -24,7 +24,7 @@ class QuestionBinding(unittest.TestCase):
         return make_agent(name, p)
 
     def test_new_conversation_question_never_reuses_unrelated_pending_question(self):
-        for name in AGENTS:
+        for name in roster.agents():
             a = self.agent(name)
             first = a._background.ask(1, 0, 'Draw near-threshold baskets?')
             r = td.verify_reply(a, [], 1, Reply('Which font?', question='Which font?'))
@@ -99,7 +99,7 @@ class QuestionBinding(unittest.TestCase):
         self.assertEqual([d['id'] for d in td.lapsed(a._background, 1)], [again['id']])     # 'Fine' moved past it too
 
     def test_reply_is_a_candidate_not_an_answer_or_continuation(self):
-        for name in AGENTS:
+        for name in roster.agents():
             a = self.agent(name)
             task = a._background.start(1, 'Make a report', completion_items=WORK)['id']
             d = a._background.ask(1, task, 'Choose A or B')

@@ -1,7 +1,7 @@
 """Subscription sign-in coordination. Persist status only, never OAuth URLs or tokens."""
 from tabularium.paths import home as _home
 from tabularium.models.openai_chatgpt import ChatGPTPlan
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 import os
 from pathlib import Path
 import re
@@ -28,7 +28,7 @@ def connect_claude():
     cli=find_cli()
     if not cli:
         raise RuntimeError('Claude Code is not installed.')
-    report('waiting','Complete the Claude authorization page. This one sign-in serves all four agents.')
+    report('waiting','Complete the Claude authorization page. This one sign-in serves every agent.')
     proc=subprocess.Popen([cli,'auth','login','--claudeai'],env=subscription_env(),
         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW)
@@ -66,7 +66,7 @@ def connect_gemini():
     cli=find_gemini_cli()
     if not cli:
         raise RuntimeError('Antigravity CLI is not installed.')
-    report('waiting','Complete the Google authorization page. This one sign-in serves all four agents.')
+    report('waiting','Complete the Google authorization page. This one sign-in serves every agent.')
     proc=subprocess.Popen([cli,'acp','--login'],env=gemini_subscription_env(),
         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
@@ -97,7 +97,7 @@ def connect_gemini():
 
 
 def connect_all():
-    for name in AGENTS:
+    for name in roster.agents():
         plan=ChatGPTPlan(name.capitalize())
         profile=plan.load() or {}
         if 'chatgpt.tokens.use.direct' not in profile.get('scopes',[]):
@@ -108,11 +108,11 @@ def connect_all():
         atomic_json(ROOT/name/'task_state/route_openai_subscription.json',{})
     if not connect_claude():
         raise RuntimeError('Claude subscription sign-in did not complete.')
-    for name in AGENTS:
+    for name in roster.agents():
         atomic_json(ROOT/name/'task_state/route_anthropic_subscription.json',{})
     if find_gemini_cli():
         if not connect_gemini():
             raise RuntimeError('Gemini subscription sign-in did not complete.')
-        for name in AGENTS:
+        for name in roster.agents():
             atomic_json(ROOT/name/'task_state/route_gemini_subscription.json',{})
-    report('connected','All four agents have OpenAI authorization and access to the shared Claude and Gemini subscription sign-ins.')
+    report('connected','Every agent has OpenAI authorization and access to the shared Claude and Gemini subscription sign-ins.')

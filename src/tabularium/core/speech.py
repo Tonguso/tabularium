@@ -102,7 +102,7 @@ class Speech:
             return False
 
     def tool_speak(self, text: str, chat_id: int) -> str:
-        """Tool: send a spoken voice message on demand, even when Alex typed his request."""
+        """Tool: send a spoken voice message on demand, even when the owner typed his request."""
         if not self._tts_key():
             return f"Voice unavailable — {self._tts_key_name()} is not set in .env."
         if self._speak(chat_id, text):

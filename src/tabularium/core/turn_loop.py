@@ -9,6 +9,7 @@ AnthropicMessages hold only what differs: the client, the request, the retry pol
 The Claude subscription route (subscription_runtime.run_claude) is not a provider here: the Claude Code SDK runs the
 tool loop inside its own process and hands tools back through MCP, so our loop never sees its steps.
 """
+from tabularium.core import roster
 from dataclasses import dataclass, field
 import json
 import time
@@ -128,7 +129,7 @@ def run(agent, messages, chat_id, provider):
             result.pop('is_error', None)
             agent.save_conversation(chat_id)
         if step + 1 == agent.TOOL_BUDGET_WARN_AT:
-            # Once. Without it a long task simply hits the wall and Alex gets nothing after ten minutes.
+            # Once. Without it a long task simply hits the wall and the owner gets nothing after ten minutes.
             api_messages.append({"role": "user", "content": budget_warning(step + 1, agent.MAX_TOOL_ITERATIONS)})
         agent.save_conversation(chat_id)
 
@@ -253,7 +254,7 @@ class OpenAIResponses:
         if agent._routing.ACTIVE.get():
             route = agent._routing.label(agent._routing.ACTIVE.get())
         self.instructions = agent.SYSTEM_PROMPT + (
-            f"\n\n[Runtime model: {route} If Alex asks which model is answering, state the active model clearly.]")
+            f"\n\n[Runtime model: {route} If {roster.owner()} asks which model is answering, state the active model clearly.]")
         self.tools = agent._oa_tools_for_responses()
         self.ready = True
         return None
@@ -288,7 +289,7 @@ class OpenAIResponses:
                 self.model = self.api_model
                 self.instructions = agent.SYSTEM_PROMPT + (
                     f"\n\n[Runtime model: {self.model} via OpenAI API; ChatGPT plan quota was reached. "
-                    "If Alex asks which model is answering, state the active model clearly.]")
+                    f"If {roster.owner()} asks which model is answering, state the active model clearly.]")
                 self.client = self.OpenAIClient(api_key=agent.OPENAI_API_KEY, timeout=600.0, max_retries=2)
                 continue  # Same task/history; do not repeat completed tool actions.
             except Exception as e:

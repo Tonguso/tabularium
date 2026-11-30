@@ -44,9 +44,9 @@ class Envelope(unittest.TestCase):
                 env.reply(bad)
 
     def test_one_schema_feeds_every_provider(self):
-        self.assertIs(env.CLAUDE_SDK_OUTPUT_FORMAT["schema"], env.SCHEMA)
-        self.assertIs(env.ANTHROPIC_OUTPUT_CONFIG["format"]["schema"], env.SCHEMA)
-        self.assertIs(env.OPENAI_TEXT["format"]["schema"], env.SCHEMA)
+        self.assertEqual(env.CLAUDE_SDK_OUTPUT_FORMAT["schema"], env.SCHEMA)       # filled from the roster at each read: equal, one source
+        self.assertEqual(env.ANTHROPIC_OUTPUT_CONFIG["format"]["schema"], env.SCHEMA)
+        self.assertEqual(env.OPENAI_TEXT["format"]["schema"], env.SCHEMA)
 
 
 class Routes(unittest.TestCase):

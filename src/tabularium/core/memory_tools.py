@@ -1,5 +1,6 @@
 """The tools that read and write the agent's memory, and the fixed opening every conversation starts from.
 """
+from tabularium.core import roster
 import re
 from datetime import datetime
 from tabularium.memory.memory_context import read_view, WorkingMemory, current_context
@@ -89,7 +90,7 @@ class MemoryTools:
         thread. Replaces record_fact / append_memory / reconcile_memory / work_thread, which overlapped and were
         picked by the shape of the sentence rather than by rule; delete_memory_section is now a maintenance script."""
         if kind == "lesson":
-            # The lesson and its edit are one record (2026-11-01: 183 candidates, 40 drafts nobody showed Alex).
+            # The lesson and its edit are one record (2026-11-01: 183 candidates, 40 drafts nobody showed the owner).
             if not method_path or not (new or "").strip() or not (cause or "").strip():
                 return Failed("A lesson is recorded together with its cause and its edit, in one step: cause (the decision in "
                               "the method that allowed the failure) with anchor (the passage quoted exactly from the method, "
@@ -108,7 +109,7 @@ class MemoryTools:
                                       explains=explains or [])
             except ValueError as exc:
                 return Failed(str(exc))
-            return ("Lesson registered for Alex's go as " + shown["key"] + ". It reaches him on the dashboard and in the "
+            return (f"Lesson registered for {roster.owner()}'s go as " + shown["key"] + ". It reaches him on the dashboard and in the "
                     "weekly message, so send it only if he asks. Nothing changes until he approves it.\n" + shown["show_owner"])
         if old or new:
             if not (old and new):
@@ -127,7 +128,7 @@ class MemoryTools:
                         return Failed("No candidate: propose at least one edit first.")
                     (self.AGENT_DIR / "task_state" / "memory_trial_requested").touch()
                     return ("Trial queued: within a minute the memory exam runs on the live memory and on the candidate "
-                            "(about two minutes). Then state=status shows both scores; show Alex the scores and the edits.")
+                            f"(about two minutes). Then state=status shows both scores; show {roster.owner()} the scores and the edits.")
                 if state == "apply":
                     done = mc.apply(self.AGENT_DIR)
                     return f"Applied {done['edits']} edit(s) to memory.md; the old text is backed up."
@@ -135,7 +136,7 @@ class MemoryTools:
                     mc.discard(self.AGENT_DIR); return "Memory candidate discarded."
                 if state == "rebase":
                     n = mc.rebase(self.AGENT_DIR)
-                    return f"Replayed {n} edit(s) on the current memory.md. Run state=trial again before showing Alex."
+                    return f"Replayed {n} edit(s) on the current memory.md. Run state=trial again before showing {roster.owner()}."
                 return mc.summary(self.AGENT_DIR) + ("\n\n" + mc.diff(self.AGENT_DIR) if mc.status(self.AGENT_DIR) else "")
             except ValueError as exc:
                 return Failed(str(exc))

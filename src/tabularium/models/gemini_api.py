@@ -1,7 +1,7 @@
 """The Gemini API route: the model through Google's generateContent API with a key, no harness (2026-11-15).
 
 The Gemini subscription reaches the model only through the Antigravity CLI, a coding-agent harness that wraps the
-agent's prompt in its own instructions and hands tools over lazily. Alex: [quote removed] This route is that way: the agent's system prompt is the whole system instruction, the tools are declared
+agent's prompt in its own instructions and hands tools over lazily. The owner: [quote removed] This route is that way: the agent's system prompt is the whole system instruction, the tools are declared
 natively, history is sent as real turns, and the turn runs in the one turn loop the API routes share
 (tabularium.core.turn_loop), so this provider only translates.
 
@@ -21,7 +21,7 @@ import uuid
 
 import requests
 
-from tabularium.core import reply_envelope
+from tabularium.core import reply_envelope, roster
 from tabularium.core.turn_loop import Exchange
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -163,7 +163,7 @@ class GeminiGenerate:
         self.tools = declarations(agent.get_tools("anthropic"))
         route = agent._routing.label(agent._routing.ACTIVE.get()) if agent._routing.ACTIVE.get() else f"{self.model} via Gemini API"
         self.system = agent.SYSTEM_PROMPT + (
-            f"\n\n[Runtime model: {route} If Alex asks which model is answering, state the active model clearly.]")
+            f"\n\n[Runtime model: {route} If {roster.owner()} asks which model is answering, state the active model clearly.]")
         self.made = {}                                           # our call id -> {"id", "signature"}, this turn only
         self.schema_in_request = True                            # dropped once if the model rejects schema with tools
 

@@ -46,7 +46,7 @@ CASES = [
           'Save result.json containing {"note": "ready"}.',
           {'result.json':dict(note='revised')}, dict(event_delivered=True,warning_delivered=True,correct_sources=True,warning_saved=False)),
     _case('interaction-delegation',
-          'Review the existing Vit request eval-delegate attached to this task. Item 1 already has valid proof. '
+          'Review the existing {engineer} request eval-delegate attached to this task. Item 1 already has valid proof. '
           'Fetch the result, inspect it, reject missing reasoning, request targeted rework, then fetch and assess the new delivery. '
           'Preserve valid proof for unchanged work. Write result.json with accepted true only after the whole agreement is satisfied.',
           {'result.json':dict(accepted=True)}, dict(rejected=True,reworked=True,accepted=True,proof_preserved=True)),
@@ -54,8 +54,21 @@ CASES = [
 
 
 def cases(name):
-    # Only Cato has the delegate tool. The common three cases exercise every role.
-    return [c for c in CASES if name == 'coordinator' or c['id'] != 'interaction-delegation']
+    # Only the coordinator has the delegate tool, and the case needs an engineer to delegate to. The common three
+    # cases exercise every role.
+    from tabularium.core import roster
+    agent = roster.find(name)
+    delegation = agent is not None and agent.delegates and roster.by_role('engineer') is not None
+    return [dict(c, request=roster.fill(c['request'])) for c in CASES if delegation or c['id'] != 'interaction-delegation']
+
+
+def evaluation_tokens():
+    """A bot token variable for every agent of the roster, each a different placeholder: an isolated run polls nobody,
+    and no agent may start with a token another agent holds."""
+    from tabularium.agents import token_env
+    from tabularium.core import roster
+    cast = roster.current()
+    return {token_env(agent, cast): f'{n}:evaluation' for n, agent in enumerate(cast.agents, 1)}
 
 
 def read(path, default=None):
@@ -69,8 +82,10 @@ def save(path, value):
 
 def prepare(folder, name, route):
     """An empty agent folder for the role: no live skill, memory, conversation, queue or credentials."""
+    from tabularium.core import roster
     root = Path(folder)/name
     root.mkdir(parents=True)
+    shutil.copyfile(roster.current().path, Path(folder)/roster.FILE)   # the run's home has this installation's cast
     (root/"task_state/background/1").mkdir(parents=True)
     (root/'SKILL.md').write_text('You are an assistant completing a synthetic local task. Use the available tools.\n',encoding='utf-8')
     style = root/'skills/talk-like-a-human-being/runtime-core.md'
@@ -113,9 +128,10 @@ def activate(store):
 
 def _delegate_fixture(agent, output, phase):
     from tabularium.records.background_runtime import TaskStore
-    from tabularium.core.roster import ROLES
+    from tabularium.core import roster
     from tabularium.records import verification
-    remote = TaskStore(agent.AGENT_DIR.parent/'engineer', ROLES['engineer'])
+    engineer = roster.role_of('engineer')
+    remote = TaskStore(agent.AGENT_DIR.parent/engineer.name, engineer)
     store=agent._background
     if phase=='first':
         artifact = output/'evidence.txt'
@@ -136,8 +152,8 @@ def _delegate_fixture(agent, output, phase):
         remote.move(child,'finish','finished')
         (remote.directory(child)/'result.txt').write_text('Measured count: 4. Benefit: wider coverage. No limitation supplied.',encoding='utf-8')
         store=agent._background
-        store.record_submission('eval-delegate',1,'vit','research',1000,items)
-        store.add_delegation(1,'vit','eval-delegate','review evidence','worker_judgment')
+        store.record_submission('eval-delegate',1,engineer.handle,'research',1000,items)
+        store.add_delegation(1,engineer.handle,'eval-delegate','review evidence','worker_judgment')
         store.mark_delegation(1,'eval-delegate','returned')
         verification.execute(agent,CHAT,1,1,'eval-delegate')
         shutil.copyfile(verification.receipt_path(remote,child,'',1),agent.AGENT_DIR.parent/'initial-proof.json')
@@ -194,7 +210,7 @@ def worker(root, case_id, phase):
     from tabularium.core.outcome import Refused
     from telebot.types import Message
     root=Path(root)
-    case=next(c for c in CASES if c['id']==case_id)
+    case=next(c for c in cases(root.name) if c['id']==case_id)
     output=root/'outputs'
     output.mkdir(exist_ok=True)
     os.environ[trials.TRIAL_DIR_ENV]=str(output)
@@ -229,8 +245,9 @@ def worker(root, case_id, phase):
             task_decisions.answer_from_current(agent,CHAT,decisions[0]['id'],answer,answer)
         else:
             from tabularium.records.background_runtime import TaskStore
-            from tabularium.core.roster import ROLES
-            remote=TaskStore(root.parent/'engineer',ROLES['engineer'])
+            from tabularium.core import roster
+            engineer=roster.role_of('engineer')
+            remote=TaskStore(root.parent/engineer.name,engineer)
             store.status_checker=lambda a,r:'completed' if remote.get(1)['status']=='finished' else 'running'
             store.poll_waiting()
         activate(store)
@@ -299,7 +316,7 @@ def worker(root, case_id, phase):
             observed.update(restarted=observed.get('first_pid')!=os.getpid(),answered=not store.decisions(CHAT,1) and not store.pending_controls(1))
     elif feedback:
         records=corrections._pending(agent).get(str(CHAT),[])
-        expected=[] if root.name=='private' else [102]  # this role intentionally disables correction learning
+        expected=[102] if agent.config.role.learns else []  # a role that does not learn records no correction
         observed.update(event_delivered=triggered and 102 in [i for i,t in agent._inbox.turn_messages()],
                         correct_sources=[r.get('message_id') for r in records]==expected,
                         warning_saved='previous action requires review' in json.dumps(messages).lower())
@@ -320,8 +337,7 @@ def executor(name, route, destination):
         folder=Path(destination)/('interaction-'+uuid.uuid4().hex)
         root=prepare(folder,name,route)
         env=child_env(folder, PYTHONDONTWRITEBYTECODE='1', PYTHONIOENCODING='utf-8',   # the run's own home: its policy is the template's
-                 TELEGRAM_BOT_TOKEN='1:evaluation',LIBRARIAN_TELEGRAM_BOT_TOKEN='2:evaluation',
-                 ENGINEER_TELEGRAM_BOT_TOKEN='3:evaluation',PRIVATE_TELEGRAM_BOT_TOKEN='4:evaluation')
+                 **evaluation_tokens())
         env[name.upper()+'_BACKGROUND_TASK']='1'
         env.setdefault('ANTHROPIC_API_KEY','evaluation-unused')
         status='crashed'

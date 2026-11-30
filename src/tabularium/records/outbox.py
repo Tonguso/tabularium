@@ -1,6 +1,6 @@
-"""Every message to Alex is durable until Telegram accepts it (2026-10-21).
+"""Every message to the owner is durable until Telegram accepts it (2026-10-21).
 
-Around 22:11-22:14 this PC lost its route to api.telegram.org for a few minutes. Cato's reply to Alex's 22:11 Tiro
+Around 22:11-22:14 this PC lost its route to api.telegram.org for a few minutes. The coordinator's reply to the owner's 22:11 Tiro
 message failed once and was dropped: chat replies had one attempt, and only background results were retried. That
 broke the rule that nothing important waits in memory. Now each chunk of an outgoing message is written to
 <agent>/task_state/outbox.sqlite3 before it is sent, then sent at once as before. A network failure (no route,
@@ -10,7 +10,7 @@ itself (a quote of a deleted message, bad formatting) falls back to no quote, th
 that is refused the chunk is marked failed and logged, never retried forever.
 
 2026-10-22 21:47: one reply stalled for minutes (a 502, then read timeouts on every retry) while curl from the same
-PC reached api.telegram.org in 0.1 s and polling still received Alex's messages. The stuck part was the bot's
+PC reached api.telegram.org in 0.1 s and polling still received the owner's messages. The stuck part was the bot's
 own pooled HTTPS connection, the "poisoned connection pool" the polling loop already resets after a crash. The
 retry loop now calls `reset` (the engine passes the pool reset) before every retry that follows a transient
 failure, so a dead keep-alive socket costs one retry interval, not the evening.

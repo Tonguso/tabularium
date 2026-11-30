@@ -1,6 +1,7 @@
 """What the agent checks about itself on a schedule: the daily self-test, the weekly memory checks, the benchmark
 rerun after a route change, the lesson digest, and the nightly save.
 """
+from tabularium.core import roster
 from tabularium.paths import child_env
 import json
 import sqlite3
@@ -20,12 +21,12 @@ class SelfChecks:
     # carries earlier exchanges and a tool call with its result. A change that broke every turn with a history
     # passed a self-test that sent one message alone (2026-11-24: an hour of failed turns on the subscription route).
     SELFTEST_HISTORY = (
-        {"role": "user", "content": "[Runtime self-test, earlier exchange; not from Alex] What does the file notes.txt say?"},
+        {"role": "user", "content": "[Runtime self-test, earlier exchange; not from {owner}] What does the file notes.txt say?"},
         {"role": "assistant", "content": [{"type": "text", "text": "I will read it."},
                                           {"type": "tool_use", "id": "selftest_history_1", "name": "read_file", "input": {"path": "notes.txt"}}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "selftest_history_1", "content": "Self-test note: nothing to do."}]},
         {"role": "assistant", "content": [{"type": "text", "text": "It holds one line: nothing to do."}]},
-        {"role": "user", "content": "[Runtime self-test, earlier exchange; not from Alex] Thank you."},
+        {"role": "user", "content": "[Runtime self-test, earlier exchange; not from {owner}] Thank you."},
         {"role": "assistant", "content": [{"type": "text", "text": "You are welcome."}]},
     )
 
@@ -138,8 +139,8 @@ class SelfChecks:
         return True
 
     def run_lesson_digest(self):
-        """Weekly: the skill edits awaiting Alex's go, sent by the runtime, so a proposal never depends on the agent
-        remembering to show it (2026-11-01: 40 proposals had sat unseen; Alex: [quote removed]). The dashboard lists the same edits at any time."""
+        """Weekly: the skill edits awaiting the owner's go, sent by the runtime, so a proposal never depends on the agent
+        remembering to show it (2026-11-01: 40 proposals had sat unseen; the owner: [quote removed]). The dashboard lists the same edits at any time."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.core.agent_runtime import atomic_json
         from tabularium.learning import learning
@@ -184,7 +185,7 @@ class SelfChecks:
         file and answer OK. The release probe (tabularium probe) runs this same turn on the source under test, and
         with follow_up a second message in the same conversation: the request of a second turn repeats what the
         first one sent and adds to it (models/conversation_blocks), and only a second turn sends that form.
-        Result in task_state/selftest.json; the supervisor tells Alex on failure, the dashboard shows it.
+        Result in task_state/selftest.json; the supervisor tells the owner on failure, the dashboard shows it.
         Runs under the chat lock so it never interleaves with a real conversation turn (2026-10-11). Nothing is sent
         to Telegram. Before 2026-10-11 18:00 this bypassed the handler and passed while every real message failed."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
@@ -192,11 +193,11 @@ class SelfChecks:
         from types import SimpleNamespace
         path = self.RUNTIME_DIR / "task_state" / "selftest.json"
         target = self.AGENT_DIR / "SKILL.md"
-        text = ("[Runtime self-test, not a message from Alex; send nothing to Telegram and change nothing.] "
+        text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change nothing.] "
                 f"Call read_file on {target} (a few lines are enough), then reply with exactly the word OK.")
         incoming = SimpleNamespace(chat=SimpleNamespace(id=OWNER_CHAT_ID), text=text, date=int(time.time()), reply_to_message=None)
         import copy
-        messages = copy.deepcopy(list(self.SELFTEST_HISTORY))
+        messages = roster.fill(copy.deepcopy(list(self.SELFTEST_HISTORY)))
         before = len(messages)
         started = time.time(); reply = ""; error = ""; ok = False
         self.ensure_initialised(OWNER_CHAT_ID)
@@ -210,7 +211,7 @@ class SelfChecks:
                 if not ok:
                     error = "no tool call" if not used_tool else "reply was not OK"
                 elif follow_up:
-                    incoming.text = ("[Runtime self-test, not a message from Alex; send nothing to Telegram and change "
+                    incoming.text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change "
                                      "nothing.] Reply with exactly the word OK once more; call no tool.")
                     messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
                     ok = "OK" in (self.run_turn(messages, OWNER_CHAT_ID) or "").upper()

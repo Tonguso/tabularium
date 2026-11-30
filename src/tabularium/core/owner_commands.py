@@ -1,5 +1,6 @@
 """The owner's slash commands and uploaded documents.
 """
+from tabularium.core import roster
 import io
 from datetime import datetime
 from pathlib import Path
@@ -127,10 +128,10 @@ class OwnerCommands:
             try:
                 media_type, encoded, _ = self._image_for_model(downloaded)
             except Exception:
-                self._run_note_turn(chat_id, message, f"[Alex sent an image file, {file_name}, but it could not be opened as an image.]")
+                self._run_note_turn(chat_id, message, f"[{roster.owner()} sent an image file, {file_name}, but it could not be opened as an image.]")
                 return
             self._last_photo[chat_id] = downloaded
-            caption = f"[Alex sent an image file: {file_name}]" + (" " + message.caption if message.caption else "")
+            caption = f"[{roster.owner()} sent an image file: {file_name}]" + (" " + message.caption if message.caption else "")
             reply_note = self._reply_context(message, with_image=False)[0]
             self._run_image_turn(chat_id, [(media_type, encoded)], reply_note + caption, message.date)
             return
@@ -153,13 +154,13 @@ class OwnerCommands:
                 text = "\n".join(page.extract_text() or "" for page in pdf.pages)
             else:
                 text = None
-                note = (f"[Alex sent a file, {file_name}. Files of type {ext or 'without an extension'} cannot be read "
+                note = (f"[{roster.owner()} sent a file, {file_name}. Files of type {ext or 'without an extension'} cannot be read "
                         f"here; images and {self.config.document_types} can.]")
         except Exception as e:
             text = None
-            note = f"[Alex sent a file, {file_name}, but it could not be read ({type(e).__name__}: {e}).]"
+            note = f"[{roster.owner()} sent a file, {file_name}, but it could not be read ({type(e).__name__}: {e}).]"
         if text is not None:
-            note = f"[Alex uploaded a file: {file_name}]\n\n{text[:_DOC_LIMIT]}"
+            note = f"[{roster.owner()} uploaded a file: {file_name}]\n\n{text[:_DOC_LIMIT]}"
             if len(text) > _DOC_LIMIT:
                 note += f"\n\n[File truncated: only the first {_DOC_LIMIT:,} of {len(text):,} characters are included.]"
         self._run_note_turn(chat_id, message, note)

@@ -17,23 +17,26 @@ called() reads either form.
 """
 import json
 
+from tabularium.core import roster
+
 USE_TOOL = "use_tool"
 
+# One line per tool; a line that names the owner carries the {owner} token and fold() fills it (roster.fill).
 DEFERRED = {
-    "lesson": "turn an observed failure into a change of method: diagnose, propose the edit, apply it on Alex's go, measure it",
-    "desktop": "Alex's desktop: screen, mouse and keyboard, for what has no other way in",
+    "lesson": "turn an observed failure into a change of method: diagnose, propose the edit, apply it on {owner}'s go, measure it",
+    "desktop": "{owner}'s desktop: screen, mouse and keyboard, for what has no other way in",
     "send_email": "send an email from this agent's own mailbox",
     "read_email": "read this agent's own mailbox",
     "email_status": "recheck an email receipt without sending again",
     "browser_navigate": "open a URL in a headless browser and return the page text; the page stays open for the tools below",
     "browser_click": "click an element on the open browser page",
     "browser_type": "type into an input field on the open browser page",
-    "browser_screenshot": "send Alex a screenshot of the open browser page",
+    "browser_screenshot": "send {owner} a screenshot of the open browser page",
     "browser_close": "close the browser",
-    "generate_image": "generate a picture with an image model and send it to Alex",
-    "edit_image": "edit a photo Alex has sent, keeping the actual photo",
+    "generate_image": "generate a picture with an image model and send it to {owner}",
+    "edit_image": "edit a photo {owner} has sent, keeping the actual photo",
     "list_images": "find saved original photos by caption or image ID",
-    "speak": "send Alex a spoken voice message",
+    "speak": "send {owner} a spoken voice message",
     "consult_advisor": "a second opinion from a stronger model before committing to something important",
     "specialist_review": "a stateless research, quant, critic or delivery review through the paid advisor, for material research, calculations or consequential conclusions",
     "review_output": "QA of a completed workbook, deck or research conclusion: call it before delivering one",
@@ -41,7 +44,7 @@ DEFERRED = {
     "capability_check": "before substantial work, check what this agent can actually reach (configuration, its mailbox, a website behind a login)",
     "sec_filing": "SEC EDGAR: a company's recent filings, or one section of its latest 10-K or 10-Q",
     "list_research_reports": "scan dated research posts and their summaries across a date range",
-    "read_research_reports": "deep-read selected research PDFs after Alex has chosen them",
+    "read_research_reports": "deep-read selected research PDFs after {owner} has chosen them",
 }
 
 
@@ -67,7 +70,7 @@ def fold(tools, shape=None):
                        "it is called. Call use_tool with name alone to get that tool's full instructions and input schema; "
                        "nothing runs. Then call use_tool with name and input to run it (input {} for a tool that takes "
                        "none). The first call for a tool in a turn always returns its instructions.\n"
-                       + "\n".join(f"- {name}: {DEFERRED[name]}" for name in names),
+                       + "\n".join(f"- {name}: {roster.fill(DEFERRED[name])}" for name in names),
         "input_schema": {"type": "object", "properties": {
             "name": {"type": "string", "enum": names},
             "input": {"type": "object", "additionalProperties": True,

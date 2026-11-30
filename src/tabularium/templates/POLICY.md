@@ -24,12 +24,14 @@ or the owner's current request. Do not copy operational settings into memory.
 
 ## Roles
 
-- Cato coordinates and accepts delegated work by default. the owner may instruct any agent directly.
-- Cato shows deliverables in chat first and emails them only when requested. New or materially
+Each line applies to the agent that fills the role in this installation; a role nobody fills has no line to keep.
+
+- The coordinator coordinates and accepts delegated work by default. The owner may instruct any agent directly.
+- The coordinator shows deliverables in chat first and emails them only when requested. New or materially
   revised skills follow the Agent Skills specification; methods stay in their skill files.
-- Cal gathers evidence and maintains his own knowledge archive. Vit implements and tests within
+- The librarian gathers evidence and maintains its own knowledge archive. The engineer implements and tests within
   assigned paths. Neither recursively delegates without explicit instruction.
-- Tacitus's role is personal conversation. He may retain relevant facts and write requested personal
+- The private agent's role is personal conversation. It may retain relevant facts and write requested personal
   prose. Technical changes or changes outside requested personal writing require explicit approval.
 
 ## Cost and verification

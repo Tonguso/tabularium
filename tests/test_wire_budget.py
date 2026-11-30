@@ -17,7 +17,7 @@ from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITra
 from agent_harness import make_agent, put
 from tabularium.core import wire_budget as wire
 from tabularium.core.outcome import Failed
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.records.background_runtime import TaskStore
 from tabularium.models import subscription_runtime as bridge
 WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]   # judged work is born with its contract
@@ -200,7 +200,7 @@ class CrashDelivery(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        store = TaskStore(root, ROLES["engineer"])
+        store = TaskStore(root, roster.role("engineer"))
         task = store.start(123, "View test screenshot", completion_items=WORK)
         ident = task["id"]
         context = store.directory(ident) / "context.json"
@@ -226,7 +226,7 @@ class CrashDelivery(unittest.TestCase):
         # Worker retries and a supervisor restart must not issue duplicate incident notices.
         put(store, ident, "running")
         put(store, ident, "interrupted", "Worker error: CLIJSONDecodeError.")
-        tick(TaskStore(root, ROLES["engineer"]))
+        tick(TaskStore(root, roster.role("engineer")))
         self.assertEqual(len(notices), 1)
         store.control(123, ident, "resume")
         put(store, ident, "interrupted", "Worker error: a new incident.")
@@ -243,7 +243,7 @@ class CrashDelivery(unittest.TestCase):
         stub = stub.replace('raise RunawayStop("5 consecutive tool calls failed or were refused; the last was review_output")',
                             'raise RuntimeError("test worker exception")')
         (root / "agent.py").write_text(stub, encoding="utf-8")
-        store = TaskStore(root, ROLES["engineer"])
+        store = TaskStore(root, roster.role("engineer"))
         task = store.start(123, "Inspect screenshot", completion_items=WORK)
         context = store.directory(task["id"]) / "context.json"
         context.write_text(json.dumps({"context": "", "notify_telegram": False, "retries": 0}), encoding="utf-8")

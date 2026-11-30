@@ -1,13 +1,13 @@
 """The one process that owns the agents and the dashboard.
 
-Task Scheduler starts it at logon (task AgentsSupervisor); it starts the four agents and the dashboard as
+Task Scheduler starts it at logon (task AgentsSupervisor); it starts the roster's agents and the dashboard as
 children and starts any child again when it exits. Nothing here kills a healthy process:
 
 - A restart is a flag. `python agent_control.py restart [agent ...]` (or the dashboard's Restart button) writes
   <agent>/task_state/drain. The agent stops taking Telegram updates, finishes queued work, acknowledges that request and exits RESTART_EXIT,
   and comes back here within a few seconds on the current code (engine.serve_forever).
 - The only kill is of a child that is stalled past its own health deadline by five minutes.
-- A child that crashes three times within ten minutes waits five minutes before the next start, and Alex is told.
+- A child that crashes three times within ten minutes waits five minutes before the next start, and the owner is told.
 
 State for the dashboard and for `agent_control.py status`: logs/supervisor_state.json.
 Maintenance: an existing logs/supervisor.pause file stops all starting and killing until it is removed.
@@ -17,7 +17,7 @@ from tabularium.paths import home as _home
 from tabularium.ops import release
 import json, os, socket, subprocess, sys, time, uuid
 from pathlib import Path
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 
 ROOT = _home()
 PY = str(Path(sys.executable).with_name("python.exe")) if sys.platform == "win32" else sys.executable
@@ -134,7 +134,7 @@ def adopt_existing(children):
                     child.instance = prior.get('instance')
                     child.python_pid = prior.get('python_pid')
                     child.started = prior.get('started', 0)
-                if not child.instance and child.name in AGENTS:
+                if not child.instance and child.name in roster.agents():
                     # Recover identity after losing the snapshot only from an actual descendant.
                     health = read_json(ROOT/child.name/'task_state/health.json')
                     parents = {row['ProcessId']: row.get('ParentProcessId') for row in rows}
@@ -177,9 +177,9 @@ def live_status(root=None, now=None):
     fresh = bool(now-state.get('updated', 0) < 30 and state.get('created')
                  and process_created(state.get('pid')) == state['created'])
     result = {}
-    for name in AGENTS + ('dashboard',):
+    for name in roster.agents() + ('dashboard',):
         record = state.get('children', {}).get(name, {})
-        health = read_json(root/name/'task_state/health.json') if name in AGENTS + ('dashboard',) else {}
+        health = read_json(root/name/'task_state/health.json') if name in roster.agents() + ('dashboard',) else {}
         observed = process_created(record.get('pid')) if fresh and record.get('running') else 0
         running = bool(fresh and record.get('running') and record.get('created')
                        and observed == record['created'])
@@ -278,10 +278,13 @@ def kill_tree(pid):
 
 
 def notify_owner(text):
-    """One Telegram line to Alex through Cato's bot; never logs, credentials or task contents."""
+    """One Telegram line to the owner through the coordinator's bot; never logs, credentials or task contents."""
     import urllib.request
     try:
-        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        from tabularium.agents import token_env
+        cast = roster.current()
+        sender = cast.by_role("coordinator") or (cast.agents[0] if cast.agents else None)   # without a coordinator, the first agent's bot
+        token = os.environ.get(token_env(sender, cast), "").strip() if sender else ""
         if not token:
             return
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
@@ -324,7 +327,7 @@ def release_complete(request, view, loaded):
 def release_allows_start(name, request, root):
     """A release in flight decides which source a fresh process may run; a completed release is history. Until
     2026-10-29 a 'complete' record on an older commit blocked every start forever, silently: the supervisor that
-    came back after the fleet outage started nothing for the four minutes Alex watched."""
+    came back after the fleet outage started nothing for the four minutes the owner watched."""
     if not request or name not in request.get('components', []) or request.get('status') == 'complete':
         return True
     if request.get('status') not in ('draining', 'complete'):
@@ -361,7 +364,7 @@ def release_step(children, job, submit):
             raise RuntimeError('Source changed; commit it and request a new release')
         if request['status'] in ('queued', 'testing'):
             if job is None:
-                job = submit(release.certify, ROOT, request['target'], [n for n in request['components'] if n in AGENTS])
+                job = submit(release.certify, ROOT, request['target'], [n for n in request['components'] if n in roster.agents()])
                 request['status'] = 'testing'
             if job.done():
                 request['tested'] = job.result()
@@ -394,7 +397,7 @@ def scheduler_owns_start():
     """Hand this start to Task Scheduler when its task exists and is not running: the task then owns the supervisor's
     lifetime and restarts it on failure. A supervisor started from a shell belongs to that shell's job object instead,
     and so did every replacement it handed off to: the chain started on 2026-10-26 21:02 lived inside the Codex app's
-    sandbox, and the app's update at 13:38:41 on 2026-10-29 killed the four agents, the dashboard and the supervisor
+    sandbox, and the app's update at 13:38:41 on 2026-10-29 killed every agent, the dashboard and the supervisor
     in one second while the scheduled task sat Ready. Returns True when the scheduler took the start."""
     flags = dict(capture_output=True, encoding="utf-8", errors="replace", timeout=30,
                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -439,9 +442,9 @@ def main():
         return
     from tabularium.core.agent_logging import start_logging
     start_logging("supervisor")
-    children = [Child(name) for name in AGENTS + ("dashboard",)]
+    children = [Child(name) for name in roster.agents() + ("dashboard",)]
     last_sweep = time.time() - SWEEP_SECONDS + 300
-    # What Alex has already been told, kept on disk: a supervisor restart used to repeat every stale self-test and
+    # What the owner has already been told, kept on disk: a supervisor restart used to repeat every stale self-test and
     # memory-exam failure (10:39 on 2026-10-24, three exams from four and five days earlier).
     told_path = ROOT / "logs" / "supervisor_told.json"
     selftest_told = read_json(told_path) or {}
@@ -464,7 +467,7 @@ def main():
             test_job = release_step(children, test_job, tester.submit)
         requested = read_json(ROOT/'dashboard/restart_status.json')
         for child in children:
-            health = read_json(ROOT / child.name / "task_state" / "health.json") if child.name in AGENTS + ('dashboard',) else {}
+            health = read_json(ROOT / child.name / "task_state" / "health.json") if child.name in roster.agents() + ('dashboard',) else {}
             if child.tracked() and not child.running():
                 request = read_json(ROOT/child.name/'task_state/drain')
                 code = observe_exit(child, now, health, request)
@@ -494,14 +497,14 @@ def main():
                     print("[supervisor] retention: " + line)
             except Exception as exc:
                 print(f"[supervisor] retention failed: {type(exc).__name__}: {exc}")
-        for name in AGENTS:                                   # a failed self-test is a broken turn path: say so once
+        for name in roster.agents():                                   # a failed self-test is a broken turn path: say so once
             st = read_json(ROOT / name / "task_state" / "selftest.json")
             if st and not st.get("ok") and selftest_told.get(name) != st.get("time"):
                 told(name, st.get("time"))
                 notify_owner(f"{name}'s daily self-test failed: {str(st.get('error') or st.get('reply'))[:200]}. "
                              "The process is up but a real turn does not complete; inspect its log.")
             # The weekly memory exam is shown on the dashboard with its questions; it is not sent to Telegram
-            # (Alex, 2026-10-24: [quote removed]).
+            # (the owner, 2026-10-24: [quote removed]).
         write_state(children, paused)
         if not paused and requested.get('status') == 'draining' and not release.same_source(requested.get('tested'), release.LOADED):
             tester.shutdown(wait=True)

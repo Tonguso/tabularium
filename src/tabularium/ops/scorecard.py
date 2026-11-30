@@ -3,11 +3,11 @@
 Per agent, per local week (Monday to Sunday): the owner's messages answered and failed, of every kind (typed, spoken,
 a photo, a document; a button tap is not a message); replies the runtime bounced
 (unbacked promise, cut-off, step limit, runaway stop; recorded as usage_events of kind "bounce" at the moment they
-happen, so no history is parsed and Tacitus's conversations are never read); what a foreground turn costs and how often
+happen, so no history is parsed and the private agent's conversations are never read); what a foreground turn costs and how often
 the agent put a question or a parked action to the owner; background tasks finished and stopped,
-with the median time to finish; Cato's acceptance of Cal's and Vit's work (items met, reworks, wrong guesses, real
+with the median time to finish; the coordinator's acceptance of its delegates' work (items met, reworks, wrong guesses, real
 cost against the agreed target); the
-memory exam; and corrections: lessons (candidates are the workers' own failure notes, taken ones went through Alex)
+memory exam; and corrections: lessons (candidates are the workers' own failure notes, taken ones went through the owner)
 and incident records that name the agent. The last line only
 counts what was written down: a week with no lessons and no incidents is clean only if we kept the records.
 Four of these are what a change to the framework is judged by, week on week (2026-11-25): the share of turns the owner
@@ -29,7 +29,7 @@ from contextlib import closing
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from tabularium.core.roster import AGENTS, ROLES
+from tabularium.core import roster
 from tabularium.models.usage import decode
 from tabularium.records.task_cost import effective_tokens
 from tabularium.learning import review_exam
@@ -40,15 +40,11 @@ BOUNCES = ("unbacked_promise", "cut_off", "step_limit", "runaway")
 # An owner message is a job he sent: any handler, not a button tap (correction_eval.live_rate counts the same way).
 OWNER = "coalesce(json_extract(payload,'$.channel'),'')<>'button'"
 OF_A_TURN = f"job IN (SELECT id FROM jobs WHERE {OWNER})"
-# Incident records name people, not slots: a slot matches its name, its persona's display name and the short
-# forms people use for that persona (keyed by display name so the export's slot rename leaves them alone).
-SHORT = {"Callimachus": ("cal",), "Vitruvius": ("vit",)}
-
-
 def aliases(name):
-    import importlib
-    display = importlib.import_module("tabularium.agents." + ROLES[name].entry).CONFIG.display
-    return (name, display.lower(), *SHORT.get(display, ()))
+    """Incident records name people, not keys: an agent matches its key, the name it is shown under and the short
+    name people use for it, all from the roster."""
+    agent = roster.role(name)
+    return tuple(dict.fromkeys((name, agent.display.lower(), agent.short.lower())))
 
 
 def week_bounds(now=None, weeks_back=0):
@@ -109,13 +105,13 @@ def agent_week(root, name, start, end):
         "turns_failed": sum(j["status"] == "failed" for j in jobs),
         "bounces": {b["model"]: b["n"] for b in bounces},
         "model_responses": responses[0]["n"] if responses else 0,
-        "corrections": corrected,                                      # times Alex told the agent it got something wrong
+        "corrections": corrected,                                      # times the owner told the agent it got something wrong
         "correction_rate": round(corrected / done, 3) if done else None,
         # the model responses of his messages that week, weighted as task_cost weighs a task's
         "tokens_per_turn": round(cost(True) / done) if done else None,
         # responses with no message of his behind them: release probes, exams, the replay of corrections, the self-test
         "tokens_not_a_turn": cost(False),
-        "asked": asked[0]["n"] if asked else 0,                        # questions and parked actions put to Alex
+        "asked": asked[0]["n"] if asked else 0,                        # questions and parked actions put to the owner
         "delegation_cost": {"priced": len(priced), "spent": sum(p["spent"] for p in priced),
                             "target": sum(p["budget"] for p in priced)} if priced else None,
         "tasks_finished": len(finished),
@@ -136,7 +132,7 @@ def agent_week(root, name, start, end):
         } if accepted else None,
         "review_exam": review_exam.latest(root / name, start, end),      # planted defects caught, clean work sent back
         "memory_exam": exam or None,
-        # candidates are the workers' own failure notes; the rest went through Alex (proposed, approved, verified, applied)
+        # candidates are the workers' own failure notes; the rest went through the owner (proposed, approved, verified, applied)
         "lessons_candidate": sum(l["n"] for l in lessons if l["s"] == "candidate"),
         "lessons_taken": sum(l["n"] for l in lessons if l["s"] != "candidate"),
         "incidents": incidents_naming(root, name, start, end),
@@ -167,7 +163,7 @@ def weekly(root, now=None, weeks=2):
         start, end = week_bounds(now, back)
         out.append({"start": start, "end": end,
                     "label": datetime.fromtimestamp(start, LOCAL).strftime("w/c %d %b"),
-                    "agents": {name: agent_week(root, name, start, end) for name in AGENTS}})
+                    "agents": {name: agent_week(root, name, start, end) for name in roster.agents()}})
     return {"weeks": out}
 
 
@@ -175,14 +171,14 @@ def table(report):
     """Plain-text table: one column per week, rows per agent and metric."""
     weeks = report["weeks"]
     lines = [f"{'':32}" + "".join(f"{w['label']:>14}" for w in weeks)]
-    for name in AGENTS:
+    for name in roster.agents():
         lines.append(name)
         rows = [("turns (failed)", lambda a: f"{a['turns']} ({a['turns_failed']})"),
                 ("bounced replies", lambda a: str(sum(a["bounces"].values()))),
-                ("Alex's corrections (rate)", lambda a: str(a.get("corrections", 0)) + ("" if a.get("correction_rate") is None else f" ({a['correction_rate']:.0%})")),
+                (f"{roster.owner()}'s corrections (rate)", lambda a: str(a.get("corrections", 0)) + ("" if a.get("correction_rate") is None else f" ({a['correction_rate']:.0%})")),
                 ("tokens per turn", lambda a: "-" if a.get("tokens_per_turn") is None else f"{a['tokens_per_turn']:,}"),
                 ("tokens outside his turns", lambda a: f"{a.get('tokens_not_a_turn', 0):,}"),
-                ("asked Alex", lambda a: str(a.get("asked", 0))),
+                (f"asked {roster.owner()}", lambda a: str(a.get("asked", 0))),
                 ("tasks finished / stopped", lambda a: f"{a['tasks_finished']} / {a['tasks_stopped']}"),
                 ("median task minutes", lambda a: "-" if a["task_minutes_median"] is None else str(a["task_minutes_median"])),
                 ("delegations items met", lambda a: "-" if not a["delegations"] else f"{a['delegations']['items_met']}/{a['delegations']['items_total']} rw{a['delegations']['reworks']}"),

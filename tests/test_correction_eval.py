@@ -218,7 +218,7 @@ class Rehearsal(unittest.TestCase):
         said = seen["messages"][2:]                                           # after the fixed opening
         self.assertEqual([m["role"] for m in said], ["user", "assistant", "user"])
         self.assertIn("What is the plan?", said[0]["content"])
-        self.assertTrue(said[2]["content"].startswith(ce.REPLAY_PREFIX))
+        self.assertTrue(said[2]["content"].startswith(ce.replay_prefix()))
         self.assertIn("Send the draft to the desk", said[2]["content"])
         self.assertEqual(seen["scope"], set(ce.REPLAY_TOOLS))
 

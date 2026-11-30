@@ -59,8 +59,9 @@ aside{position:fixed;top:var(--side-gap);bottom:var(--side-gap);left:var(--side-
 .sidebar-roster button{border:0;background:transparent;color:var(--ink);display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:6px 10px;border-radius:2px}
 .sidebar-roster button:hover{background:rgba(61,255,143,.05)}
 .sidebar-roster img{width:26px;height:26px;border-radius:2px;object-fit:cover;filter:saturate(.6) contrast(1.05)}
-.sidebar-roster span{font-size:12px;flex:1}
-.sidebar-roster small{display:block;color:var(--soft);font-size:10px;letter-spacing:.8px;text-transform:uppercase}
+.sidebar-roster span{font-size:12px;flex:1;min-width:0}
+.sidebar-roster small{display:block;color:var(--soft);font-size:10px;letter-spacing:.8px;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav[hidden],.link[hidden]{display:none}
 .presence.online{background:var(--phos);box-shadow:0 0 6px var(--phos)}.presence.working{background:var(--amber);box-shadow:0 0 6px var(--amber)}.presence.offline{background:var(--red);box-shadow:0 0 6px var(--red)}
 .sidebar-bottom{margin-top:auto;display:flex;gap:10px;align-items:center;font-size:12px;border-top:1px solid var(--line);padding:12px 8px 0}
 .sidebar-bottom small{display:block;font-size:10px;color:var(--soft);letter-spacing:1px}

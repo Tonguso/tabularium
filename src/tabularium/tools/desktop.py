@@ -1,4 +1,4 @@
-"""The desktop as a tool: the screen, mouse and keyboard of the owner's logged-in session (2026-11-07, Alex: [quote removed]).
+"""The desktop as a tool: the screen, mouse and keyboard of the owner's logged-in session (2026-11-07, the owner: [quote removed]).
 
 The agents run inside the owner's interactive Windows session, so a process of theirs can capture the screen and send
 input. What makes this unlike the headless browser is that there is one mouse and one keyboard, shared with the owner
@@ -6,8 +6,8 @@ and with anything else driving the desktop, and that everything on screen is rea
 settings dialog. So the tool is gated in code, not by prompt:
 
 - The agent takes the desktop per task, in a foreground turn answering the owner's own message: his instruction is
-  the consent (2026-11-15; until then `take` was parked for a separate yes, and twice in two days that yes failed to
-  bind while he waited). A background worker cannot take it.
+  the consent (2026-11-15, the owner: [quote removed]; until then `take` was parked for a
+  separate yes, and twice in two days that yes failed to bind while he waited). A background worker cannot take it.
 - The grant ends on `release`, on the owner's next message, after GRANT_SECONDS, and is refused while another agent
   holds one.
 - Before every click, keystroke and scroll the foreground window's title is read; a title naming a credential or
@@ -25,6 +25,7 @@ import json
 import time
 from pathlib import Path
 
+from tabularium.core import roster
 from tabularium.core.outcome import Refused, Failed
 from tabularium.core.wire_budget import IMAGE_ENCODED_CAP, encoded_size
 
@@ -37,21 +38,21 @@ MAX_EDGE = 1568
 TOOL = {
     "name": "desktop",
     "description": (
-        "Alex's desktop: screen, mouse and keyboard of his logged-in session. For what has no other way in (a GUI-only "
+        "{owner}'s desktop: screen, mouse and keyboard of his logged-in session. For what has no other way in (a GUI-only "
         "app or dialog); files, settings and programs are usually quicker through execute_command. "
-        "take (purpose) takes the desktop for this turn; Alex's message is the consent, so take it only for work he asked for. "
+        "take (purpose) takes the desktop for this turn; {owner}'s message is the consent, so take it only for work he asked for. "
         "Then screenshot (screen: 0 is the primary monitor) to see, click (x, y in the last screenshot's frame; "
         "button, double), type (text), key (keys such as 'enter', 'ctrl+s', 'alt+tab'), scroll (x, y, direction, "
         "amount), and release when done. Screenshot after acting to see the result; never act on a stale picture. "
-        "The grant ends on release, on Alex's next message, after 30 minutes, or when he moves the mouse into a screen "
+        "The grant ends on release, on {owner}'s next message, after 30 minutes, or when he moves the mouse into a screen "
         "corner: then stop and talk to him. Never enter passwords, codes, card or account numbers; a window whose title "
-        "names a credential or payment page is refused in code. Tell Alex what you did, with the screenshot."
+        "names a credential or payment page is refused in code. Tell {owner} what you did, with the screenshot."
     ),
     "input_schema": {
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["take", "screenshot", "click", "type", "key", "scroll", "release"]},
-            "purpose": {"type": "string", "description": "take: what the desktop is for, in one line Alex can say yes to."},
+            "purpose": {"type": "string", "description": "take: what the desktop is for, in one line {owner} can say yes to."},
             "screen": {"type": "integer", "description": "screenshot: monitor index, 0 = primary, then left to right."},
             "x": {"type": "integer"}, "y": {"type": "integer"},
             "button": {"type": "string", "enum": ["left", "right"]},
@@ -128,16 +129,16 @@ def holder(root, exclude):
 def _lapsed(app, chat, g):
     """Why the grant no longer holds, as a Refused, or None. A lapsed grant is removed."""
     if not g or g.get("chat") != chat:
-        return Refused("No desktop grant for this chat. Call desktop take with a purpose; it runs on Alex's yes.")
+        return Refused(f"No desktop grant for this chat. Call desktop take with a purpose; it runs on {roster.owner()}'s yes.")
     if time.time() > g.get("since", 0) + GRANT_SECONDS:
         _drop(app.AGENT_DIR)
-        return Refused("The desktop grant expired after 30 minutes. Tell Alex where you got to; take it again if he wants.")
+        return Refused(f"The desktop grant expired after 30 minutes. Tell {roster.owner()} where you got to; take it again if he wants.")
     with app._inbox.db() as db:
         newer = db.execute("SELECT 1 FROM jobs WHERE chat=? AND handler='handle_message' AND id>? LIMIT 1",
                            (chat, g.get("job", 0))).fetchone()
     if newer:
         _drop(app.AGENT_DIR)
-        return Refused("Alex sent a message after the grant, so the desktop is released. Answer him; take it again "
+        return Refused(f"{roster.owner()} sent a message after the grant, so the desktop is released. Answer him; take it again "
                        "if he still wants the work done.")
     return None
 
@@ -162,7 +163,7 @@ def execute(app, chat, inputs):
     title = foreground_title()
     if any(word in title.lower() for word in DENIED_TITLES):
         return Refused(f"Refused: the foreground window is '{title}', which looks like a credential or payment page. "
-                       "Alex does those himself; tell him what is on screen and stop.")
+                       f"{roster.owner()} does those himself; tell him what is on screen and stop.")
     try:
         if action == "click":
             return _click(g, inputs)
@@ -174,21 +175,21 @@ def execute(app, chat, inputs):
     except Exception as exc:                                    # pyautogui.FailSafeException among them
         if type(exc).__name__ == "FailSafeException":
             _drop(app.AGENT_DIR)
-            return Refused("The mouse is in a screen corner: Alex took the desktop back. The grant is released; "
+            return Refused(f"The mouse is in a screen corner: {roster.owner()} took the desktop back. The grant is released; "
                            "tell him where you got to.")
         return Failed(f"Desktop {action} error: {exc}")
 
 
 def _take(app, chat, inputs):
     if app.BACKGROUND_TASK_ID:
-        return Refused("The desktop is taken in the foreground only, in the turn Alex's own message starts. "
+        return Refused(f"The desktop is taken in the foreground only, in the turn {roster.owner()}'s own message starts. "
                        "Report what needs doing on the screen.")
     purpose = " ".join((inputs.get("purpose") or "").split())
     if not purpose:
         return Refused("Say what the desktop is for: purpose.")
     other = holder(app.AGENT_DIR.parent, app.AGENT_DIR.name)
     if other:
-        return Refused(f"{other} holds the desktop; one driver at a time. Try later or ask Alex.")
+        return Refused(f"{other} holds the desktop; one driver at a time. Try later or ask {roster.owner()}.")
     with app._inbox.db() as db:
         job = db.execute("SELECT COALESCE(MAX(id),0) FROM jobs WHERE chat=?", (chat,)).fetchone()[0]
     _save(app.AGENT_DIR, {"chat": chat, "job": int(job), "purpose": purpose, "since": time.time()})

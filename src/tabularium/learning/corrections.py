@@ -1,6 +1,6 @@
-"""When Alex corrects an agent, the agent works out the specifics, not Alex (2026-10-20; redesigned 2026-10-22).
+"""When the owner corrects an agent, the agent works out the specifics, not the owner (2026-10-20; redesigned 2026-10-22).
 
-Alex: [quote removed] So the reply envelope names the incoming message IDs that corrected the agent
+The owner: [quote removed] So the reply envelope names the incoming message IDs that corrected the agent
 (`correction`), and the runtime, not the model's memory of a rule, starts a background diagnosis: what happened, from
 the conversation and the task records; what he expected; why; and whose it is. A fault in the agent's own method
 becomes a lesson with the exact skill edit, registered for his go. A fault in the runtime becomes a report for
@@ -8,7 +8,7 @@ Claude Code or Codex in <agent>/runtime_reports/. He never has to spell the erro
 
 2026-10-22: the first design made every correction a job that ended in a message to him. One evening of arguing
 about a formula produced twelve "[Correction diagnosis]" tasks, each ending in "是否批准...？是／否", and he cancelled
-them all: "Why did Cato have so many useless background stuff that needs my attention"; "你的skills不应该是用来打补丁".
+them all: "Why did the coordinator have so many useless background stuff that needs my attention"; "你的skills不应该是用来打补丁".
 Two decisions were wrong. One diagnosis per message: a burst of corrections in one conversation is one lesson, so
 corrections now collect in task_state/corrections_pending.json and one diagnosis starts when the thread has been
 quiet for QUIET_SECONDS, with every correction in it. And the diagnosis spoke to him: now it never does. Nothing it
@@ -18,12 +18,13 @@ import json
 import time
 
 from tabularium.core.agent_runtime import atomic_json
+from tabularium.core import roster
 
 PREFIX = "[Correction diagnosis]"
-QUIET_SECONDS = 600            # a thread is over when Alex has not corrected for this long
+QUIET_SECONDS = 600            # a thread is over when the owner has not corrected for this long
 BURST_RECENT_SECONDS = 180     # a burst note applies to replies within this long of the latest correction
 
-BURST_NOTE = ("[Runtime note: Alex has corrected you {n} times in the last {minutes} minutes. Do not explain, justify or "
+BURST_NOTE = ("[Runtime note: {owner} has corrected you {n} times in the last {minutes} minutes. Do not explain, justify or "
               "propose anything in this reply. If what he wants is clear from his words, act on it now and tell him in one "
               "line what you are doing; do not ask whether you understood. Only if his instruction is genuinely unclear, ask "
               "one plain question in his words. Nothing else.]")
@@ -46,9 +47,9 @@ the lesson register when he chooses. He does not have to explain the error; work
       or silent_at where the method says nothing; explains the keys of the other observations it accounts for; method_path the skill file, or
       SKILL.md for a habit of conversation; old the anchored text quoted exactly, or empty only where the method is
       silent; new the text in the skill's own voice). The edit removes the cause; a rule that must be remembered
-      means the method still permits the failure: skills are not for patching (Alex 2026-10-22). A one-off
+      means the method still permits the failure: skills are not for patching ({owner} 2026-10-22). A one-off
       misreading, wording he disliked once, or a rule that restates the specific case is not a lesson: record
-      nothing. The runtime shows every edit to Alex on the dashboard and in a weekly message; you do not send it.
+      nothing. The runtime shows every edit to {owner} on the dashboard and in a weekly message; you do not send it.
    b) The runtime: something the system added, removed, blocked or sent that you do not control (engine, tools,
       the reply pipeline, the dashboard, task bookkeeping). Write {reports}\\<YYYY-MM-DD-HHMM>-<short-slug>.md with:
       his words and time, what happened, the evidence (file paths, task ids, log lines), and the file you suspect.
@@ -110,8 +111,8 @@ def start(agent, chat, message_ids, now=None):
 
 
 def burst_note(agent, chat, now=None):
-    """The note attached to the next foreground request when Alex has corrected the agent at least twice in the
-    current thread and the latest correction is recent (2026-10-23). Tuesday night he corrected Cato eleven times in
+    """The note attached to the next foreground request when the owner has corrected the agent at least twice in the
+    current thread and the latest correction is recent (2026-10-23). Tuesday night he corrected the coordinator eleven times in
     an hour and each reply brought a new fix or a new explanation; what he needed was to be understood first."""
     if agent.BACKGROUND_TASK_ID:
         return ""
@@ -122,8 +123,8 @@ def burst_note(agent, chat, now=None):
     items = [i for i in pending.get(str(chat), []) if i.get("kind") == "human" and now - i["at"] < QUIET_SECONDS and i["at"] > closed]
     if len(items) < 2 or now - max(i["at"] for i in items) > BURST_RECENT_SECONDS:
         return ""
-    # Once per correction: the first evening it fired on every turn within three minutes, so after Alex said
-    # "对" to the restatement Cato restated again (21:05:23 and 21:05:58). The note is tied to the latest
+    # Once per correction: the first evening it fired on every turn within three minutes, so after the owner said
+    # "对" to the restatement the coordinator restated again (21:05:23 and 21:05:58). The note is tied to the latest
     # correction and the turn (inbox job) that first carried it; later turns see it only after a new correction.
     latest = max(i["at"] for i in items)
     job = getattr(getattr(getattr(agent, "_inbox", None), "local", None), "job", None)
@@ -137,7 +138,7 @@ def burst_note(agent, chat, now=None):
         pending.setdefault("noted", {})[str(chat)] = {"at": latest, "job": job}
         atomic_json(_pending_path(agent), pending)
     minutes = max(1, int((now - min(i["at"] for i in items)) / 60 + 0.999))
-    return BURST_NOTE.format(n=len(items), minutes=minutes)
+    return BURST_NOTE.format(n=len(items), minutes=minutes, owner=roster.owner())
 
 
 def start_failure(agent, chat, title, evidence, now=None):
@@ -154,13 +155,12 @@ def start_failure(agent, chat, title, evidence, now=None):
 
 
 def queue_specialist_diagnosis(specialist_dir, chat, request_id: str, critique: str, worker_task_id: int = 0, now=None):
-    """Backward critique pass (TextGrad-style): when Cato rejects critical items or requests rework on a specialist
-    delivery, queue a quiet diagnosis on that specialist (`librarian` or `engineer`) so its own `corrections.flush`
+    """Backward critique pass (TextGrad-style): when the coordinator rejects critical items or requests rework on a specialist
+    delivery, queue a quiet diagnosis on that specialist (the librarian or the engineer) so its own `corrections.flush`
     worker inspects the trace and proposes a skill edit or deterministic `checks/*.py` validator."""
     from pathlib import Path
-    from tabularium.core.roster import ROLES
     spec_root = Path(specialist_dir).resolve()
-    role = ROLES.get(spec_root.name)
+    role = roster.find(spec_root.name)
     if role is not None and not role.learns:
         return None
     path = spec_root / "task_state" / "corrections_pending.json"
@@ -209,15 +209,15 @@ def flush(agent, now=None):
             lines = []
             for n, i in enumerate(items, 1):
                 if i.get("kind") == "failure":
-                    lines.append(f'{n}. [{time.strftime("%H:%M", time.localtime(i["at"]))}] Recorded by the runtime, not Alex\'s words: '
+                    lines.append(f'{n}. [{time.strftime("%H:%M", time.localtime(i["at"]))}] Recorded by the runtime, not {roster.owner()}\'s words: '
                                  f'{i["words"]}\n   Evidence: {i["before"]}')
                 elif i.get('kind') in ('human', 'answer'):
-                    lines.append(f'{n}. Alex message {i["message_id"]}: "{i["words"]}"\n'
+                    lines.append(f'{n}. {roster.owner()} message {i["message_id"]}: "{i["words"]}"\n'
                                  f'   Quoted target {i["reply_to"]}: "{i["before"]}"' if i.get('reply_to') else
-                                 f'{n}. Alex message {i["message_id"]}: "{i["words"]}"\n   No quoted target supplied.')
+                                 f'{n}. {roster.owner()} message {i["message_id"]}: "{i["words"]}"\n   No quoted target supplied.')
                 else:
                     lines.append(f'{n}. Legacy feedback, source/target unverified; check original records: ' + json.dumps(i, ensure_ascii=False))
-            request = BRIEF.format(prefix=PREFIX, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(items[-1]["at"])),
+            request = BRIEF.format(owner=roster.owner(), prefix=PREFIX, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(items[-1]["at"])),
                                    items="\n".join(lines), tasks=store.root, reports=reports)
             task = store.start(chat_id, request, "Full original chat: " + str(agent._conversation_path(chat_id)),
                                extra={"correction": {"words": [i["words"] for i in items], "at": items[-1]["at"]},

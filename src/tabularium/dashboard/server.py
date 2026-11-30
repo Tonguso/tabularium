@@ -2,7 +2,7 @@
 from tabularium.paths import home as _home
 from tabularium.ops import release
 from pathlib import Path
-import json, re, secrets, sqlite3, threading, time
+import json, os, re, secrets, sqlite3, threading, time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,7 +11,7 @@ ROOT = _home()
 STATIC = Path(__file__).resolve().parent
 from tabularium.ops.operations import snapshot, read_json, query, PORT, URL
 from tabularium.records.background_runtime import TaskStore
-from tabularium.core.roster import AGENTS, ROLES
+from tabularium.core import roster
 from tabularium.ops.scorecard import weekly, OF_A_TURN
 from tabularium.models.usage import aggregate, decode
 from tabularium.core import trace
@@ -45,26 +45,79 @@ def token():
         _TOKENS[path] = value
     return _TOKENS[path]
 # Phone access (2026-10-09): Tailscale Serve proxies the tailnet hostname to this loopback server and stamps every
-# proxied request with Tailscale-User-Login. Only that hostname with Alex's login is accepted besides loopback.
-TAILNET_HOST = 'your-pc.your-tailnet.ts.net'
-TAILNET_LOGIN = 'owner@example.com'
-ALLOWED_HOSTS = {f'127.0.0.1:{PORT}', TAILNET_HOST}
-ALLOWED_ORIGINS = {URL, 'https://' + TAILNET_HOST}
+# proxied request with Tailscale-User-Login. Only that hostname with the owner's login is accepted besides loopback.
+# Both are the installation's settings (.env: DASHBOARD_TAILNET_HOST, DASHBOARD_TAILNET_LOGIN); without them the
+# dashboard answers on loopback only.
+TAILNET_HOST = os.environ.get('DASHBOARD_TAILNET_HOST', '').strip()
+TAILNET_LOGIN = os.environ.get('DASHBOARD_TAILNET_LOGIN', '').strip()
+ALLOWED_HOSTS = {f'127.0.0.1:{PORT}'} | ({TAILNET_HOST} if TAILNET_HOST and TAILNET_LOGIN else set())
+ALLOWED_ORIGINS = {URL} | ({'https://' + TAILNET_HOST} if TAILNET_HOST and TAILNET_LOGIN else set())
 CLAUDE_LOGIN_LOCK = threading.Lock()
 _STORE_LOCK = threading.Lock()
 TASK_STORES = {}
 TASKS = None
 
 
+def primary():
+    """The agent whose records head the shared views (the register, the search quota): the coordinator, or the
+    first agent of an installation that runs without one. None while the roster is empty."""
+    cast = roster.current()
+    return cast.by_role('coordinator') or (cast.agents[0] if cast.agents else None)
+
+
+def roster_view():
+    """What the page needs to draw the agents: who they are, in the roster's order, and what the owner is called."""
+    cast = roster.current()
+    return {'owner': cast.owner, 'agents': [{'key': a.name, 'role': a.entry, 'display_name': a.display, 'short_name': a.short,
+                                            'title': a.title, 'handle': a.handle, 'delegates': a.delegates,
+                                            'delegate': bool(a.request_table), 'avatar_url': '/assets/avatar/' + a.name}
+                                           for a in cast.agents]}
+
+
+AVATAR_TYPES = {'.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml'}
+
+
+def avatar(key):
+    """(bytes, content type) of an agent's picture: the file its roster entry names, when that is a picture inside
+    the home, otherwise its initial drawn on a plain square. The package ships no picture of anyone."""
+    from xml.sax.saxutils import escape
+    agent = roster.role(key)
+    if agent.avatar:
+        path = (ROOT / agent.avatar).resolve()
+        if path.is_relative_to(ROOT) and path.suffix.lower() in AVATAR_TYPES and path.is_file():
+            return path.read_bytes(), AVATAR_TYPES[path.suffix.lower()]
+    letter = escape((agent.display.strip() or agent.name)[:1].upper())
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img"><rect width="96" height="96" fill="#161d27"/>'
+           '<text x="48" y="50" text-anchor="middle" dominant-baseline="central" font-family="Georgia,serif" font-size="46" fill="#c9d1d9">'
+           + letter + '</text></svg>')
+    return svg.encode('utf-8'), 'image/svg+xml'
+
+
 def task_store(name):
-    if name not in AGENTS: raise ValueError('This agent has no background-task manager')
+    if name not in roster.agents(): raise ValueError('This agent has no background-task manager')
     target = ROOT / name
     with _STORE_LOCK:
         store = TASK_STORES.get(name)
         if store is None or getattr(store, 'agent_dir', target) != target:
-            store = TaskStore(target, ROLES[name])
+            store = TaskStore(target, roster.role(name))
             TASK_STORES[name] = store
         return store
+
+
+def settle_skill_edit(agent_root, store, key, verdict, note=''):
+    from tabularium.learning import learning
+    from tabularium.memory.conversation_recall import ConversationRecall
+    from tabularium.records.outbox import Outbox
+    if not isinstance(key, str) or not re.match(r'^lesson-\w+$', key) or verdict not in learning.VERDICTS:
+        raise ValueError('Invalid skill edit verdict')
+    extra = (note or '').strip()
+    text = f'Skill edit {key}: {verdict}.' + (f'\n{extra}' if extra else '')
+    if len(text) > 4000:
+        raise ValueError('Note exceeds 4000 characters')
+    msg_id = ConversationRecall(agent_root).note(OWNER_CHAT_ID, text, 'dashboard')
+    outcome = learning.settle_go(agent_root, OWNER_CHAT_ID, key, verdict, msg_id, text, store)
+    Outbox(agent_root, lambda *a: None).put(OWNER_CHAT_ID, [outcome], channel='dashboard', original=outcome)
+    return outcome
 
 
 def clean(value):
@@ -104,15 +157,17 @@ def usage(name):
 
 
 def state():
-    data=snapshot(ROOT/'coordinator',TASKS or task_store('coordinator'),OWNER_CHAT_ID)
-    for name in AGENTS:
+    first=primary()
+    data=snapshot(ROOT/first.name,TASKS or task_store(first.name),OWNER_CHAT_ID) if first else {'updated':time.time(),'agents':{}}
+    data['roster']=roster_view()
+    for name in roster.agents():
         folder=ROOT/name/'task_state'
         transport=read_json(folder/'transport.json')
         agent=data['agents'].setdefault(name,{})
         agent['name']=name; agent['transport']=transport
-        if not (ROOT/name/'SKILL.md').exists():   # a slot this home has not set up: show how, not a stale heartbeat
+        if not (ROOT/name/'SKILL.md').exists():   # in the roster, but its folder is not written: show how, not a stale heartbeat
             from tabularium.cli import next_steps
-            agent.update(status='not set up',errors=[],setup={'command':f'tabularium --home {ROOT} init {name}','next':next_steps(ROOT,name)})
+            agent.update(status='not set up',errors=[],setup={'command':f'tabularium --home {ROOT} init {roster.role(name).entry} --key {name}','next':next_steps(ROOT,name)})
             continue
         ui=read_json(folder/'ui_state.json')
         agent['controls_live']=ui.get('pid')==agent['pid'] and time.time()-ui.get('updated',0)<15
@@ -165,17 +220,17 @@ def state():
         except (sqlite3.Error,TypeError,KeyError,IndexError):
             agent['last_ok_reply']=None; agent['failed_24h']=0
         agent['selftest']=read_json(folder/'selftest.json')
-        try:   # skill edits awaiting Alex's go (2026-11-01: 40 proposals had sat unseen in the register)
+        try:   # skill edits awaiting the owner's go (2026-11-01: 40 proposals had sat unseen in the register)
             from tabularium.learning import learning
             agent['lessons']=learning.proposals(ROOT/name,OWNER_CHAT_ID)
         except Exception as exc:
             agent['lessons']=[]; agent['errors'].append('Lesson register unreadable: '+str(exc)[:120])
         try:   # method reviews (2026-11-10): dockets the runtime proposed or the agent confirmed, with the review's state
             from tabularium.learning import dockets
-            agent['reviews']=dockets.reviews(ROOT/name,OWNER_CHAT_ID,task_store(name)) if ROLES[name].learns else []
+            agent['reviews']=dockets.reviews(ROOT/name,OWNER_CHAT_ID,task_store(name)) if roster.role(name).learns else []
         except Exception as exc:
             agent['reviews']=[]; agent['errors'].append('Docket register unreadable: '+str(exc)[:120])
-        # Questions and parked actions are asked in the chat and answered there (Alex, 2026-11-13: the to-do list is
+        # Questions and parked actions are asked in the chat and answered there (the owner, 2026-11-13: the to-do list is
         # for fundamental changes); the "Waiting on you" page carries skill edits only.
         # Foreground usage today (local day): what one message costs on average, so compaction is measurable.
         try:
@@ -194,7 +249,7 @@ def state():
         elif agent['selftest'] and agent['selftest'].get('fallback'):
             agent['errors'].append('Self-test passed on the fallback route ('+str(agent['selftest'].get('route'))+'), not the first choice.')
         # Weekly memory checks (2026-10-11): the exam says whether he remembers this week's facts, the review how much
-        # of memory.md is ready for a clean-up he must propose to Alex first.
+        # of memory.md is ready for a clean-up he must propose to the owner first.
         agent['memory_exam']=read_json(folder/'memory_exam.json')
         agent['memory_review']=read_json(folder/'memory_review.json')
         try: agent['correction_eval']=correction_eval.latest(ROOT/name)       # recorded corrections replayed (2026-11-23)
@@ -217,7 +272,7 @@ def state():
                 agent['errors'].append(f"Research signal: the last {s['runs']} weekly reruns of real cases came out further from the accepted answers than closer. Something changed for the worse; read task_state/research_signal/.")
         except (OSError, ValueError): agent['research_signal']=None
     data['tasks']=[]
-    for name in AGENTS:
+    for name in roster.agents():
         if not (ROOT/name/'SKILL.md').exists() and name not in TASK_STORES: continue
         store=task_store(name)
         for task in store.status(OWNER_CHAT_ID):
@@ -233,7 +288,7 @@ def state():
     data['csrf']=token()
     data['search_order']=search_routing.read_order()
     data['claude_login']=read_json(ROOT/'dashboard/claude_login.json')
-    data['quota']=read_json(ROOT/'coordinator/task_state/search_quota.json')
+    data['quota']=read_json(ROOT/first.name/'task_state/search_quota.json') if first else {}
     data['usage_note']='Recorded responses today (local time). Missing measurements are flagged. Subscription allowance, voice charges and dollar costs are not inferred.'
     data['recovery']='Model changes apply between foreground turns. Background workers keep their current model. Resume only after reviewing prior actions to avoid repeating side effects.'
     return data
@@ -270,12 +325,6 @@ class Handler(BaseHTTPRequestHandler):
             static={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
             static['/messaging.js']=('messaging.js','text/javascript; charset=utf-8')
             static['/agents.apk']=('android/build/agents.apk','application/vnd.android.package-archive')
-            for name in AGENTS:
-                static['/assets/'+name+'.jpg']=('assets/'+name+'.svg','image/svg+xml')
-            if not (STATIC/'static/assets/librarian.jpg').exists():
-                static['/assets/librarian.jpg']=('assets/librarian.svg','image/svg+xml')
-            if not (STATIC/'static/assets/engineer.jpg').exists():
-                static['/assets/engineer.jpg']=('assets/engineer.svg','image/svg+xml')
             static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
             static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
             static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
@@ -285,9 +334,12 @@ class Handler(BaseHTTPRequestHandler):
             if url.path in static:
                 filename,kind=static[url.path]
                 self.send((STATIC/('static/'+filename if not filename.startswith('android/') else filename)).read_bytes(),kind)
+            elif url.path.startswith('/assets/avatar/'):
+                self.send(*avatar(url.path.rsplit('/',1)[1]))
+            elif url.path=='/api/roster':self.send(roster_view())
             elif url.path=='/api/messages':
                 name=args.get('agent',[''])[0]
-                if name not in AGENTS:raise ValueError('Unknown agent')
+                if name not in roster.agents():raise ValueError('Unknown agent')
                 data=messaging.conversation(ROOT/name, OWNER_CHAT_ID)
                 data['decisions']=[{'id':d['id'],'question':d['question'],'kind':d.get('kind','question')} for d in task_store(name).decisions(OWNER_CHAT_ID)]
                 data['ready']=messaging.ready(ROOT/name)
@@ -296,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path=='/api/state':self.send(state())
             elif url.path=='/api/scorecard':self.send(weekly(ROOT))
             elif url.path in ('/api/history','/api/history/export'):
-                data=history(args.get('agent',['coordinator'])[0],OWNER_CHAT_ID,args.get('from',[''])[0],args.get('to',[''])[0],args.get('q',[''])[0])
+                data=history(args.get('agent',[''])[0] or primary().name,OWNER_CHAT_ID,args.get('from',[''])[0],args.get('to',[''])[0],args.get('q',[''])[0])
                 if url.path.endswith('/export'):
                     fmt=args.get('format',['md'])[0]
                     body,kind=export(data,fmt)
@@ -318,16 +370,16 @@ class Handler(BaseHTTPRequestHandler):
                 else:self.send(data)
             elif url.path=='/api/log':
                 name=args.get('agent',[''])[0]
-                if name not in AGENTS:raise ValueError('Unknown agent')
+                if name not in roster.agents():raise ValueError('Unknown agent')
                 self.send({'text':tail(name)})
             elif url.path=='/api/trace':
-                store=task_store(args.get('agent',['coordinator'])[0])
+                store=task_store(args.get('agent',[''])[0] or primary().name)
                 task=store.get(int(args.get('task',['0'])[0]))
                 if task['chat']!=OWNER_CHAT_ID:raise ValueError('Wrong owner')
                 evs=trace.events(store,task['id'])
                 self.send({'task':task['id'],'label':store.label(task),'status':task['status'],'summary':trace.summary(evs),'events':evs})
             elif url.path=='/api/result':
-                store=task_store(args.get('agent',['coordinator'])[0])
+                store=task_store(args.get('agent',[''])[0] or primary().name)
                 task=store.get(int(args.get('task',['0'])[0]))
                 if task['chat']!=OWNER_CHAT_ID:raise ValueError('Wrong owner')
                 path=store.directory(task['id'])/'result.txt'
@@ -344,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             if upload:
                 args=parse_qs(urlsplit(self.path).query)
                 name=args.get('agent',[''])[0]
-                if name not in AGENTS:raise ValueError('Unknown agent')
+                if name not in roster.agents():raise ValueError('Unknown agent')
                 if not messaging.ready(ROOT/name,media=True):raise ValueError('This agent is not ready for attachments yet')
                 self.connection.settimeout(60)
                 self.send(messaging.store_attachment(ROOT/name,args.get('name',[''])[0],self.rfile,size))
@@ -352,9 +404,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<=(32768 if self.path=='/api/messages' else 4096):raise ValueError('Invalid request size')
             value=json.loads(self.rfile.read(size))
             print('[dashboard write]',self.path,json.dumps({k:v for k,v in value.items() if k not in ('text','client_id')},ensure_ascii=False)[:200])
+            if self.path=='/api/skill_edit':
+                name=value.get('agent')
+                if name not in roster.agents() or not roster.role(name).learns:raise ValueError('This agent has no skill edits')
+                outcome=settle_skill_edit(ROOT/name,task_store(name),value.get('key'),value.get('verdict'),value.get('note',''))
+                self.send({'message':outcome});return
             if self.path=='/api/messages':
                 name=value.get('agent')
-                if name not in AGENTS:raise ValueError('Unknown agent')
+                if name not in roster.agents():raise ValueError('Unknown agent')
                 if not messaging.ready(ROOT/name,media=value.get('attachment') is not None):raise ValueError('This agent is offline or has not loaded Messaging. Your message was not queued.')
                 inbox=DurableInbox(ROOT/name, lambda *args: None)
                 self.send(inbox.accept_dashboard(value.get('client_id'),value.get('text'),value.get('decision_id'),skill_edit=value.get('skill_edit'),attachment=value.get('attachment')))
@@ -373,9 +430,9 @@ class Handler(BaseHTTPRequestHandler):
                         if all_agents:
                             connect_all()
                         elif connect_claude():
-                            for agent in AGENTS:
+                            for agent in roster.agents():
                                 atomic_json(ROOT/agent/'task_state/route_anthropic_subscription.json',{})
-                            report('connected','Claude subscription connected for all four agents.')
+                            report('connected','Claude subscription connected for all agents.')
                         else:
                             report('failed','Claude sign-in did not complete.')
                     except Exception as exc:
@@ -387,24 +444,24 @@ class Handler(BaseHTTPRequestHandler):
                 self.send({'message':'Connecting subscriptions. Complete any authorization pages opened in your browser.'}); return
             if self.path=='/api/model':   # one click (2026-11-14): the temporary route, read by run() every turn
                 name=value.get('agent')
-                if name not in AGENTS: raise ValueError('Unknown agent')
+                if name not in roster.agents(): raise ValueError('Unknown agent')
                 if value.get('kind'):
                     route=routing.set_override(ROOT/name,value['kind'],value.get('model'),'dashboard')
-                    self.send({'message':name.title()+' runs on '+routing.label(route)+' from its next turn, until you choose again.'}); return
+                    self.send({'message':roster.role(name).display+' runs on '+routing.label(route)+' from its next turn, until you choose again.'}); return
                 routing.clear_override(ROOT/name)
-                self.send({'message':name.title()+' is back on its default sequence from its next turn.'}); return
+                self.send({'message':roster.role(name).display+' is back on its default sequence from its next turn.'}); return
             if self.path=='/api/routing':   # the saved order: the fallback sequence behind the one-click pick
                 name=value.get('agent')
-                if name not in AGENTS: raise ValueError('Unknown agent')
+                if name not in roster.agents(): raise ValueError('Unknown agent')
                 routing.save(ROOT/name,value.get('routing'))
                 self.send({'message':'Route order saved. Updated runtimes read it at the next turn; older runtimes require restart.'}); return
             if self.path=='/api/search_order':
                 search_routing.save_order(value.get('order'))
-                self.send({'message':'Search order saved for all four agents; it applies to their next search, no restart.'}); return
+                self.send({'message':'Search order saved for all agents; it applies to their next search, no restart.'}); return
             if self.path=='/api/restart':
                 selected=value.get('agent','all')
-                if selected not in ('all',)+AGENTS:raise ValueError('Unknown agent')
-                names=AGENTS if selected=='all' else (selected,)
+                if selected not in ('all',)+roster.agents():raise ValueError('Unknown agent')
+                names=roster.agents() if selected=='all' else (selected,)
                 # A restart is a flag (2026-10-09): the agent finishes queued work, exits, and the supervisor restarts it.
                 from tabularium.ops.agent_control import request_restart
                 request_restart(names)
@@ -412,10 +469,10 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path=='/api/task':
                 action=value.get('action')
                 if action not in ('cancel','resume'):raise ValueError('Unsupported task action')
-                name=value.get('agent','coordinator')
+                name=value.get('agent') or primary().name
                 store=task_store(name)
                 health=read_json(ROOT/name/'task_state/health.json')
-                if time.time()-health.get('last_progress',0)>150:raise ValueError(name.title()+' is offline; start the agent before changing tasks.')
+                if time.time()-health.get('last_progress',0)>150:raise ValueError(roster.role(name).display+' is offline; start the agent before changing tasks.')
                 task=store.get(int(value['task']))
                 if action=='resume' and task['status'] not in ('failed','interrupted','cancelled'):
                     raise ValueError('Only stopped, failed or cancelled tasks can be resumed.')

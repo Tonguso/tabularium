@@ -19,5 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:] = [p for p in sys.path if not ((Path(p or ".") / "agent_core").is_dir() or (Path(p or ".") / "engine.py").is_file())]
 sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("TABULARIUM_HOME", str(ROOT))
+# The suite's own cast (tests/roster.json): the agents the tests name, whatever the home the suite runs in holds.
+os.environ.setdefault("TABULARIUM_ROSTER", str(ROOT / "tests" / "roster.json"))
 # Child interpreters the tests start (workers, smoke loads) import the same package and the test helpers.
 os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), str(ROOT), *[p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]])

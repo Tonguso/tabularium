@@ -5,7 +5,7 @@ from unittest.mock import patch, MagicMock
 import tempfile
 import unittest
 from pathlib import Path
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from agent_harness import make_agent
 
 
@@ -18,7 +18,7 @@ class CompletionFeedback(unittest.TestCase):
     def test_provider_repair(self):
         from tabularium.models import subscription_runtime as bridge
         import claude_agent_sdk as sdk
-        for name in AGENTS:
+        for name in roster.agents():
             for route in ('openai', 'anthropic', 'claude'):
                 root = self.root / (name + route)
                 root.mkdir()

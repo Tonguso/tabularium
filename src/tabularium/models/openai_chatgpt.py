@@ -5,7 +5,7 @@ interactive and must be initiated on the PC running the agent.
 
 One ChatGPTPlan per agent: the store, its lock and the names shown during sign-in are that agent's own. Until
 2026-10-14 they were module globals set by whichever agent imported the module first; the locks were bound before
-any agent set them, so all four agents locked %LOCALAPPDATA%\\Agent\\..., and the dashboard's per-agent status read
+any agent set them, so every agent locked %LOCALAPPDATA%\\Agent\\..., and the dashboard's per-agent status read
 failed silently.
 """
 from __future__ import annotations

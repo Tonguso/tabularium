@@ -9,10 +9,10 @@ import subprocess
 import tempfile
 
 from tabularium.core.agent_runtime import atomic_json
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 
 WORKTREE_ENV = "AGENT_WORKTREE_MAP"
-RESERVED_DIRS = frozenset(AGENTS) | {"dashboard", "logs", ".release"}
+RUNTIME_DIRS = frozenset({"dashboard", "logs", ".release"})     # with the agents' own folders: never a worktree's repository
 
 
 def _sha_or_none(path: Path):
@@ -46,7 +46,7 @@ def find_git_repo(paths, home_dir: Path | None = None) -> Path | None:
         top = Path(res.stdout.strip()).resolve()
         if home_resolved and top == home_resolved:
             return None
-        if home_resolved and any(top == (home_resolved / d).resolve() for d in RESERVED_DIRS):
+        if home_resolved and any(top == (home_resolved / d).resolve() for d in RUNTIME_DIRS | set(roster.agents())):
             return None
         head = _git(top, "rev-parse", "--verify", "HEAD")
         if head.returncode != 0:

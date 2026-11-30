@@ -62,9 +62,9 @@ class Fixtures(unittest.TestCase):
             self.assertIsNone(trials.scripted(agent, "execute_command", {"command": "x"}))
 
     def test_every_learning_role_carries_the_one_lesson_guidance_and_the_private_role_does_not(self):
-        from tabularium.core.roster import ROLES
+        from tabularium.core import roster
         with tempfile.TemporaryDirectory() as tmp:
-            for slot, role in ROLES.items():
+            for slot, role in [(agent.name, agent) for agent in roster.current().agents]:
                 root = Path(tmp) / slot; root.mkdir()
                 with contextlib.redirect_stdout(io.StringIO()):
                     agent = make_agent(slot, root)

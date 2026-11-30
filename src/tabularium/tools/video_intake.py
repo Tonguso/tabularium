@@ -16,8 +16,8 @@ import subprocess
 import tempfile
 import time
 
-AGENT_DIR = _home()/'coordinator'
-VIDEO_DIR = AGENT_DIR / "media" / "videos"
+from tabularium.core import roster
+
 MAX_BYTES = 20 * 1024 * 1024          # Telegram cloud Bot API download cap
 TOTAL_SECONDS = 600                   # whole job bound
 FRAME_WIDTH = 768
@@ -31,10 +31,22 @@ _FFMPEG_FALLBACK = (r"C:\Users\owner\AppData\Local\Microsoft\WinGet\Packages"
                     r"\ffmpeg-9.0.2-full_build\bin\ffmpeg.exe")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-TOO_BIG_NOTE = ("[Alex sent a video over Telegram's 20 MB limit for bots, so it could not be downloaded. It would get "
+_TOO_BIG_NOTE = ("[{owner} sent a video over Telegram's 20 MB limit for bots, so it could not be downloaded. It would get "
                 "through saved to D: or P:\\ with the path sent, or compressed.]")
 _MIME_EXT = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm",
              "video/x-matroska": ".mkv", "video/x-msvideo": ".avi", "video/mpeg": ".mpg"}
+
+
+def video_dir():
+    """Where videos are kept: in the folder of this installation's coordinator, who receives them."""
+    return _home() / roster.role_of("coordinator").name / "media" / "videos"
+
+
+def __getattr__(name):
+    """TOO_BIG_NOTE names the owner, so it is filled from the roster when it is read."""
+    if name == "TOO_BIG_NOTE":
+        return roster.fill(_TOO_BIG_NOTE)
+    raise AttributeError(name)
 
 
 class TooBig(Exception):
@@ -69,15 +81,15 @@ def too_big(size):
     return bool(size) and size > MAX_BYTES
 
 
-def target_path(ref, sent=None, directory=VIDEO_DIR):
+def target_path(ref, sent=None, directory=None):
     name = getattr(ref, "file_name", None) or ""
     ext = Path(name).suffix.lower() or _MIME_EXT.get((getattr(ref, "mime_type", None) or "").lower(), ".mp4")
     day = datetime.fromtimestamp(sent) if sent else datetime.now()
     ident = re.sub(r"[^A-Za-z0-9_-]", "_", getattr(ref, "file_unique_id", None) or ref.file_id)
-    return Path(directory) / f"{day:%Y-%m-%d}_{ident}{ext}"
+    return Path(directory or video_dir()) / f"{day:%Y-%m-%d}_{ident}{ext}"
 
 
-def download(bot, ref, sent=None, directory=VIDEO_DIR):
+def download(bot, ref, sent=None, directory=None):
     """Size check before get_file; Telegram's own 'file is too big' also maps to TooBig."""
     if too_big(getattr(ref, "file_size", None)):
         raise TooBig()
@@ -214,7 +226,7 @@ def transcribe(path, deadline, ffmpeg, python=MEDIA_PYTHON):
     threads = max(1, min(8, (os.cpu_count() or 4) // 2))
     env = {**os.environ, "OMP_NUM_THREADS": str(threads), "MKL_NUM_THREADS": str(threads),
            "OPENBLAS_NUM_THREADS": str(threads), "PYTHONIOENCODING": "utf-8"}
-    with tempfile.TemporaryDirectory(prefix="coordinator_video_") as work:
+    with tempfile.TemporaryDirectory(prefix="video_") as work:
         wav, result = Path(work) / "audio.wav", Path(work) / "transcript.json"
         out = _run([ffmpeg, "-hide_banner", "-nostdin", "-y", "-i", str(path), "-vn", "-ac", "1",
                     "-ar", "16000", str(wav)], deadline, 120)
@@ -249,8 +261,8 @@ def stamp(seconds):
 
 
 def describe(result, caption=""):
-    """Text block for Cato's turn."""
-    lines = [f"[Alex sent a video: {result['path']}]"]
+    """Text block for the coordinator's turn."""
+    lines = [f"[{roster.owner()} sent a video: {result['path']}]"]
     if caption:
         lines.append(f"Caption: {caption}")
     lines.append(f"Duration: {result['duration']:.1f} s")

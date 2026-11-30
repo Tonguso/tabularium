@@ -118,7 +118,7 @@ class Run(unittest.TestCase):
         self.assertIsNone(rx.latest(agent_root, 0, record['time'] - 1))
         week = scorecard.agent_week(self.base, 'coordinator', record['time'] - 5, record['time'] + 5)
         self.assertEqual(week['review_exam']['caught'], 8)
-        report = {'weeks': [{'label': 'w', 'agents': {n: week for n in scorecard.AGENTS}}]}
+        report = {'weeks': [{'label': 'w', 'agents': {n: week for n in scorecard.roster.agents()}}]}
         self.assertIn('8/9 / 0/9', scorecard.table(report))
 
 

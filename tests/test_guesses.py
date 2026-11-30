@@ -3,12 +3,12 @@ import sys, tempfile, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 from tabularium.records import background_runtime as rt
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.delegation import delegation_contract as dc
 class FirstCheckpoint(unittest.TestCase):
     def store(self, tmp, agent):
         folder = Path(tmp) / agent; folder.mkdir()
-        store = rt.TaskStore(folder, ROLES[agent])
+        store = rt.TaskStore(folder, roster.role(agent))
         with store.db() as db:
             db.execute("INSERT INTO tasks(id,chat,request,status,created,updated) VALUES (1,1,'r','running',0,0)")
         store.directory(1).mkdir(parents=True, exist_ok=True)

@@ -92,7 +92,7 @@ class SkillCatalogue:
 
     def skills_prompt_block(self) -> str:
         """Layer 1 — what goes into the system prompt: the full body of every ALWAYS_SKILLS skill (a method the agent must
-        follow in every conversation is standing instruction, not something to remember to load; Tacitus, 2026-10-09),
+        follow in every conversation is standing instruction, not something to remember to load; the private agent, 2026-10-09),
         then the catalogue of the rest."""
         sk = self.discover_skills()
         if not sk:

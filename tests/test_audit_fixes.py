@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from agent_harness import make_agent
 from tabularium.agents.private import PRIVATE_ALLOWED_TOOLS
 from tabularium.core import reply_envelope
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.learning import correction_eval as ce
 from tabularium.learning import learning
 from tabularium.memory import memory_exam as me
@@ -41,7 +41,7 @@ version: "1.0.0"
 class MetaLaneRouting(unittest.TestCase):
     def test_evaluation_calibration_and_trial_prep_use_the_meta_lane(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = TaskStore(tmp, role=ROLES["coordinator"])
+            store = TaskStore(tmp, role=roster.role("coordinator"))
             self.assertTrue(meta("[Evaluation abc/0] Check output"))
             self.assertTrue(meta("[Calibration abc/floor-0] Check output"))
             self.assertTrue(meta("[Skill trial prep lesson-123] Fill case"))
@@ -107,7 +107,7 @@ class FailedCheckRemovesLedgerEntry(unittest.TestCase):
 class UnifiedForegroundBounce(unittest.TestCase):
     def test_foreground_bounce_catches_strong_language_and_decision_mismatch(self):
         with tempfile.TemporaryDirectory() as tmp:
-            store = TaskStore(tmp, role=ROLES["coordinator"])
+            store = TaskStore(tmp, role=roster.role("coordinator"))
             agent = SimpleNamespace(
                 BACKGROUND_TASK_ID="",
                 _background=store,

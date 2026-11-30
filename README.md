@@ -32,11 +32,14 @@ cd tabularium
 python -m venv .venv && .venv\Scripts\activate
 pip install -r requirements.txt && pip install -e . --no-deps
 mkdir %USERPROFILE%\agents && cd %USERPROFILE%\agents
-tabularium init coordinator
+tabularium init coordinator --name Portia --owner Sam
 ```
 
-`init` writes the agent's folder (`coordinator\SKILL.md`, `memory.md`, `agent.toml`, `routing.json`) and the installation's
-`.env` and `POLICY.md` into the current folder, the *home* of this installation. Then:
+`init` asks for anything you leave out. It adds the agent to the home's `roster.json` (who your agents are: each one's
+key, role, name, title and picture, and what they call you), writes the agent's folder (`coordinator\SKILL.md`,
+`memory.md`, `agent.toml`, `routing.json`; `--key portia` names the folder) and the installation's `.env` and
+`POLICY.md` into the current folder, the *home* of this installation. The dashboard and every prompt show the agents
+in that roster and no others. Then:
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and get your own Telegram user id (message
    [@userinfobot](https://t.me/userinfobot)). Open `.env` and fill in `OWNER_TELEGRAM_USER_ID`,
@@ -104,7 +107,8 @@ The roster is one table in `src/tabularium/core/roster.py`; each slot names the 
 | `engineer` | `engineer/` | `agents/engineer.py` | Builds and tests artifacts on the machine for the coordinator | `ENGINEER_TELEGRAM_BOT_TOKEN` |
 | `private` | `private/` | `agents/private.py` | Personal matters in confidence: no shell, no delegation, no learning loop | `PRIVATE_TELEGRAM_BOT_TOKEN` |
 
-`tabularium init <slot>` writes each folder; each needs its own bot token. With more than one agent, run them under
+`tabularium init <role> --name <name>` adds each agent to the roster and writes its folder; each needs its own bot token
+(`<KEY>_TELEGRAM_BOT_TOKEN`, where KEY is its key in `roster.json`; the coordinator uses `TELEGRAM_BOT_TOKEN`). One agent fills a role. With more than one agent, run them under
 the supervisor instead of by hand: `tabularium supervisor` starts every configured agent and the dashboard, restarts
 a crashed one, and runs the test gate before a release (`tabularium restart`). On Windows, register it to start at
 logon with Task Scheduler, task name `AgentsSupervisor`, action `pythonw -m tabularium supervisor` in the home

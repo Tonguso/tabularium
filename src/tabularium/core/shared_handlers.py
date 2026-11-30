@@ -1,9 +1,10 @@
-"""Behaviour shared by all four agents, as methods on the runtime (2026-10-11, finishing the AgentRuntime refactor).
+"""Behaviour shared by every agent, as methods on the runtime (2026-10-11, finishing the AgentRuntime refactor).
 
-These 21 functions were identical in coordinator/private/librarian/engineer telegram.py apart from the agent's name; each
+These 21 functions were identical in each agent's own telegram.py apart from the agent's name; each
 agent file now keeps only its tools, prompt and configuration. The handlers are registered with the bot in each
 telegram.py (one line each) because the bot and inbox objects are created there. Any name they need from the agent
 (AGENT_DIR, MEMORY_FILE, OPENAI_REASONING_EFFORT, bot, _inbox, ...) is an attribute AgentApp sets in its constructor."""
+from tabularium.core import roster
 from tabularium.core import reply_envelope
 from tabularium.core.outcome import Failed
 from tabularium.core.wire_budget import IMAGE_ENCODED_CAP, encoded_size
@@ -25,7 +26,7 @@ class FileTooBig(Exception):
     """An incoming file Telegram will not let a bot download. str(exc) is the note the agent gets about his message;
     the inbox runs a turn on it, so the agent tells him in its own words (2026-11-19).
 
-    2026-10-26: a 20.4 MB screenshot sent "as file" failed twice as "Task #2163 stopped with an error", and Cato
+    2026-10-26: a 20.4 MB screenshot sent "as file" failed twice as "Task #2163 stopped with an error", and the coordinator
     guessed at the cause. The size is known before the download, so the gate is one place for every incoming file
     and the notice names the size and the limit; videos keep their own larger handling."""
 
@@ -38,7 +39,7 @@ class SharedHandlers:
             return attachment_path(self.AGENT_DIR, ref.attachment).read_bytes()
         size = getattr(ref, "file_size", None) or 0
         name = getattr(ref, "file_name", None) or what
-        notice = (f"[Alex sent {name}, {size / 1048576:.1f} MB. Telegram lets a bot download at most 20 MB, so it could "
+        notice = (f"[{roster.owner()} sent {name}, {size / 1048576:.1f} MB. Telegram lets a bot download at most 20 MB, so it could "
                   "not be read. It would get through as a photo, which Telegram compresses, or as a smaller file.]")
         if size > TELEGRAM_FILE_CAP:
             raise FileTooBig(notice)
@@ -50,10 +51,10 @@ class SharedHandlers:
             raise
 
     def _language_hint(self, text: str) -> str:
-        """A per-turn factual note about which language Alex just used.
+        """A per-turn factual note about which language the owner just used.
 
-        Without this, Cato pattern-matches his OWN recent replies — if the last 30 messages are
-        mostly his Chinese, he keeps writing Chinese even when Alex switches to English. In-context
+        Without this, the coordinator pattern-matches his OWN recent replies — if the last 30 messages are
+        mostly his Chinese, he keeps writing Chinese even when the owner switches to English. In-context
         examples outweigh system-prompt rules, so the correction has to arrive with the new message.
         """
         pass  # state belongs to the runtime
@@ -62,9 +63,9 @@ class SharedHandlers:
         if len(t) >= 3:
             frac = len(self._CJK.findall(t)) / max(len(t), 1)
             if frac == 0:
-                hint = "\n\n[Alex wrote this in English. Reply in English, regardless of what language your previous replies were in.]"
+                hint = f"\n\n[{roster.owner()} wrote this in English. Reply in English, regardless of what language your previous replies were in.]"
             elif frac > 0.15:
-                hint = "\n\n[Alex wrote this in Chinese. Reply in 简体中文 (never 繁體).]"
+                hint = f"\n\n[{roster.owner()} wrote this in Chinese. Reply in 简体中文 (never 繁體).]"
         # A bare "?" or "ok" carries no language. Without a hint the reply is anchored by nothing
         # -- on 2026-09-20 a lone "？" after a truncated turn came back in RUSSIAN. Carry the last
         # known language forward instead of sending nothing.
@@ -151,7 +152,7 @@ class SharedHandlers:
         whose tool_use has no matching tool_result, which the API rejects with a 400.
 
         This used to TRUNCATE at the orphan — which silently discarded every LATER message,
-        so Cato went permanently blind to everything Alex said afterwards. Instead we now
+        so the coordinator went permanently blind to everything the owner said afterwards. Instead we now
         insert a synthetic tool_result for the missing IDs, preserving the whole conversation.
         """
         # Pass 1 — drop tool_result blocks whose tool_use isn't in the immediately preceding
@@ -215,9 +216,9 @@ class SharedHandlers:
         """Local datetime tag injected into every user message. Includes the weekday -- models
         can't reliably derive day-of-week from a date.
 
-        `sent` is the Telegram message (or its unix `date`). When Alex sent it well before Cato
+        `sent` is the Telegram message (or its unix `date`). When the owner sent it well before the coordinator
         got it -- the PC was asleep, offline or restarting, so Telegram held it -- the tag says so.
-        Without this Cato sees only his own receive time, and once told Alex a three-hour wait
+        Without this the coordinator sees only his own receive time, and once told the owner a three-hour wait
         was "three minutes", disputing something he had no way to see.
         """
         now = datetime.now()
@@ -232,7 +233,7 @@ class SharedHandlers:
         mins = int(late // 60)
         wait = f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins}m"
         when = sent_at.strftime("%H:%M" if sent_at.date() == now.date() else "%Y-%m-%d %A %H:%M")
-        return (f"{stamp} [Alex SENT this at {when} — you are only receiving it now, {wait} "
+        return (f"{stamp} [{roster.owner()} SENT this at {when} — you are only receiving it now, {wait} "
                 f"later. You weren't receiving messages in between (computer asleep, offline or "
                 f"restarting). If he mentions the wait, acknowledge it; don't dispute it. For "
                 f"anything date-sensitive, like a daily log, use the time he sent it.]")
@@ -248,7 +249,7 @@ class SharedHandlers:
             want_voice = False
         elif mode == "on":
             want_voice = True
-        else:  # auto — Cato decides per content
+        else:  # auto — the coordinator decides per content
             want_voice = (modality == "voice")
         if want_voice and self._speak(chat_id, clean):
             return
@@ -325,17 +326,17 @@ class SharedHandlers:
         if action == "status":
             self.bot.send_message(chat_id, self._chatgpt_plan.status())
         elif action == "connect":
-            self.bot.send_message(chat_id, "Opening ChatGPT sign-in on the computer running Cato. Finish the browser steps there.")
+            self.bot.send_message(chat_id, f"Opening ChatGPT sign-in on the computer running {self.config.display}. Finish the browser steps there.")
 
             def finish_sign_in():
                 try:
                     email, enabled = self._chatgpt_plan.connect()
                     if enabled:
-                        text = (f"Connected ChatGPT account {email}. Cato will use your ChatGPT plan first, "
+                        text = (f"Connected ChatGPT account {email}. {self.config.display} will use your ChatGPT plan first, "
                                 "then fall back to GPT-6.1 API only when OpenAI reports the plan usage limit is reached.")
                     else:
                         text = (f"Signed in as {email}, but ChatGPT plan usage was not granted. "
-                                "Cato will keep using the GPT-6.1 API. Free accounts are not eligible for plan usage; "
+                                f"{self.config.display} will keep using the GPT-6.1 API. Free accounts are not eligible for plan usage; "
                                 "Plus or Pro is required.")
                     self.bot.send_message(chat_id, text)
                 except Exception as e:
@@ -346,12 +347,12 @@ class SharedHandlers:
         elif action == "disconnect":
             try:
                 self._chatgpt_plan.disconnect()
-                self.bot.send_message(chat_id, "ChatGPT connection removed. Cato will use the GPT-6.1 API.")
+                self.bot.send_message(chat_id, f"ChatGPT connection removed. {self.config.display} will use the GPT-6.1 API.")
             except Exception as e:
                 self.bot.send_message(chat_id, f"Could not remove the ChatGPT connection: {e}")
         elif action == "resume":
             if self._chatgpt_plan.resume_plan():
-                self.bot.send_message(chat_id, "ChatGPT plan retries are enabled. Cato will try the plan first on his next turn.")
+                self.bot.send_message(chat_id, f"ChatGPT plan retries are enabled. {self.config.display} will try the plan first on his next turn.")
             else:
                 self.bot.send_message(chat_id, "No ChatGPT plan-usage connection is enabled. Use /openai connect.")
         else:
@@ -377,7 +378,7 @@ class SharedHandlers:
             try:
                 result = video_intake.process_video(path)
             except video_intake.VideoError as e:
-                self._run_note_turn(message.chat.id, message, f"[Alex sent a video, but it could not be processed ({e}). "
+                self._run_note_turn(message.chat.id, message, f"[{roster.owner()} sent a video, but it could not be processed ({e}). "
                                                               "It is saved; a shorter MP4 clip would get through.]")
                 return
             picks = [result['sheet']] + [p for _, p in video_intake.pick_attachments(result['frames'])]
@@ -421,7 +422,7 @@ class SharedHandlers:
         self.bot.send_message(chat_id, f"Memory reloaded into current session. Model: {cur}")
 
     def handle_skills_cmd(self, message):
-        """/skills — list installed skills. /skills <name> — tell Cato to use one now."""
+        """/skills — list installed skills. /skills <name> — tell the coordinator to use one now."""
         chat_id = message.chat.id
         parts = message.text.strip().split(maxsplit=1)
         sk = self.discover_skills()
@@ -437,14 +438,14 @@ class SharedHandlers:
         if want not in sk:
             self.bot.send_message(chat_id, f"No skill '{want}'. Installed: {', '.join(sk)}")
             return
-        # Inject as a normal user turn so Cato loads and applies it.
+        # Inject as a normal user turn so the coordinator loads and applies it.
         self.ensure_initialised(chat_id)
         lock = self.get_chat_lock(chat_id)
         lock.acquire()
         try:
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content":
-                             f"{self._ts()} [Alex asked you to use the '{want}' skill. Call the skill tool "
+                             f"{self._ts()} [{roster.owner()} asked you to use the '{want}' skill. Call the skill tool "
                              f"to load it, then follow it.]"})
             self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
@@ -475,7 +476,7 @@ class SharedHandlers:
         self.ensure_initialised(chat_id)
 
         if not self.OPENAI_API_KEY:
-            self._run_note_turn(chat_id, message, "[Alex sent a voice message, but it could not be transcribed: "
+            self._run_note_turn(chat_id, message, f"[{roster.owner()} sent a voice message, but it could not be transcribed: "
                                                   "transcription needs OPENAI_API_KEY in .env, and none is set.]")
             return
         downloaded = self.fetch_file(message.voice, "That voice message")
@@ -490,24 +491,24 @@ class SharedHandlers:
             )
             text = self._clean_transcript(transcript.text)
         except Exception as e:
-            self._run_note_turn(chat_id, message, f"[Alex sent a voice message, but transcribing it failed ({type(e).__name__}: {e}).]")
+            self._run_note_turn(chat_id, message, f"[{roster.owner()} sent a voice message, but transcribing it failed ({type(e).__name__}: {e}).]")
             return
         if not text:
-            self._run_note_turn(chat_id, message, "[Alex sent a voice message, but no words could be made out in it.]")
+            self._run_note_turn(chat_id, message, f"[{roster.owner()} sent a voice message, but no words could be made out in it.]")
             return
 
         lock = self.get_chat_lock(chat_id)
         lock.acquire()
         try:
             self._inbox.local.turn_messages = [(message.message_id, text)]
-            # Keep transcription internal; Alex does not want a text echo.
+            # Keep transcription internal; the owner does not want a text echo.
 
             messages = self.conversations[chat_id]
             reply_note, reply_image = self._reply_context(message)
             caption = getattr(message, 'caption', None) or ''
             voice_text = f"{self._ts(message)} {reply_note}{text}{self.VOICE_REPLY_HINT}"
             if caption:
-                voice_text += f"\nAlex's note: {caption}"
+                voice_text += f"\n{roster.owner()}'s note: {caption}"
             messages.append({"role": "user", "content": [reply_image, {"type": "text", "text": voice_text}]
                              if reply_image else voice_text})
             if self._inbox.destination(chat_id) != 'dashboard':
@@ -553,10 +554,10 @@ class SharedHandlers:
                 image.close()
 
     def tool_view_image(self, path: str):
-        """Load a local image so Cato can actually SEE it.
+        """Load a local image so the coordinator can actually SEE it.
 
         Returns tool_result content blocks (image + text) rather than a string. The API accepts
-        a block list here, so it flows through the loop unchanged. Without this Cato is blind to
+        a block list here, so it flows through the loop unchanged. Without this the coordinator is blind to
         anything he renders himself -- he can build a deck or a chart but never look at it.
         """
         p = Path(path)

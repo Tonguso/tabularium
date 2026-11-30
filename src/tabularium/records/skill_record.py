@@ -1,9 +1,9 @@
 """An agent's track record with a skill, shown when it loads the skill (2026-10-21).
 
-Lessons record what went wrong; nothing recorded what went right. On 2026-10-03 Cato designed a brand logo with
-the logo-designer skill (SVG through build_logo_*.py scripts, six rounds of Alex's feedback). On 2026-10-21 he
-loaded the same skill for another logo, used an image model instead, and was blocked twice. Alex: [quote removed] Now every skill load comes with the agent's three most recent uses of that skill:
-when, what the work was, what it produced, how it ended, and Alex's next message. Built from the agent's own tool
+Lessons record what went wrong; nothing recorded what went right. On 2026-10-03 the coordinator designed a brand logo with
+the logo-designer skill (SVG through build_logo_*.py scripts, six rounds of the owner's feedback). On 2026-10-21 he
+loaded the same skill for another logo, used an image model instead, and was blocked twice. The owner: [quote removed] Now every skill load comes with the agent's three most recent uses of that skill:
+when, what the work was, what it produced, how it ended, and the owner's next message. Built from the agent's own tool
 receipts; no model call. About 250 tokens per load.
 
 Every load is noted in <agent>/task_state/skill_uses.sqlite3 as it happens; backfill() indexes the past once from the
@@ -17,6 +17,8 @@ import zipfile
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+
+from tabularium.core import roster
 
 LIMIT = 3
 PRODUCED_TOOLS = {"write_file", "edit_file"}
@@ -142,7 +144,7 @@ def _short(text, n):
 
 
 def _next_owner_message(agent_dir, chat, after):
-    """Alex's first message after `after` (epoch), within three days: his reaction, or the next thing he raised."""
+    """The owner's first message after `after` (epoch), within three days: his reaction, or the next thing he raised."""
     path = Path(agent_dir) / "task_state" / "conversation_recall.sqlite3"
     if not path.exists() or not chat:
         return ""
@@ -152,7 +154,7 @@ def _next_owner_message(agent_dir, chat, after):
         row = db.execute("SELECT text FROM messages WHERE chat=? AND speaker='user' AND said_at>? AND said_at<? "
                          "ORDER BY said_at, id LIMIT 1", (str(chat), since, until)).fetchone()
     text = re.sub(r"^\[[^\]]*\]\s*", "", row[0]) if row else ""          # drop the timestamp prefix
-    text = re.sub(r"^\[Alex is replying[^\]]*\]\s*", "", text)
+    text = re.sub(r"^\[" + re.escape(roster.owner()) + r" is replying[^\]]*\]\s*", "", text)
     return _short(text, 90)
 
 
@@ -213,7 +215,7 @@ def record(agent_dir, skill, chat, scope, ref, store=None, inbox=None, limit=LIM
         if status:
             line += f" — {status}"
         if reaction:
-            line += f". Alex's next message: \"{reaction}\""
+            line += f". {roster.owner()}'s next message: \"{reaction}\""
         lines.append(line)
     return ("\n\n## Your earlier work with this skill\n"
             "What you did before and how it went. Reuse a method that worked before inventing a new one.\n"

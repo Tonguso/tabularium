@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from tabularium.core.agent_runtime import atomic_json
+from tabularium.core import roster
 from tabularium.memory.memory_store import memory_lock
 
 CHECKS_ROOT_ENV = "AGENT_SKILL_CHECKS_ROOT"
@@ -158,7 +159,7 @@ class EmailReceipts:
         payload = dict(payload, attachment_hashes=[hashlib.sha256(p.read_bytes()).hexdigest() for p in paths])
         receipt, fresh = self.claim(payload, resend)
         if not fresh:
-            return dict(receipt, replay="Not sent again. An intentional duplicate requires resend=true and Alex's explicit request.")
+            return dict(receipt, replay="Not sent again. An intentional duplicate requires resend=true and " + roster.owner() + "'s explicit request.")
         # Persist uncertainty before crossing the external-effect boundary.
         self.save(receipt, status="send_outcome_unknown")
         try:

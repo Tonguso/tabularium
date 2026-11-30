@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 from agent_harness import load_agent
 from tabularium import cli
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.models import provider_routing
 from tabularium.ops import agent_control, release, supervisor
 
@@ -215,10 +215,10 @@ class Gate(unittest.TestCase):
         with patch.object(supervisor, "ROOT", root), patch.object(release, "identity", return_value=target), \
                 patch.object(release, "uncommitted", return_value=[]):
             agent_control.request_restart(root=root)
-            supervisor.release_step([supervisor.Child(n) for n in AGENTS + ("dashboard",)], None,
+            supervisor.release_step([supervisor.Child(n) for n in roster.agents() + ("dashboard",)], None,
                                     lambda *a: submitted.append(a) or Future())
         self.assertEqual(submitted[0][0], release.certify)
-        self.assertEqual(submitted[0][3], list(AGENTS))
+        self.assertEqual(submitted[0][3], list(roster.agents()))
 
     def test_a_failed_probe_leaves_nothing_drained(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
@@ -234,7 +234,7 @@ class Gate(unittest.TestCase):
         with patch.object(supervisor, "ROOT", root), patch.object(release, "identity", return_value=target), \
                 patch.object(release, "uncommitted", return_value=[]):
             agent_control.request_restart(root=root)
-            children = [supervisor.Child(n) for n in AGENTS + ("dashboard",)]
+            children = [supervisor.Child(n) for n in roster.agents() + ("dashboard",)]
             job = supervisor.release_step(children, None, lambda *a: future)
             supervisor.release_step(children, job, lambda *a: future)
             record = supervisor.read_json(root / "dashboard/restart_status.json")

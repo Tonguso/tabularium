@@ -12,7 +12,7 @@ from unittest.mock import patch
 from agent_harness import make_agent, put
 from tabularium.core.session_lifecycle import SessionLimit, continue_turn
 from tabularium.records.worker_lease import WorkerLease
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.core.turn_loop import run, Exchange
 from tabularium.records.background_runtime import TaskStore, worker
 from tabularium.models import subscription_runtime as bridge
@@ -28,7 +28,7 @@ class SessionLifecycle(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     def test_sdk_limit_forms_continue_on_all_agents_without_replaying_tool(self):
-        for name in ROLES:
+        for name in roster.agents():
             for throws in (False, True):
                 (self.root / (name + str(throws))).mkdir()
                 agent = make_agent(name, self.root / (name + str(throws)))
@@ -141,7 +141,7 @@ class Ownership(unittest.TestCase):
             self.fail('stale writer accepted')
         except RuntimeError:
             pass
-        worker(first,self.root,ROLES['coordinator'],row['attempt'])
+        worker(first,self.root,roster.role('coordinator'),row['attempt'])
         self.assertEqual(restarted.get(first)['status'],'starting')
         self.assertEqual(restarted.get(first)['attempt'],replacement['attempt'])
 

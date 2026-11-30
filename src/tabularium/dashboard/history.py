@@ -4,9 +4,12 @@ from pathlib import Path
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import json, sqlite3, re
+from tabularium.core import roster
 ROOT=_home()
 STAMP=re.compile(r'^\[(\d{4}-\d{2}-\d{2})\s+(?:[A-Za-z]+\s+)?(\d{2}:\d{2})(?::\d{2})?[^\]]*\]\s*')
-INTERNAL=('[Session started:', '[Local recovery record]', '[Background scope update', '[System:', 'Core memory loaded.', '[Alex asked you to use', '[Background task')
+def internal():
+    """Openings of runtime notes kept in the saved conversation: not the owner's words, left out of the history."""
+    return ('[Session started:', '[Local recovery record]', '[Background scope update', '[System:', 'Core memory loaded.', '['+roster.owner()+' asked you to use', '[Background task')
 NOTE='Locally retained text, not a complete Telegram export. System prompts, tool results, hidden reasoning and media files are excluded. Assistant timestamps may be associated user-turn times, not actual delivery times. Older messages may no longer be retained.'
 
 
@@ -21,7 +24,7 @@ def text_only(content):
 
 
 def history(agent,chat,date_from='',date_to='',search=''):
-    if agent not in ('coordinator','private','librarian'):raise ValueError('Unknown agent')
+    if agent not in roster.agents():raise ValueError('Unknown agent')
     for value in (date_from,date_to):
         if value:datetime.strptime(value,'%Y-%m-%d')
     if date_from and date_to and date_from>date_to:raise ValueError('Start date must be before end date')
@@ -50,13 +53,13 @@ def history(agent,chat,date_from='',date_to='',search=''):
                 match=STAMP.match(text)
                 if role=='user':associated=match[1]+'T'+match[2] if match else ''
                 rows.append(dict(role=role,time=associated,time_kind='user turn timestamp' if role=='user' else 'associated user turn; reply time unknown',text=text,source='retained conversation'))
-    unique=[];seen=set()
+    unique=[];seen=set();INTERNAL=internal()
     for row in rows:
         raw=row['text'].strip()
         if not raw or raw.startswith(INTERNAL):continue
         body=STAMP.sub('',raw).strip()
         if body.startswith(INTERNAL):continue
-        body=re.split(r'\n\n\[(?:Silent checkpoint|Alex wrote|Background work|Available images)',body,maxsplit=1)[0].strip()
+        body=re.split(r'\n\n\[(?:Silent checkpoint|'+re.escape(roster.owner())+r' wrote|Background work|Available images)',body,maxsplit=1)[0].strip()
         if not body:continue
         # Normalize timezone-bearing archive timestamps to local minute for duplicate matching.
         stamp=row['time']
@@ -80,8 +83,9 @@ def history(agent,chat,date_from='',date_to='',search=''):
 def export(data,format):
     if format=='json':return json.dumps(data,ensure_ascii=False,indent=2).encode('utf-8'),'application/json'
     if format!='md':raise ValueError('Choose Markdown or JSON')
-    lines=['# '+data['agent'].title()+' — locally retained conversation history','',data['note'],'']
+    name=roster.role(data['agent']).display
+    lines=['# '+name+' — locally retained conversation history','',data['note'],'']
     for row in data['messages']:
-        speaker='Alex' if row['role']=='user' else data['agent'].title()
+        speaker=roster.owner() if row['role']=='user' else name
         lines.extend(['## '+speaker+' · '+(row['time'] or 'Time unknown'),row['time_kind'],'',row['text'],''])
     return '\n'.join(lines).encode('utf-8'),'text/markdown; charset=utf-8'

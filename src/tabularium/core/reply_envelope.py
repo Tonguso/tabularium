@@ -1,7 +1,7 @@
 """The reply is a declared field, on every model route (2026-10-12).
 
-A turn used to end with "whatever text the model produced last", and that text was sent to Alex. At 19:27 on
-2026-10-12 Cato's last text was his working notes, in English, and Alex received them. Nothing in the design said
+A turn used to end with "whatever text the model produced last", and that text was sent to the owner. At 19:27 on
+2026-10-12 the coordinator's last text was his working notes, in English, and the owner received them. Nothing in the design said
 which text was the message; any check added afterwards would have been a guess about the text.
 
 Now every route asks the model for a structured final answer with one field, `reply`, using each provider's native
@@ -12,15 +12,21 @@ without a valid field stops with an error rather than sending something else.
 2026-10-15: the answer also declares its `modality`. Until then a voice reply began with a [[VOICE]] tag that the
 runtime regex-stripped from the reply, from history and from every outgoing message. The delivered text is a Reply,
 a str that carries the modality and whether the turn completed (False when the runtime ended it: step limit, cut-off).
+
+The schema and two of the fixed notes name the owner. They are written with the {owner} token (_SCHEMA, _NOTES) and
+read under their public names, SCHEMA, CLAUDE_SDK_OUTPUT_FORMAT, ANTHROPIC_OUTPUT_CONFIG, OPENAI_TEXT,
+UNBACKED_PROMISE and DEAD_END, through the module's __getattr__, which fills them from the roster at that moment.
 """
 import json
 
-SCHEMA = {
+from tabularium.core import roster
+
+_SCHEMA = {
     "type": "object",
     "properties": {
         "reply": {
             "type": "string",
-            "description": ("The complete message Alex will read, and nothing else: no notes to yourself, no "
+            "description": ("The complete message {owner} will read, and nothing else: no notes to yourself, no "
                             "working, no commentary about tools or checks. Follow the conversation's language "
                             "and formatting rules. Only this field is delivered."),
         },
@@ -34,7 +40,7 @@ SCHEMA = {
             "type": "string",
             "enum": ["none", "started", "awaiting_go"],
             "description": ("What this reply does about further work. started: a background task was created in this "
-                            "turn. awaiting_go: you propose work and ask Alex to confirm before starting it. none: "
+                            "turn. awaiting_go: you propose work and ask {owner} to confirm before starting it. none: "
                             "no work is promised. Never write that you will do something unless this is started or "
                             "awaiting_go."),
         },
@@ -44,7 +50,7 @@ SCHEMA = {
     "additionalProperties": False,
 }
 
-SCHEMA["properties"].update({
+_SCHEMA["properties"].update({
     "task_outcome": {"type": "string", "enum": ["none", "completed", "waiting", "blocked"],
                      "description": "Background task outcome, not whether this message is finished. waiting means a decision is required to finish this assignment; completed means the entire requested scope succeeded. An optional proposal after completion has task_outcome completed, decision_task_id 0, and its own question. Foreground: none."},
     "decision_id": {"type": "integer", "description": "Exact pending decision this reply asks, from task_decision; 0 creates a new question. Never reuse an unrelated decision. Copy an existing question exactly when repeating it."},
@@ -67,7 +73,7 @@ SCHEMA["properties"].update({
                                 "This declares message coverage, not proof that a deliverable passed its checks. "
                                 "Empty when there are no incoming message IDs.")},
     "request": {"type": "string", "enum": ["done", "started", "asking", "blocked", "none"],
-                "description": ("Where Alex's request stands after this reply. done: delivered in this reply. started: "
+                "description": ("Where {owner}'s request stands after this reply. done: delivered in this reply. started: "
                                 "background work was started this turn. asking: you need his answer to continue, and "
                                 "the reply asks it. blocked: not done, nothing running, nothing asked, for example a "
                                 "tool refused; say so honestly, and the runtime gives you one more try to take another "
@@ -75,9 +81,21 @@ SCHEMA["properties"].update({
 })
 
 # Provider-specific request parameters, all built from the one schema.
-CLAUDE_SDK_OUTPUT_FORMAT = {"type": "json_schema", "schema": SCHEMA}
-ANTHROPIC_OUTPUT_CONFIG = {"format": {"type": "json_schema", "schema": SCHEMA}}
-OPENAI_TEXT = {"format": {"type": "json_schema", "name": "reply", "schema": SCHEMA, "strict": True}}
+_NAMED = {
+    "SCHEMA": lambda: _SCHEMA,
+    "CLAUDE_SDK_OUTPUT_FORMAT": lambda: {"type": "json_schema", "schema": _SCHEMA},
+    "ANTHROPIC_OUTPUT_CONFIG": lambda: {"format": {"type": "json_schema", "schema": _SCHEMA}},
+    "OPENAI_TEXT": lambda: {"format": {"type": "json_schema", "name": "reply", "schema": _SCHEMA, "strict": True}},
+    "UNBACKED_PROMISE": lambda: _NOTES["UNBACKED_PROMISE"],
+    "DEAD_END": lambda: _NOTES["DEAD_END"],
+}
+
+
+def __getattr__(name):
+    """The schema, the provider parameters built from it and the notes that name the owner, filled when read."""
+    if name in _NAMED:
+        return roster.fill(_NAMED[name]())
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class ReplyMissing(RuntimeError):
@@ -124,9 +142,10 @@ def retry_note(agent, reason, draft, note):
 REPLY_MISSING = ("[System: your session ended without a final answer in the declared reply format, so nothing was "
                  "sent. Give the final answer now as the reply field; a background task's reply is its result.]")
 
-UNBACKED_PROMISE = ("[System: your reply declares work=started, but no background task was created in this turn. A "
+_NOTES = {}
+_NOTES["UNBACKED_PROMISE"] = ("[System: your reply declares work=started, but no background task was created in this turn. A "
                     "promise with nothing behind it is not delivered. Either start the work now with background_task, "
-                    "or set work=awaiting_go and ask Alex to confirm.]")
+                    "or set work=awaiting_go and ask {owner} to confirm.]")
 
 
 def answered(reply, turn_messages):
@@ -137,7 +156,7 @@ def answered(reply, turn_messages):
 
 def unanswered(reply, turn_messages):
     """Messages the turn took in that the reply does not cover. Only checked when the turn took in more than one:
-    2026-10-21 17:44-17:45 Alex sent three, Cato's reply covered the last and dropped two."""
+    2026-10-21 17:44-17:45 the owner sent three, the coordinator's reply covered the last and dropped two."""
     if not isinstance(turn_messages, list) or len(turn_messages) < 2:
         return []
     covered = {mid for mid, _ in answered(reply, turn_messages)}
@@ -180,7 +199,7 @@ def unanswered_note(missing):
             "Do not claim coverage of unrelated requests you have not addressed. Nothing has been sent yet.]")
 
 
-DEAD_END = ("[System: your reply says Alex's request is blocked: not done, nothing running, nothing asked. That "
+_NOTES["DEAD_END"] = ("[System: your reply says {owner}'s request is blocked: not done, nothing running, nothing asked. That "
             "leaves him waiting for something that is not happening (2026-10-21: a logo request stopped silently after "
             "the image service refused it). Take another route now (the loaded skill's own method, a different tool), "
             "start background work, or ask him the one thing you need. If none is possible, say plainly that you have "
@@ -193,8 +212,8 @@ def dead_end(reply) -> bool:
 
 
 def unbacked(reply, started) -> bool:
-    """True when a reply claims work was started and the turn created no task (2026-10-16: Cal wrote "I will narrow
-    the research to..." at 15:26 and started nothing; Alex waited an hour and three quarters)."""
+    """True when a reply claims work was started and the turn created no task (2026-10-16: the librarian wrote "I will narrow
+    the research to..." at 15:26 and started nothing; the owner waited an hour and three quarters)."""
     return getattr(reply, "work", "none") == "started" and not started
 
 
@@ -205,10 +224,10 @@ def foreground_bounce(agent, final, chat_id, turn_started, turn_messages, seen: 
         return None
     if "unbacked_promise" not in seen and unbacked(final, agent._background.activated_since(chat_id, turn_started)):
         seen.add("unbacked_promise")
-        return retry_note(agent, "unbacked_promise", final, UNBACKED_PROMISE)
+        return retry_note(agent, "unbacked_promise", final, roster.fill(_NOTES["UNBACKED_PROMISE"]))
     if "dead_end" not in seen and dead_end(final):
         seen.add("dead_end")
-        return retry_note(agent, "dead_end", final, DEAD_END)
+        return retry_note(agent, "dead_end", final, roster.fill(_NOTES["DEAD_END"]))
     if "unanswered_message" not in seen:
         missing = unanswered(final, turn_messages)
         if missing:

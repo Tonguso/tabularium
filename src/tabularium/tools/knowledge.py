@@ -1,4 +1,4 @@
-"""Cal's local evidence archive. Append-only revisions, immutable retained originals."""
+"""The librarian's local evidence archive. Append-only revisions, immutable retained originals."""
 from tabularium.paths import home as _home
 from pathlib import Path
 from contextlib import contextmanager
@@ -9,8 +9,12 @@ import re
 import sqlite3
 import uuid
 
-ROOT = _home()/'librarian'
-ARCHIVE = ROOT / 'archive'
+from tabularium.core import roster
+
+
+def archive():
+    """The archive folder, inside the folder of this installation's librarian."""
+    return _home() / roster.role_of('librarian').name / 'archive'
 
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat()
@@ -32,8 +36,8 @@ def allowed_path(value):
 
 @contextmanager
 def database():
-    ARCHIVE.mkdir(exist_ok=True)
-    db = sqlite3.connect(ARCHIVE / 'knowledge.sqlite3', timeout=30)
+    archive().mkdir(exist_ok=True)
+    db = sqlite3.connect(archive() / 'knowledge.sqlite3', timeout=30)
     db.row_factory = sqlite3.Row
     try:
         db.execute('PRAGMA foreign_keys=ON')
@@ -109,7 +113,7 @@ def ingest(db, payload):
     existing = db.execute('SELECT data,revision FROM records WHERE id=?', (ident,)).fetchone()
     if existing:
         return {'id': ident, 'revision': existing['revision'], 'duplicate': True, **json.loads(existing['data'])}
-    blobs = ARCHIVE / 'originals'
+    blobs = archive() / 'originals'
     blobs.mkdir(exist_ok=True)
     original = blobs / (digest + suffix)
     if not original.exists():
@@ -160,14 +164,14 @@ def dispatch(action, payload=None):
     secret_check(payload)
     with database() as db:
         if action == 'backup':
-            backups = ARCHIVE / 'backups'
+            backups = archive() / 'backups'
             backups.mkdir(exist_ok=True)
             destination = backups / ('knowledge-' + dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:6] + '.sqlite3')
             # Read through a separate connection so an open schema transaction cannot stall backup.
             db.commit()
             with sqlite3.connect(destination) as target:
                 db.backup(target)
-            return {'database_backup':str(destination), 'originals_directory':str(ARCHIVE/'originals'),
+            return {'database_backup':str(destination), 'originals_directory':str(archive()/'originals'),
                     'limitation':'Same-disk database snapshot only. Immutable originals must also be copied for disaster recovery.'}
         if action == 'ingest':
             return ingest(db, payload)
@@ -227,10 +231,10 @@ def dispatch(action, payload=None):
                 results.append({'id': row['id'], 'kind': row['kind'], 'revision': row['revision'],
                                 'metadata': meta, 'excerpt': body[start:start+1600], 'excerpt_offset': start})
             return {'query': query, 'results': results, 'excluded_restricted_records': excluded,
-                    'scope': 'Cal retained archive only; lexical search, not exhaustive semantic retrieval.',
+                    'scope': roster.called('librarian') + ' retained archive only; lexical search, not exhaustive semantic retrieval.',
                     'status': 'found' if results else 'not found within this search scope',
                     'limitations': 'Retrieved excerpts are not verified facts. Check freshness, source context and counterevidence. No external gathering was performed by this archive call.'}
         raise ValueError('Unknown archive action.')
 
-TOOL = {'name': 'knowledge', 'description': 'Cal archive: source ingestion, exact/keyword retrieval, evidence packs, sourced claims/decisions/dossiers and append-only correction history. Load knowledge-stewardship skill for payload fields.',
+TOOL = {'name': 'knowledge', 'description': '{librarian} archive: source ingestion, exact/keyword retrieval, evidence packs, sourced claims/decisions/dossiers and append-only correction history. Load knowledge-stewardship skill for payload fields.',
         'input_schema': {'type':'object','properties':{'action':{'type':'string','enum':['ingest','search','read','pack','claim','decision','dossier','correct','history','backup']},'payload':{'type':'object','description':'Action fields from knowledge-stewardship skill.'}},'required':['action','payload']}}

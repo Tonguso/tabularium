@@ -6,6 +6,7 @@ Inside its own folder the file tools do not write memory.md (the memory tool doe
 changes only on the owner's word). Until today read_file and write_file took any path: the private agent's memory was
 readable by the others, and a turn that had read outside content could write the PowerShell profile that every later command loaded.
 """
+from tabularium.core import roster
 from pathlib import Path
 from tabularium.core.outcome import Refused
 
@@ -30,14 +31,14 @@ def refusal(agent, value, write=False):
         return Refused(f"Not a usable path: {value}")
     if p == own or p.is_relative_to(own):
         if write and (p == own / "memory.md" or p == own / "SKILL.md" or p.is_relative_to(own / "skills")):
-            return Refused("Memory changes go through the memory tool; a skill changes only on Alex's approval of a lesson.")
+            return Refused(f"Memory changes go through the memory tool; a skill changes only on {roster.owner()}'s approval of a lesson.")
         return None
     roots = [Path(r).resolve() for r in getattr(agent.config, "work_roots", ())]
     if any(p == r or p.is_relative_to(r) for r in roots) and not (p == home or p.is_relative_to(home)):
         return None
     shown = ", ".join(str(r) for r in roots) or "none declared"
     return Refused(f"Outside this agent's boundary: {p}. It may use its own folder ({own}) and its work roots ({shown}); "
-                   "never another agent's folder or the home's own files. Ask Alex to add a work root in agent.toml if the work needs it.")
+                   f"never another agent's folder or the home's own files. Ask {roster.owner()} to add a work root in agent.toml if the work needs it.")
 
 
 def check(agent, name, inputs):

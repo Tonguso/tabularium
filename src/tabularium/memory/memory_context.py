@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 import json
 from pathlib import Path
+from tabularium.core import roster
 import re
 from tabularium.memory.memory_store import current_facts
 import sqlite3
@@ -20,16 +21,16 @@ AFFAIR = re.compile(r'^- \*\*(?P<name>[^*]+)\*\* \[keywords: (?P<keywords>[^\]]+
 
 
 def affairs(root):
-    """The standing matters of Alex's life, from the core memory section "Alex's Affairs": (name, keywords) per
+    """The standing matters of the owner's life, from the core memory section "<owner's name>'s Affairs": (name, keywords) per
     entry. A message that names one of the keywords arrives with that matter's newest archived turns, so a matter
     does not vanish when the conversation window rolls past it (2026-11-01: a month of flat-purchase talk was in the
-    archive, the newest turn 32 minutes before the window began, and Cato asked Alex who the buyer was)."""
+    archive, the newest turn 32 minutes before the window began, and the coordinator asked the owner who the buyer was)."""
     p = memory_path(Path(root))
     text = p.read_text(encoding='utf-8-sig') if p.exists() else ''
     found = []
     for section in SECTIONS.finditer(text):
         title, body = section.groups()
-        if not title.startswith("Alex's Affairs"):
+        if not title.startswith(roster.owner() + "'s Affairs"):
             continue
         for line in body.splitlines():
             m = AFFAIR.match(line.strip())
@@ -95,7 +96,7 @@ class WorkingMemory:
                 if owner_asked: blocked.add(key)
                 note=f"Closed '{name}'."
             else:
-                if key in blocked and not owner_asked: return f"'{name}' is NOT TRACKING by Alex's instruction; do not re-add without his request."
+                if key in blocked and not owner_asked: return f"'{name}' is NOT TRACKING by {roster.owner()}'s instruction; do not re-add without his request."
                 state=re.sub(r'\s+',' ',state or '').strip()[:200] or (old['state'] if old else '')
                 if not state: return 'A thread needs its position and next action.'
                 updated=[t for t in threads if t['name'].lower()!=key]
@@ -103,7 +104,7 @@ class WorkingMemory:
                 parked=[]
                 while len(updated)>10:
                     victim=next((t for t in reversed(updated) if not t['pinned'] and t['name'].lower()!=key),None)
-                    if victim is None: return 'All working slots are pinned; ask Alex which thread to park.'
+                    if victim is None: return f'All working slots are pinned; ask {roster.owner()} which thread to park.'
                     updated.remove(victim); parked.append(victim)
                 v['threads']=updated
                 v['parked']=parked+v['parked']
@@ -196,8 +197,13 @@ def read_view(root):
 
 # One tool contract for every agent; callers receive separate dictionaries.
 def memory_tool_schema():
+    """The schema with the owner's name as the roster has it; the text below carries the {owner} token."""
+    return roster.fill(_memory_tool_schema())
+
+
+def _memory_tool_schema():
     return {'name': 'remember',
-     'description': 'Your one memory writer. Memory is for what you would want to know next time: what Alex '
+     'description': 'Your one memory writer. Memory is for what you would want to know next time: what {owner} '
                     'decided and prefers, where a matter stands, what worked and what did not. You judge what is '
                     'worth keeping; the rules here are about how a record is made, not what to record. '
                     'kind=user_decision|user_preference|assistant_proposal|observation|inference saves '
@@ -205,22 +211,22 @@ def memory_tool_schema():
                     'or a saved task_state actions JSON path) + exact quote; the speaker and the quote '
                     'are checked, the truth is not; supersedes=<fact id> replaces a prior sourced fact '
                     'and keeps its history. kind=note appends a dated unsourced note (never for '
-                    "Alex's decisions or preferences: those need a source and quote). kind=lesson "
+                    "{owner}'s decisions or preferences: those need a source and quote). kind=lesson "
                     'records a lesson: a claim about the decision in a method that allowed a failure, with the edit that removes it (source: message:<id> of the request that went wrong, or the task checkpoint path; content: the failure in one line; '
                     'cause: the decision that allowed it; anchor: the passage quoted exactly from the method, which old must contain, or silent_at: where the method says nothing; explains: keys of the other open observations this cause accounts for, one instance being enough only when the source is a task record or his message; '
                     'method_path: the skill file, or SKILL.md for a habit of conversation; '
                     'old: the current text to rewrite, or empty, only where the method is silent, to add a ledger entry; new: the new text in the '
-                    "skill's own voice): nothing is recorded without the cause and the edit, and nothing changes until Alex "
+                    "skill's own voice): nothing is recorded without the cause and the edit, and nothing changes until {owner} "
                     'approves it; the runtime shows him the edit. A reminder to remember something is not a lesson: the edit removes the condition that made the failure possible. Use it whenever you find you would do something '
                     'differently next time, in the foreground too. kind=thread keeps working memory: '
-                    'name, state (position + next step), done, pinned, owner_asked=true when Alex '
+                    'name, state (position + next step), done, pinned, owner_asked=true when {owner} '
                     'asked to track or drop it. old+new corrects one exact existing sentence and '
                     'archives the old wording. Read the relevant section first (read_memory) so you do '
-                    'not duplicate. Removing whole sections is a maintenance script Alex runs, not a '
+                    'not duplicate. Removing whole sections is a maintenance script {owner} runs, not a '
                     'tool. kind=consolidate is for the weekly review clean-ups (merging duplicates, retiring '
                     'stale sections): old+new (new empty removes) accumulate into a candidate copy that is not '
                     'live; state=trial queues the memory exam on live and candidate alike (about two minutes); '
-                    "state=status shows edits and scores; state=apply only after Alex's go; state=rebase when memory.md changed "
+                    "state=status shows edits and scores; state=apply only after {owner}'s go; state=rebase when memory.md changed "
                     "since the candidate; state=discard drops it.",
      'input_schema': {'type': 'object',
                       'properties': {'kind': {'type': 'string',

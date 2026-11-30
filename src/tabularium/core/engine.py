@@ -6,6 +6,7 @@ request_context (how a request is built from the conversation), skill_catalogue 
 tabularium.core.shared_handlers.SharedHandlers and tabularium.core.agent_app.AgentApp extend it, and each agent's
 telegram.py subclasses AgentApp.
 """
+from tabularium.core import roster
 import base64
 import json
 import os
@@ -102,7 +103,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         },
         {
             "name": "send_email",
-            "description": "Send an email from this agent's own mailbox. Always confirm to/subject/body with Alex before calling this. The body is Markdown-shaped text (paragraphs, **bold**, - lists, # headings) and goes out as HTML with a plain-text copy. Result is a receipt: confirmed_sent means the service accepted the message, not that the recipient has it.",
+            "description": "Send an email from this agent's own mailbox. Always confirm to/subject/body with {owner} before calling this. The body is Markdown-shaped text (paragraphs, **bold**, - lists, # headings) and goes out as HTML with a plain-text copy. Result is a receipt: confirmed_sent means the service accepted the message, not that the recipient has it.",
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -112,13 +113,12 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                     "cc":          {"type": "string", "description": "CC address(es), semicolon-separated (optional)."},
                     "attachments": {"type": "string", "description": "Optional file path(s) to attach, semicolon-separated; 6 MB in all. Corporate mail filters often quarantine .py and raw .html; rename code to .txt or zip it before attaching."},
                     "reply_to_id": {"type": "string", "description": "message_id of a received message to reply to; the mail threads under it and the subject is theirs (optional)."},
-                    "resend":      {"type": "boolean", "description": "Only true if Alex explicitly requests a duplicate email. Never use to recover from a timeout."},
+                    "resend":      {"type": "boolean", "description": "Only true if {owner} explicitly requests a duplicate email. Never use to recover from a timeout."},
                 },
                 "required": ["to", "subject", "body"],
             },
         },
     ]
-    _NAME_FIX = re.compile(r"亚历克斯")
     _CJK_CH = r"一-鿿㐀-䶿"
     _FULLWIDTH = {",": "，", ".": "。", ":": "：", ";": "；", "?": "？", "!": "！",
                   "(": "（", ")": "）"}
@@ -181,10 +181,10 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         self._abort_requested = {}
         self.model_providers = {}
         self._chat_locks = {}
-        self._approving = None          # (tool, inputs) of the parked action Alex just approved, while it runs
+        self._approving = None          # (tool, inputs) of the parked action the owner just approved, while it runs
         self.openai_models = {}
         self.anthropic_models = {}
-        self._last_language_hint = "\n\n[Reply in 简体中文 (never 繁體) unless Alex writes in English.]"
+        self._last_language_hint = f"\n\n[Reply in 简体中文 (never 繁體) unless {roster.owner()} writes in English.]"
         self.voice_modes = {}
         self._review_counts = {}
         self.auto_modes = {}
@@ -322,14 +322,15 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         return self.AGENT_DIR / f"model_{chat_id}.json"
 
     def _fix_chinese_text(self, text: str) -> str:
-        text = self._NAME_FIX.sub("Alex", text)
+        for spelling in roster.current().never_written:      # a spelling of the owner's name he does not use
+            text = text.replace(spelling, roster.owner())
         # Only punctuation touching a Chinese char converts, so decimals (3.5), times (9:30),
         # paths (D:\agents) and plain English are all left alone.
         return self._PUNCT_NEAR_CJK.sub(lambda m: self._FULLWIDTH[m.group(1) or m.group(2)], text)
 
     def reply_target(self, chat_id: int, message_id=None, reply=None):
         """The message a reply should quote, or None. A background result quotes its request. A turn's reply quotes
-        the latest of the messages it declares it answers (`answers`), and only when Alex has written since; a
+        the latest of the messages it declares it answers (`answers`), and only when the owner has written since; a
         reply that answers his latest message is not quoted (2026-10-21: three messages in one turn, the reply
         answered the third and quoted the first)."""
         inbox = getattr(self, "_inbox", None)
@@ -386,7 +387,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         return self._outbox
 
     def _decision_asked(self, decision, message_id):
-        """The Telegram id of a message that asked a decision: Alex's reply to it answers the decision."""
+        """The Telegram id of a message that asked a decision: the owner's reply to it answers the decision."""
         if getattr(self, "_background", None) is not None:
             from tabularium.records.task_decisions import bind_messages
             bind_messages(self._background, decision, [message_id])
@@ -674,10 +675,10 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             raise                      # worker control flow, not a tool failure
         except Exception as exc:
             # A tool's own failure is feedback for the model, never a worker crash: on 2026-10-08 13:42 a ValueError
-            # from task_checkpoint ended task 94's worker and Alex got "stopped before I could finish".
+            # from task_checkpoint ended task 94's worker and the owner got "stopped before I could finish".
             result = Failed(f"Error: {name} failed: {type(exc).__name__}: {str(exc)[:400]}")
         # Hash the tool's own output, not the per-turn budget line feedback() appends: its numbers change on
-        # every call, so with them included two identical failures never looked identical (Cato's review,
+        # every call, so with them included two identical failures never looked identical (the coordinator's review,
         # 2026-10-07 21:12: the guard was silently defeated in every background worker).
         core = str(result).split("\n\n[Budget ", 1)[0]
         history.append((key, hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()))
@@ -746,7 +747,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         return turn_loop.run(self, messages, chat_id, GeminiGenerate(self, chat_id))
 
     def run_turn(self, messages: list, chat_id: int) -> str:
-        # The loop guards count within one turn: a failure in Alex's last request must not carry a
+        # The loop guards count within one turn: a failure in the owner's last request must not carry a
         # streak into his next one, and a resumed worker starts clean.
         self._completion_feedback.pop(chat_id, None)
         self._repeat_calls.pop(chat_id, None)
@@ -799,7 +800,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
 
     def _background_boundary(self, messages, api_messages, chat_id):
         """What arrived while this turn was running, delivered at a tool boundary: a steer to a background task, or a
-        follow-up message from Alex to a foreground turn (2026-10-16: two bubbles are one thought, not two tasks).
+        follow-up message from the owner to a foreground turn (2026-10-16: two bubbles are one thought, not two tasks).
         Returns the entries delivered now. The API routes send api_messages on the next call; the Claude subscription
         runs one live session per turn, so its tool handler hands these to the model inside the tool result."""
         fresh = []
@@ -902,7 +903,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             self.save_conversation(chat_id)
 
     def _stopped_note(self, messages) -> str:
-        """What the runtime says when the agent could not run, in the language Alex just wrote in.
+        """What the runtime says when the agent could not run, in the language the owner just wrote in.
 
         2026-11-19: a Chinese conversation got this in English and read as the agent ignoring the question."""
         text = ''
@@ -926,9 +927,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             if caption:
                 note = caption
             elif len(images) > 1:
-                note = f"[Alex sent {len(images)} photos — treat them as one set]"
+                note = f"[{roster.owner()} sent {len(images)} photos — treat them as one set]"
             else:
-                note = "[Alex sent a photo]"
+                note = f"[{roster.owner()} sent a photo]"
             originals = []
             for media_type, encoded in images:
                 saved = self._images.store(chat_id, base64.b64decode(encoded), media_type, caption or "",
@@ -951,14 +952,14 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             lock.release()
 
     def _run_note_turn(self, chat_id: int, message, note: str) -> None:
-        """A turn about something Alex sent: `note` says what he sent and what became of it (a file's text, or why a
+        """A turn about something the owner sent: `note` says what he sent and what became of it (a file's text, or why a
         video, file or voice message could not be read), and the agent answers in its own words. The runtime never
         writes that reply itself; until 2026-11-19 it sent "Processing video...", "File type '.foo' not supported" or
         "Voice error: ..." in system language beside the agent's voice."""
         caption = getattr(message, "caption", None) or ""
         content = f"{self._ts(message)} {self._reply_context(message, with_image=False)[0]}{note}"
         if caption:
-            content += f"\n\nAlex's note: {caption}"
+            content += f"\n\n{roster.owner()}'s note: {caption}"
         lock = self.get_chat_lock(chat_id)
         lock.acquire()
         try:
@@ -977,7 +978,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             lock.release()
 
     def _reply_context(self, message, with_image: bool = True):
-        """(note, image_block) describing the message Alex is replying to, or ("", None)."""
+        """(note, image_block) describing the message the owner is replying to, or ("", None)."""
         ref = getattr(message, "reply_to_message", None)
         if ref is None:
             return "", None
@@ -994,9 +995,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                     f"file {ref.document.file_name}" if ref.document else "")
             if body:
                 part = "the highlighted part of " if quoted else ""
-                note = f'[Alex is replying to {part}{who} message from {stamp}: {"[" + kind + "] " if kind else ""}"{body}"'
+                note = f'[{roster.owner()} is replying to {part}{who} message from {stamp}: {"[" + kind + "] " if kind else ""}"{body}"'
             else:
-                note = (f"[Alex is replying to {who} {kind or 'message'} from {stamp}; its text is not in the "
+                note = (f"[{roster.owner()} is replying to {who} {kind or 'message'} from {stamp}; its text is not in the "
                         f"reply, use search_conversations around that time if you need it")
             image = None
             if with_image and ref.photo:
@@ -1006,7 +1007,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                 image = {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": encoded}}
                 note += "; that photo is attached again"
             return note + "]\n", image
-        except Exception as e:                      # never lose Alex's message over reply metadata
+        except Exception as e:                      # never lose the owner's message over reply metadata
             print(f"[reply-context] {type(e).__name__}: {e}")
             return "", None
 

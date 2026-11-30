@@ -1,6 +1,7 @@
 """Claude subscription adapter using canonical agent context and only the agent's tools."""
 from tabularium.paths import home as _home
 from tabularium.core.wire_budget import message_budget, bound_result, MAX_IMAGES, json_size, CLI_RESULT_COPIES, ENVELOPE_HEADROOM
+from tabularium.core import roster
 from tabularium.core.context_window import archive_preview
 from tabularium.core.outcome import Failed
 from tabularium.core.session_lifecycle import SessionLimit
@@ -80,7 +81,7 @@ class CliStartLock:
     All agents, their background workers and the dashboard share ONE subscription login in
     ~/.claude/.credentials.json. Refresh tokens are single-use: two CLIs refreshing at once
     present the same token twice, the server treats that as token theft and revokes the whole
-    login. On 2026-10-05 22:42 Cato's foreground turn and a background worker started together;
+    login. On 2026-10-05 22:42 the coordinator's foreground turn and a background worker started together;
     the next morning the login was dead ("OAuth session expired and could not be refreshed").
     Serialising only the start-up keeps any refresh to one process at a time."""
 
@@ -306,7 +307,7 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
     inbox_local = getattr(agent._inbox, 'local', None)
     inbox_job = getattr(inbox_local, 'job', None)
     # Pass the system prompt as a FILE. The SDK otherwise puts it on the CLI command line, and
-    # Windows caps a command line at 32,767 chars: Cato's prompt exceeds that, CreateProcess
+    # Windows caps a command line at 32,767 chars: the coordinator's prompt exceeds that, CreateProcess
     # fails with WinError 206 and the SDK misreports it as "Claude Code not found" (2026-10-05).
     # Per RUNTIME_DIR, so a background worker never overwrites the foreground's file.
     system_prompt_file = Path(agent.RUNTIME_DIR) / 'task_state' / 'claude_system_prompt.txt'
@@ -374,7 +375,7 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                     content = content or [{'type': 'text', 'text': '(no output)'}]
                     for entry in arrived:
                         content.append({'type': 'text', 'text': (
-                            entry['content'] + '\n[Alex sent this while you were working. It continues or changes what '
+                            entry['content'] + '\n[' + roster.owner() + ' sent this while you were working. It continues or changes what '
                             'he asked, from now on: apply it before your next step.]')})
                     bounded = bound_result(content, agent.AGENT_DIR / 'context_archive' / 'results')
                     if isinstance(bounded, Failed):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 from tabularium.records import task_cost as pb
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.records.background_runtime import (TaskStore, IN_FLIGHT_REFUSAL, REMOTE_RETURNED, DELEGATE_MAX_WAIT_SECONDS,
 
                               WAIT_COMMAND_RE)
@@ -281,7 +281,7 @@ class NoPollGaps(unittest.TestCase):
         self.assertEqual(self.store.worker_limit(), 1)                                   # temp folder: Cato behaviour
         self.assertEqual(self.store.claim_next()["id"], 31)
         self.assertIsNone(self.store.claim_next())                                       # one slot, taken
-        self.store.role = ROLES["librarian"]
+        self.store.role = roster.role("librarian")
         self.assertEqual(self.store.worker_limit(), 2)
         self.assertEqual(self.store.claim_next()["id"], 32)                              # second slot
         self.assertIsNone(self.store.claim_next())                                       # third queues

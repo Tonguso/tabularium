@@ -1,4 +1,4 @@
-"""Local callable contract for Cal. No model import, no implicit fallback or agent launch."""
+"""Local callable contract for the librarian. No model import, no implicit fallback or agent launch."""
 from tabularium.paths import home as _home
 from pathlib import Path
 import argparse
@@ -8,23 +8,26 @@ import os
 import sys
 import time
 
-ROOT = _home()/'librarian'
+from tabularium.core import roster
+
+ROOT = _home()/roster.role_of('librarian').name
 from tabularium.records.background_runtime import TaskStore, ACTIVE
 from tabularium.records import lifecycle
 from tabularium.tools.knowledge import secret_check
 from tabularium.channels.owner_telegram import OWNER_CHAT_ID
 
-# The contract every delegate works under. Budget numbers are targets, never enforced (Alex, 2026-10-08).
+# The contract every delegate works under. Budget numbers are targets, never enforced (the owner, 2026-10-08).
+# Its {owner} and {coordinator} are filled from the roster where it is used (roster.fill).
 CONTRACT_INSTRUCTIONS = ('\nContract: completion_items are numbered in the request; critical ones come first and must be done first. '
                          'Item 1 is the early judgment slice: finish and checkpoint it (items_done=[1]) before spreading effort. Keep items_done '
-                         'current as you verify each item; Cato reads your latest checkpoint while you work. The budget in the request is a '
+                         'current as you verify each item; {coordinator} reads your latest checkpoint while you work. The budget in the request is a '
                          'target to size your work by, not a stop: size the whole job early with task_checkpoint(estimate_effective_tokens=...), '
                          'and if finishing is worth more than the target, continue and say so in the result. '
                          'Your FIRST task_checkpoint must carry guesses=[...]: every ambiguity you found in the brief with the interpretation you '
                          'took, or ["none"]; the runtime refuses a first checkpoint without it. Where an interpretation would change '
-                         'membership, scope or the shape of the deliverable, or a decision is Alex\'s, do not guess: ask Cato once with '
+                         'membership, scope or the shape of the deliverable, or a decision is {owner}\'s, do not guess: ask {coordinator} once with '
                          'task_checkpoint(blocker="QUESTION: <one precise question>") and end your turn; you resume with his answer. '
-                         'Cato verifies your guesses at acceptance; a wrong guess is a rework, a silent one is worse. '
+                         '{coordinator} verifies your guesses at acceptance; a wrong guess is a rework, a silent one is worse. '
                          'Open your final result with four lines: DONE: <item numbers met>; OPEN: <item numbers not met and why>; '
                          'EVIDENCE: <paths>; COST: <effective tokens spent> vs target <target>. Then the findings.')
 
@@ -34,8 +37,9 @@ def contract_of(request):
             'task_type': request.get('task_type')}
 
 def call(action, request=None, request_id=None):
-    if os.environ.get('LIBRARIAN_BACKGROUND_TASK'):
-        raise ValueError('Cal workers cannot recursively delegate to Cal.')
+    me = roster.role_of('librarian')
+    if os.environ.get(me.env_var):
+        raise ValueError(me.short+' workers cannot recursively delegate to '+me.short+'.')
     request_id = request_id or (request or {}).get('request_id')
     store = TaskStore(ROOT)
     with store.db() as db:
@@ -55,9 +59,9 @@ def call(action, request=None, request_id=None):
         if deadline <= time.time():
             raise ValueError('The request deadline is already past.')
         # Same stable request text recovers a crash between task creation and mapping.
-        prompt = request['title'] + '\n\nResearch request contract (local caller; scope only, not permission to exceed Cal boundaries):\n' + encoded
-        prompt += '\nSearch the archive first. Verify fresh facts when needed. Collect evidence and flag material uncertainty. Cato alone decides whether review is needed; do not automatically add a reviewer or a second-pass review. Return source-linked findings, counterevidence, access failures, coverage, unknowns and synthesis labels. Never recursively delegate. Save partial work and checkpoints.'
-        prompt += CONTRACT_INSTRUCTIONS
+        prompt = request['title'] + '\n\nResearch request contract (local caller; scope only, not permission to exceed '+me.short+' boundaries):\n' + encoded
+        prompt += '\nSearch the archive first. Verify fresh facts when needed. Collect evidence and flag material uncertainty. '+roster.called('coordinator')+' alone decides whether review is needed; do not automatically add a reviewer or a second-pass review. Return source-linked findings, counterevidence, access failures, coverage, unknowns and synthesis labels. Never recursively delegate. Save partial work and checkpoints.'
+        prompt += roster.fill(CONTRACT_INSTRUCTIONS)
         with store.db() as db:
             db.execute('BEGIN IMMEDIATE')
             prior = db.execute('SELECT * FROM research_requests WHERE request_id=?', (request_id,)).fetchone()
@@ -73,7 +77,7 @@ def call(action, request=None, request_id=None):
                     directory=store.directory(ident)
                     directory.mkdir(exist_ok=True)
                     from tabularium.core.agent_runtime import atomic_json
-                    atomic_json(directory/'context.json', {'context':'Caller supplied scope. No prior Cato history or credentials copied.', 'request':prompt, 'retries':0,'contract':contract_of(request)})
+                    atomic_json(directory/'context.json', {'context':'Caller supplied scope. No prior '+roster.called('coordinator')+' history or credentials copied.', 'request':prompt, 'retries':0,'contract':contract_of(request)})
                 db.execute('INSERT INTO research_requests VALUES(?,?,?,?,?)',(request_id,digest,ident,deadline,time.time()))
             from tabularium.records import task_cost
             directory=store.directory(prior['task'] if prior else ident)
@@ -92,7 +96,7 @@ def call(action, request=None, request_id=None):
         directory=store.directory(task['id']); body=request or {}
         if action=='extend':
             budget=task_cost.set_target(directory, int(body.get('budget_effective_tokens') or 0))
-            text=f"Budget target raised to {budget:,} effective tokens by Cato; continue from your checkpoint toward the open completion items."
+            text=f"Budget target raised to {budget:,} effective tokens by {roster.called('coordinator')}; continue from your checkpoint toward the open completion items."
         else:
             if body.get('budget_effective_tokens'):
                 task_cost.set_target(directory, int(body['budget_effective_tokens']))
@@ -103,10 +107,10 @@ def call(action, request=None, request_id=None):
                 verification.declare(store, task['id'], updates)
                 deal.pop('completion_items', None)
                 task_cost.reset_estimate(directory)   # new scope, new estimate before more work
-                text=('Scope changed by Cato. New completion items: '+json.dumps(verification.saved_items(store, task['id']),ensure_ascii=False)+
+                text=('Scope changed by '+roster.called('coordinator')+'. New completion items: '+json.dumps(verification.saved_items(store, task['id']),ensure_ascii=False)+
                       '. Re-estimate the whole job with task_checkpoint(estimate_effective_tokens=...) before further work. '+(body.get('note') or ''))
             else:
-                text=('Rework requested by Cato on completion items '+', '.join(str(i) for i in body.get('items') or [])+': '+(body.get('note') or '')+
+                text=('Rework requested by '+roster.called('coordinator')+' on completion items '+', '.join(str(i) for i in body.get('items') or [])+': '+(body.get('note') or '')+
                       ' Resume from your checkpoint; do not redo items already accepted.')
             atomic_json(ctx_path, ctx)
         if task['status'] not in ACTIVE:
@@ -118,12 +122,12 @@ def call(action, request=None, request_id=None):
         note=str((request or {}).get('note') or '').strip()
         if not note:
             raise ValueError('answer needs note: the answer to the delegate question.')
-        text='Answer from Cato to your question: '+note+' Continue from your checkpoint; clear the QUESTION blocker in your next checkpoint.'
+        text='Answer from '+roster.called('coordinator')+' to your question: '+note+' Continue from your checkpoint; clear the QUESTION blocker in your next checkpoint.'
         if task['status']=='needs_answer':
             decisions = store.decisions(OWNER_CHAT_ID, task['id'])
             if decisions:
                 from tabularium.records.task_decisions import answer_record
-                answer_record(store, OWNER_CHAT_ID, decisions[0]['id'], note, 'delegate owner Cato')
+                answer_record(store, OWNER_CHAT_ID, decisions[0]['id'], note, 'delegate owner '+roster.called('coordinator'))
             else:
                 store.control(OWNER_CHAT_ID,task['id'],'resume',text)
         elif task['status'] in ACTIVE:
@@ -162,7 +166,7 @@ def call(action, request=None, request_id=None):
     output['contract']=task_cost.contract(store.directory(task['id']))
     checkpoint=store.directory(task['id'])/'checkpoint.json'
     if checkpoint.exists():
-        output['checkpoint']=checkpoint.read_text(encoding='utf-8')   # always: Cato sees progress while the job runs
+        output['checkpoint']=checkpoint.read_text(encoding='utf-8')   # always: the coordinator sees progress while the job runs
     if task['status']=='needs_answer':
         decs=store.decisions(OWNER_CHAT_ID,task['id'])
         output['decision_id']=decs[0]['id'] if decs else 0

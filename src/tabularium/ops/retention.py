@@ -4,7 +4,7 @@ Run daily by the supervisor (python retention.py sweeps once by hand). Every act
 Rules, oldest-first, sizes measured before acting:
 
 - Trials: directories under <agent>/scratch named tools_trial, trials, node_modules, .venv or ending in _venv are
-  throwaway installs (a 2.3 GB document-conversion trial sat under coordinator/scratch on 2026-10-10), and so are
+  throwaway installs (a 2.3 GB document-conversion trial sat under the coordinator's scratch on 2026-10-10), and so are
   smoke_* test folders at any depth under scratch. Older than TRIAL_DAYS: deleted. A tool that is meant to stay
   lives under <agent>/tools or D:\\Agents\\tools, never in scratch.
 - Finished background tasks: <agent>/task_state/background/<id> older than TASK_DAYS (and not active in jobs.sqlite3)
@@ -18,7 +18,7 @@ from tabularium.paths import home as _home
 import shutil, sqlite3, time, zipfile
 from contextlib import closing
 from pathlib import Path
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 
 ROOT = _home()
 TRIAL_DAYS, TASK_DAYS, ARCHIVE_DAYS = 7, 14, 30
@@ -58,12 +58,12 @@ def _newest_mtime(path):
 
 def sweep_trials(root, now, days=TRIAL_DAYS):
     actions = []
-    for agent in AGENTS:
+    for agent in roster.agents():
         scratch = Path(root) / agent / "scratch"
         if not scratch.exists():
             continue
         # Smoke-test folders (smoke_<agent>_xxxx, left by test runs whose TEMP pointed into scratch: 41 under
-        # coordinator/scratch/agent_refactor/tmp on 2026-10-11) are trials wherever they sit under scratch.
+        # the coordinator's scratch/agent_refactor/tmp on 2026-10-11) are trials wherever they sit under scratch.
         candidates = [d for d in scratch.iterdir()] + [d for d in scratch.rglob("smoke_*") if d.parent != scratch]
         for d in candidates:
             if not d.is_dir() or not (d.name in TRIAL_NAMES or d.name.endswith("_venv") or d.name.startswith("smoke_")):
@@ -78,7 +78,7 @@ def sweep_trials(root, now, days=TRIAL_DAYS):
 
 def sweep_tasks(root, now, days=TASK_DAYS):
     actions = []
-    for agent in AGENTS:
+    for agent in roster.agents():
         base = Path(root) / agent / "task_state" / "background"
         jobs = base / "jobs.sqlite3"
         if not jobs.exists():
@@ -111,7 +111,7 @@ def sweep_tasks(root, now, days=TASK_DAYS):
 
 def sweep_context_archives(root, now, days=ARCHIVE_DAYS):
     actions = []
-    for agent in AGENTS:
+    for agent in roster.agents():
         base = Path(root) / agent / "context_archive"
         if not base.exists():
             continue

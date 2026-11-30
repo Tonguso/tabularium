@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 from agent_harness import make_agent, put
 from test_delegation_agreement import bind_delegate
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.delegation import delegation_contract, work_client
 from tabularium.learning import learning, lesson_cases, specialist_review
 from tabularium.memory.conversation_recall import ConversationRecall
@@ -53,7 +53,7 @@ class AutoBuiltLessonCases(unittest.TestCase):
             with contextlib.closing(recall.connect()) as db, db:
                 db.execute("INSERT INTO messages(id,fingerprint,chat,speaker,said_at,date_kind,text,source,recorded_at) VALUES "
                            "(11,'f11','1','user','2026-11-27','exact','Skill edit apply it','telegram',0)")
-            store = TaskStore(root, role=ROLES["coordinator"])
+            store = TaskStore(root, role=roster.role("coordinator"))
             task = store.start(1, "Compute regional revenue totals from raw_sales.csv and write summary.json.",
                                completion_items=[{"item": "summary.json written", "check": "exists", "critical": True}])
             tid = task["id"]
@@ -250,7 +250,7 @@ class DirectPipelineChaining(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 agent = make_agent("coordinator", coordinator_dir)
             store = agent._background
-            cal_store = TaskStore(cal_dir, ROLES["librarian"])
+            cal_store = TaskStore(cal_dir, roster.role("librarian"))
             cal_out = home / "data" / "universe.csv"
             cal_out.parent.mkdir(parents=True)
 
@@ -340,7 +340,7 @@ class GitWorktreeIsolationAndMerge(unittest.TestCase):
                 }
                 res = work_client.call("submit", request=req)
                 tid = res["task_id"]
-                vit_store = TaskStore(vit_dir, ROLES["engineer"])
+                vit_store = TaskStore(vit_dir, roster.role("engineer"))
                 wt_info = worktree.ensure_task_worktree(vit_store, tid)
                 self.assertIsNotNone(wt_info)
                 wt_path = Path(wt_info["worktree"])

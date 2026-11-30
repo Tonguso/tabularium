@@ -9,6 +9,7 @@ from pathlib import Path
 import time
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.core.outcome import Failed, Refused
+from tabularium.core import roster
 from tabularium.records.worker_lease import WorkerLease
 
 SPEC = {"type": "object", "properties": {
@@ -97,7 +98,6 @@ def delegate(store, task, request):
     """Resolve the request to its authoritative worker task; no copied agreement."""
     import sqlite3
     from tabularium.records.background_runtime import TaskStore
-    from tabularium.core.roster import ROLES
     db = sqlite3.connect(store.database, timeout=30)
     try:
         card = db.execute("SELECT task,agent FROM scorecard WHERE request_id=?", (request,)).fetchone()
@@ -105,16 +105,17 @@ def delegate(store, task, request):
         db.close()
     if not card or int(card[0]) != int(task):
         raise ValueError("The request does not belong to this task.")
-    name = {"vit": "engineer", "cal": "librarian"}.get(card[1])
-    if not name:
+    delegate_role = roster.current().by_handle(card[1])
+    if delegate_role is None or not delegate_role.request_table:
         raise ValueError("Unknown delegate.")
+    name = delegate_role.name
     folder = store.agent_dir.parent / name
     database = folder / "task_state/background/jobs.sqlite3"
     if not database.exists():
         return None                       # historical unmapped contracts remain readable, never acceptable
     db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=30)
     try:
-        table = ROLES[name].request_table
+        table = delegate_role.request_table
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
             return None
         row = db.execute(f"SELECT task FROM {table} WHERE request_id=?", (request,)).fetchone()
@@ -122,7 +123,7 @@ def delegate(store, task, request):
         db.close()
     if not row:
         return None
-    remote = TaskStore(folder, ROLES[name])
+    remote = TaskStore(folder, delegate_role)
     if remote.get(row[0])["chat"] != store.get(task)["chat"]:
         raise ValueError("Delegate belongs to another chat.")
     return remote, int(row[0])
@@ -220,7 +221,7 @@ def rework_refusal(store, task, request, items):
     card = store.scorecard(request)
     if card and (card.get('reworks') or 0) >= REWORK_CAP:
         return (f"Request {request} has had {REWORK_CAP} reworks, the cap: a fourth round does not converge. Either accept "
-                "the current delivery with the open items marked not_met, so Alex sees what is missing, or submit a new "
+                "the current delivery with the open items marked not_met, so " + roster.owner() + " sees what is missing, or submit a new "
                 "request with a changed brief and say in brief_lesson what this one got wrong.")
     if not task:
         return None
@@ -624,7 +625,7 @@ def is_judgment(item):
 def summary(store, task, request=""):
     """What the owner needs to know about the declared checks, in plain words, or "" when there is nothing to say.
 
-    2026-10-24 (Alex: [quote removed]): every research result arrived under "Completion not
+    2026-10-24 (the owner: [quote removed]): every research result arrived under "Completion not
     verified: Requirement 1 ...: unverified." because requirements no machine can check (a comparison, a conclusion)
     were reported as failures. Judgment requirements are now silent; the owner judges them by reading. Only a declared
     check that failed, or that was declared and never run on the delivered file, is mentioned."""

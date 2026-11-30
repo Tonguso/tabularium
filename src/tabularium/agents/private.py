@@ -1,20 +1,20 @@
 """
-Tacitus -- Telegram Interface
+The private role -- Telegram Interface
 
 Run:
-    tabularium run private
+    tabularium run <the private agent's key>
 
-The message path lives in tabularium/core/agent_app.py (one class for all agents). This file holds what is Tacitus's
-alone: a role-scoped tool set, a voice, and a private companion's prompt. Tacitus is the example of the roster's
-private role: no shell, no delegation, no learning loop, the smallest tool set, and records that maintainers never
-read. Replace the standing method (skills/standing-method/SKILL.md) with the method you want followed on every turn.
+The message path lives in tabularium/core/agent_app.py (one class for all agents). This file holds what is the
+private agent's alone: a role-scoped tool set, a voice, and a private companion's prompt. The role has no shell, no
+delegation, no learning loop, the smallest tool set, and records that maintainers never read. Replace the standing
+method (skills/standing-method/SKILL.md) with the method you want followed on every turn. Who fills the role, and
+under what name, is the home's roster.json.
 """
 
 
 from pathlib import Path
 
 from tabularium.core.agent_app import AgentApp, Config
-from tabularium.core.roster import ROLES
 
 PRIVATE_ALLOWED_TOOLS = frozenset({
     'verify_requirement', 'task_decision', 'task_checkpoint', 'read_memory', 'background_task',
@@ -24,11 +24,9 @@ PRIVATE_ALLOWED_TOOLS = frozenset({
 })
 
 CONFIG = Config(
-    name="private", role=ROLES["private"], display="Tacitus",
-    token_env="PRIVATE_TELEGRAM_BOT_TOKEN", token_missing="PRIVATE_TELEGRAM_BOT_TOKEN not set.",
-    shared_token_envs=("TELEGRAM_BOT_TOKEN", "LIBRARIAN_TELEGRAM_BOT_TOKEN", "ENGINEER_TELEGRAM_BOT_TOKEN"),
-    token_refusal="Tacitus requires his own Telegram token.", token_refusal_style="raise",
-    provider_env="PRIVATE_MODEL_PROVIDER", provider_default="anthropic",
+    token_env="{KEY}_TELEGRAM_BOT_TOKEN", token_missing="{KEY}_TELEGRAM_BOT_TOKEN not set.",
+    token_refusal="{name} requires a Telegram token of its own.", token_refusal_style="raise",
+    provider_env="{KEY}_MODEL_PROVIDER", provider_default="anthropic",
     instance_port=8213, cdp_port=9228,
     activity_interval=8,
     reasoning_effort="low",
@@ -37,7 +35,7 @@ CONFIG = Config(
     prefs_model_key=True,
     start_reply="Here when you need me.",
     threads_stub="Use /tasks for requested background work. Our conversation does not require task tracking.",
-    auto_stub="Tacitus has no shell tools or command auto-mode.",
+    auto_stub="{name} has no shell tools or command auto-mode.",
     tts="openai", tts_voice="sage",
     tts_instructions="Speak warmly, calmly, and unhurried. Soft-spoken and measured, with genuine care. Never rushed.",
     email_browser_tools=False,
@@ -68,7 +66,7 @@ Use voice for conversational voice replies and text for precision or visual cont
         "/model <name> — switch model\n"
         "/voice   — voice replies: on · off · auto\n"
         "Voice    - send a voice note (transcribed)\n"
-        "Photo    — send an image for Tacitus to look at\n"
+        "Photo    — send an image for {name} to look at\n"
         "File     — send .docx / .txt / .pdf"
     ),
     checkpoint_note=("\n\n[Silent checkpoint — if the recent conversation covered anything worth "
@@ -83,10 +81,10 @@ Use voice for conversational voice replies and text for precision or visual cont
 )
 
 
-class TacitusApp(AgentApp):
+class PrivateApp(AgentApp):
     def dispatch_extra(self, name, inputs, chat_id):
         if name not in PRIVATE_ALLOWED_TOOLS:
-            return "That tool is outside Tacitus's role."
+            return f"That tool is outside {self.config.display}'s role."
         if name == "write_memory":
             return "Whole-file memory replacement is disabled. Use remember with an exact correction or sourced fact."
         if name == "remember":
@@ -96,10 +94,10 @@ class TacitusApp(AgentApp):
             if path.name.lower() in ("config.bat", ".env", "auth.json", "openai_chatgpt.dat"):
                 return "Credential files are not model-readable."
             if name in ("write_file", "edit_file") and not path.is_relative_to(self.AGENT_DIR.resolve()):
-                return "Tacitus's writes are limited to his own workspace."
+                return f"{self.config.display}'s writes are limited to its own workspace."
         return None
 
-def build(agent_dir, overrides=None):
-    """The private agent for this folder (see tabularium.agents.build)."""
-    from tabularium.agents import configure
-    return TacitusApp(configure(CONFIG, overrides or {}), agent_dir)
+def build(agent_dir, overrides, role):
+    """The private agent of this installation, in its folder (see tabularium.agents.build)."""
+    from tabularium.agents import identify
+    return PrivateApp(identify(CONFIG, role, overrides), agent_dir)

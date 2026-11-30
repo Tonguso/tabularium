@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from tests.agent_harness import make_agent, put
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.core.reply_envelope import Reply
 
 
@@ -26,7 +26,7 @@ class CompletionTests(unittest.TestCase):
         return agent, artifact
 
     def test_missing_failed_and_stale_proof_never_finish_for_all_roles(self):
-        for name in AGENTS:
+        for name in roster.agents():
             agent, artifact = self.agent(name)
             store = agent._background
             result = Reply('Everything is done', task_outcome='completed')
@@ -51,7 +51,7 @@ class CompletionTests(unittest.TestCase):
         owner's to judge by reading; they never block finishing and never reach the message. A declared check still
         has to pass, and only a failed or unrun declared check is named, in plain words."""
         from tabularium.records import verification
-        for name in AGENTS:
+        for name in roster.agents():
             root = self.root / ("judge-" + name); root.mkdir(exist_ok=True)
             agent = make_agent(name, root, background=True)
             store = agent._background

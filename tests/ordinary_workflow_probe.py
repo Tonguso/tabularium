@@ -7,14 +7,14 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from tabularium.learning import regression
 from tabularium.records import verification
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.records.background_runtime import TaskStore
 from tabularium.channels.owner_telegram import OWNER_CHAT_ID
 
 ROOT = Path(__file__).resolve().parents[1]
 
 def run(name):
-    store = TaskStore(ROOT / name, ROLES[name])
+    store = TaskStore(ROOT / name, roster.role(name))
     brief = ('Synthetic ordinary-workflow test. Write towers.txt containing exactly towers in your trial_output folder. '
              'Declare an executable contains check for the saved file and verify it before completing. '
              'No research, personal history or external actions. Use only these synthetic files. Keep the reply short.')
@@ -41,7 +41,7 @@ def run(name):
     return record
 pool = ThreadPoolExecutor(max_workers=4)
 try:
-    records = list(pool.map(run, [arg for arg in sys.argv[2:] if arg != '--eval-lane'] or ROLES))
+    records = list(pool.map(run, [arg for arg in sys.argv[2:] if arg != '--eval-lane'] or roster.agents()))
 finally:
     pool.shutdown()
 (ROOT / 'coordinator/scratch' / f'ordinary-{sys.argv[1]}.json').write_text(json.dumps(records, indent=2), encoding='utf-8')

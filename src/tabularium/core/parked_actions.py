@@ -1,6 +1,7 @@
 """An action that needs the owner's yes: parking it with Yes and No buttons, and running or cancelling it when he
 taps one or replies to the ask.
 """
+from tabularium.core import roster
 import json
 from tabularium.core.outcome import Refused
 
@@ -10,7 +11,7 @@ class ParkedActions:
 
     # Command autonomy: when auto mode is ON for a chat, execute_command runs without the yes/no gate.
     def _approved(self, tool: str, **fields) -> bool:
-        """True only while the runtime runs the parked call Alex said yes to: same tool, and every field a gate
+        """True only while the runtime runs the parked call the owner said yes to: same tool, and every field a gate
         checks equal to the parked inputs (the command gate checks the command)."""
         if not self._approving or self._approving[0] != tool:
             return False
@@ -18,7 +19,7 @@ class ParkedActions:
         return all(parked.get(k) == v for k, v in fields.items())
 
     def _park(self, chat_id: int, tool: str, inputs: dict, text: str, decision_id=None):
-        """A guarded call waits for Alex as a durable decision with its exact inputs (2026-10-21). Until then it
+        """A guarded call waits for the owner as a durable decision with its exact inputs (2026-10-21). Until then it
         waited 60 seconds in memory: a late yes counted as no and a restart forgot the question. Now it has no
         deadline, survives restarts, and his yes runs exactly this call once."""
         from tabularium.records import task_decisions
@@ -31,7 +32,7 @@ class ParkedActions:
         ask.decision_id = row["id"]
         ask.buttons = True
         self.send_message(chat_id, ask)
-        return Refused(f"Not done yet: parked for Alex's verdict as decision #{row['id']}. He has the exact action with "
+        return Refused(f"Not done yet: parked for {roster.owner()}'s verdict as decision #{row['id']}. He has the exact action with "
                        "Yes and No buttons under it; his Yes runs it exactly as parked. Do not retry it or ask again; "
                        "tell him it waits for his tap.")
 
@@ -51,14 +52,14 @@ class ParkedActions:
         if not unknown:
             return None
         if self.BACKGROUND_TASK_ID:
-            return Refused("NOT sent: " + ", ".join(unknown) + " is not an address Alex has written in this chat, and a worker "
+            return Refused("NOT sent: " + ", ".join(unknown) + f" is not an address {roster.owner()} has written in this chat, and a worker "
                            "cannot ask him. Ask with task_decision, naming the recipient and why; the foreground prepares the exact email.")
         return self._park(chat_id, "send_email", inputs,
                           "An email to an address you have not written in this chat: " + ", ".join(unknown) + "\n"
                           f"To: {inputs.get('to', '')}\nSubject: {inputs.get('subject', '')}\n\n{str(inputs.get('body', ''))[:600]}")
 
     def handle_press(self, press):
-        """Alex's tap on Yes or No under an ask. Queued durably first, then acknowledged to Telegram."""
+        """The owner's tap on Yes or No under an ask. Queued durably first, then acknowledged to Telegram."""
         from tabularium.records.outbox import PRESS
         named = PRESS.fullmatch(press.data or "")
         if named:
@@ -76,7 +77,7 @@ class ParkedActions:
     @staticmethod
     def _action_brief(tool, outcome):
         """One line for the chat about a parked action's run; the record keeps the whole output (2026-11-12: a
-        4,000-character PowerShell error dump reached Alex's phone as the answer to "Ok")."""
+        4,000-character PowerShell error dump reached the owner's phone as the answer to "Ok")."""
         if not outcome.startswith("Tool returned: "):
             return outcome[:600]
         body = outcome[len("Tool returned: "):]
@@ -93,7 +94,7 @@ class ParkedActions:
         return "Done. " + body[:300]
 
     def _run_parked(self, chat, decision, yes, source):
-        """Alex's verdict on a parked action, carried out once: his no declines it, his yes runs the exact parked
+        """The owner's verdict on a parked action, carried out once: his no declines it, his yes runs the exact parked
         call with the gates told it is approved. Returns the recorded outcome, or None when the action was already
         settled (a second yes runs nothing). The one path for a verdict however it arrives: as its own turn
         (_settle_by_reply) or inside the turn that asked (_settle_follow_up)."""
@@ -120,7 +121,7 @@ class ParkedActions:
 
     def _settle_follow_up(self, chat, message):
         """A verdict on a parked action that arrives while the turn that asked is still running is carried out here,
-        inside the turn (2026-11-15 14:41: the turn parked a desktop grant and sent the ask; Alex's "Yes" six seconds
+        inside the turn (2026-11-15 14:41: the turn parked a desktop grant and sent the ask; the owner's "Yes" six seconds
         later joined the turn as text, the model could only ask again). The verdict names its action: a tap on the
         ask's button, or a plain yes or no sent as a reply to the ask. Returns the history entry that stands for it,
         or None when the message is an ordinary follow-up."""
@@ -132,7 +133,7 @@ class ParkedActions:
         if pressed:
             decision = next((d for d in td.pending(self._background, chat, kind="action") if d["id"] == pressed), None)
             if decision is None:
-                return f"[Alex tapped {'Yes' if yes else 'No'} on parked action #{pressed}, which was already settled. Nothing ran.]"
+                return f"[{roster.owner()} tapped {'Yes' if yes else 'No'} on parked action #{pressed}, which was already settled. Nothing ran.]"
         elif yes is not None and ref is not None:
             decision = td.by_message(self._background, chat, ref.message_id)
             if not decision or decision["kind"] != "action":
@@ -143,12 +144,12 @@ class ParkedActions:
         outcome = self._run_parked(chat, decision, yes, source)
         tool = json.loads(decision["action"])["tool"]
         if pressed:
-            return (f"[Alex tapped {'Yes' if yes else 'No'} on parked action #{decision['id']} ({tool}). "
+            return (f"[{roster.owner()} tapped {'Yes' if yes else 'No'} on parked action #{decision['id']} ({tool}). "
                     f"{outcome or 'It was already settled; nothing ran.'}]")
         if outcome is None:
             return None
         return (f"{self.compose_turn(message, nudge=False)}\n[Parked action #{decision['id']} ({tool}): "
-                f"Alex said {'yes' if yes else 'no'}. {outcome}]")
+                f"{roster.owner()} said {'yes' if yes else 'no'}. {outcome}]")
 
     def _settle_by_reply(self, message):
         """A message that names a decision: a tap on an ask's Yes or No, a Telegram reply to the ask, the dashboard's
@@ -188,7 +189,7 @@ class ParkedActions:
             waiting = td.pending(self._background, chat, kind="action") if td.verdict(text) is not None else []
             if waiting:
                 ids = ", ".join(f"#{d['id']}" for d in waiting)
-                return False, (f"\n[Parked action {ids} still waits for Alex. This message names no ask, so it ran and "
+                return False, (f"\n[Parked action {ids} still waits for {roster.owner()}. This message names no ask, so it ran and "
                                "cancelled nothing: his verdict is a tap on Yes or No under the ask, or a reply to it. "
                                "If he meant this as that verdict, tell him so in one line.]")
             return False, ""
@@ -204,13 +205,13 @@ class ParkedActions:
                 return True, ""                                   # already settled: a second yes runs nothing
             if yes and action["tool"] == "desktop" and outcome.startswith("Tool returned"):
                 # A desktop grant is for the work that follows: his yes is the message that starts that turn.
-                return False, f"\n[Parked action #{decision['id']} (desktop take): Alex said yes. {outcome}]"
+                return False, f"\n[Parked action #{decision['id']} (desktop take): {roster.owner()} said yes. {outcome}]"
             self.send_message(chat, self._action_brief(action["tool"], outcome))
             # The agent sees what happened on its next turn.
             self.conversations.setdefault(chat, self.load_memory_context())
             self.conversations[chat] += [{"role": "user", "content": f"{self._ts(message)} {text}"},
                                          {"role": "assistant", "content": f"[Parked action #{decision['id']} "
-                                          f"({action['tool']}): Alex said {'yes' if yes else 'no'}. {outcome}]"}]
+                                          f"({action['tool']}): {roster.owner()} said {'yes' if yes else 'no'}. {outcome}]"}]
             self.save_conversation(chat)
             return True, ""
         return False, (f"\n[This message replies to decision #{decision['id']}: {decision['question']}. "

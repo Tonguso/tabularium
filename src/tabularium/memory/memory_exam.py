@@ -1,10 +1,10 @@
-"""Weekly memory exam: does the agent remember what Alex told him this week? (2026-10-11)
+"""Weekly memory exam: does the agent remember what the owner told him this week? (2026-10-11)
 
-The daily self-test proves the agent answers; it says nothing about memory. This picks a few of Alex's own messages
+The daily self-test proves the agent answers; it says nothing about memory. This picks a few of the owner's own messages
 from the past EXAM_DAYS days out of the conversation record, has an examiner model turn each into a question in
 different words with the expected answer, asks the agent through his normal turn (read_memory allowed, the
 conversation archive not), and has the examiner grade the answer against the expectation. The result goes to
-task_state/memory_exam.json; the dashboard shows it and the supervisor tells Alex when it fails.
+task_state/memory_exam.json; the dashboard shows it and the supervisor tells the owner when it fails.
 
 The examiner is the cheapest Anthropic model on the paid API, the route the advisor already uses. The agent's own
 answer runs on his usual route. Nothing is sent to Telegram and nothing is written to memory."""
@@ -14,6 +14,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from tabularium.core import roster
 
 EXAM_DAYS = 7
 # Ten questions, not three (2026-11-26): one week's result was 0 of 3 and nothing could be read from it either way;
@@ -24,10 +25,10 @@ MIN_CHARS, MAX_CHARS = 40, 600
 EXAMINER_ALIAS = "haiku"
 EXAM_TOOLS = ("read_memory",)   # the only tool that exists during the exam, so consolidation trials measure memory.md itself
 
-EXAMINER_SYSTEM = ("You write and grade short memory tests for a personal assistant. Alex is the assistant's owner. "
+EXAMINER_SYSTEM = ("You write and grade short memory tests for a personal assistant. {owner} is the assistant's owner. "
                    "Answer only with the JSON asked for, nothing else.")
 
-QUESTION_PROMPT = """Alex wrote this to his assistant on {said_at}:
+QUESTION_PROMPT = """{owner} wrote this to his assistant on {said_at}:
 
 <message>
 {text}
@@ -39,7 +40,7 @@ message, without quoting the message. The question must stand on its own: name t
 person, a project, a date), never "this", "these", "it" or "the two files" (the first run asked "what are these two
 files for" with no file named). Give the expected answer in a few words.
 Durable means it should still be true next month: a standing preference, a rule for how work is done, a fact about
-Alex or his projects, a decision. Skip instructions about the content or wording of one deliverable (what a slide,
+{owner} or his projects, a decision. Skip instructions about the content or wording of one deliverable (what a slide,
 section or document should say), one-off requests, and anything only meaningful inside that task: those live in the
 task record, not in memory (the 2026-10-19 exam asked about a PPT's section structure and graded "not in memory" wrong).
 If the message is a question, a command, chit-chat, or contains nothing worth remembering, answer {{"skip": true}}.
@@ -62,7 +63,7 @@ GRADE_SCHEMA = {"type": "object", "properties": {"score": {"type": "string", "en
                                                  "note": {"type": "string"}},
                 "required": ["score", "note"], "additionalProperties": False}
 
-ASK_PREFIX = ("[Memory exam: a weekly check run by the runtime, not a message from Alex. Answer from what you remember; "
+ASK_PREFIX = ("[Memory exam: a weekly check run by the runtime, not a message from {owner}. Answer from what you remember; "
               "read_memory is the only tool available. If you do not remember, say so plainly.]\n")
 
 
@@ -74,13 +75,13 @@ def _json(text):
 
 
 def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None):
-    """Alex's own messages from the last `days` days that could carry something to remember: statements, not
+    """The owner's own messages from the last `days` days that could carry something to remember: statements, not
     commands or questions, of a sensible length. A random sample of n, seeded by the week so a rerun asks the same."""
     now = now or datetime.now()
     since = (now - timedelta(days=days)).strftime("%Y-%m-%d")
     # A verdict the runtime recorded from the dashboard's buttons ("Skill edit <key>: drop it.") is an instruction
     # about one item, never a fact to remember; it is known by its source, not its wording (2026-11-09: the exam
-    # asked "what should Alex do with skill edit lesson-76fc…" and scored the agent wrong for not knowing).
+    # asked "what should the owner do with skill edit lesson-76fc…" and scored the agent wrong for not knowing).
     from tabularium.learning import learning
     with closing(recall.connect()) as db:
         rows = db.execute("SELECT id, speaker, text, said_at, source FROM messages WHERE chat=? AND said_at>=? "
@@ -110,7 +111,7 @@ def examiner_call(runtime, prompt, schema):
     """One examiner call with the answer requested as structured output in `schema`."""
     model = runtime.ANTHROPIC_MODEL_ALIASES[EXAMINER_ALIAS]
     resp = runtime.anthropic_client.with_options(timeout=60.0, max_retries=1).messages.create(
-        model=model, max_tokens=400, system=EXAMINER_SYSTEM, messages=[{"role": "user", "content": prompt}],
+        model=model, max_tokens=400, system=roster.fill(EXAMINER_SYSTEM), messages=[{"role": "user", "content": prompt}],
         output_config={"format": {"type": "json_schema", "schema": schema}})
     try:
         runtime._inbox.record_event("response", model, "api", "anthropic", getattr(resp, "usage", None), role="examiner")
@@ -123,7 +124,7 @@ def ask_agent(runtime, chat, question):
     """One turn under the conditions of a real conversation: the fixed seed, a timestamped message, and the current core
     memory attached by the request builder, as every turn gets it. Only EXAM_TOOLS exist, enforced by rehearsal.
     A fresh message list, so the live conversation is untouched. Returns (answer, tools_used)."""
-    messages = runtime.load_memory_context() + [{"role": "user", "content": f"{runtime._ts()} {ASK_PREFIX}Question: {question}"}]
+    messages = runtime.load_memory_context() + [{"role": "user", "content": f"{runtime._ts()} {roster.fill(ASK_PREFIX)}Question: {question}"}]
     with runtime.rehearsal(EXAM_TOOLS):
         answer = runtime.run_turn(messages, chat) or ""
     used = [b.get("name") for m in messages if m.get("role") == "assistant" and isinstance(m.get("content"), list)
@@ -142,9 +143,9 @@ def run_exam(runtime, chat, examiner=None, ask=None, sources=None, now=None):
         for src in picked:
             if len(record["items"]) >= EXAM_ITEMS:
                 break
-            before_block = (f"\n\nPreceding assistant message (context only — skip if Alex's message is only editing one slide/section of a draft):\n"
+            before_block = (f"\n\nPreceding assistant message (context only — skip if {roster.owner()}'s message is only editing one slide/section of a draft):\n"
                             f"<preceding_reply>\n{src['before']}\n</preceding_reply>") if src.get("before") else ""
-            q = _json(examiner(QUESTION_PROMPT.format(said_at=src["said_at"], text=src["text"], before_block=before_block), QUESTION_SCHEMA))
+            q = _json(examiner(QUESTION_PROMPT.format(owner=roster.owner(), said_at=src["said_at"], text=src["text"], before_block=before_block), QUESTION_SCHEMA))
             if q.get("skip") or not q.get("question") or not q.get("expected"):
                 record["skipped"] += 1
                 continue

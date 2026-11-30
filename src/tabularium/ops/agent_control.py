@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 from tabularium.core.agent_runtime import atomic_json
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.models.provider_routing import read, config
 
 
@@ -46,13 +46,13 @@ def start_controls(root, describe):
 
 
 
-def request_restart(agents=AGENTS, root=None):
+def request_restart(agents=None, root=None):
     """Submit one release; the supervisor tests, drains, starts and verifies it."""
     from tabularium.ops import release
     from tabularium.ops.supervisor import read_json
     import uuid
     root = Path(root or _home())
-    if any(a not in AGENTS for a in agents):
+    if any(a not in roster.agents() for a in agents or ()):
         raise ValueError('Unknown agent')
     if release.uncommitted():
         raise RuntimeError('Commit tracked changes before requesting a release')
@@ -64,7 +64,7 @@ def request_restart(agents=AGENTS, root=None):
             return prior['components']
         raise RuntimeError('A release is already active; finish it before requesting another')
     # Shared runtime code has no independently deployable agent subset.
-    components = list(AGENTS)+['dashboard']
+    components = list(roster.agents())+['dashboard']
     atomic_json(path, {'id': uuid.uuid4().hex, 'agent': 'all', 'status': 'queued',
                       'target': target, 'components': components, 'updated': time.time()})
     return components
@@ -122,7 +122,7 @@ def open_dashboard():
         webbrowser.open(url)
         return "pywebview is not installed; opened " + url + " in the default browser"
     import ctypes
-    APP_ID, TITLE = "Tabularium.Agents", "Tabularium"
+    APP_ID, TITLE = "Tabularium.Agents", "Tabularium"          # the app is Tabularium (the owner, 2026-11-14); the dashboard page inside it is Tabularium
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)   # groups with the pinned shortcut
     icon = Path(__file__).resolve().parents[1] / "dashboard" / "static" / "assets" / "tabularium.ico"
 
@@ -166,24 +166,23 @@ def main(args):
     elif args and args[0] == "start_all":
         print(start_all())
     elif args and args[0] == "restart":
-        names = [a for a in args[1:] if not a.startswith("--")] or list(AGENTS)
+        names = [a for a in args[1:] if not a.startswith("--")] or list(roster.agents())
         done = request_restart(names)
         print("Release queued for " + ", ".join(done) + "; each finishes its current work, then comes back.")
     elif args and args[0] == "status":
         print(status())
     elif args and args[0] == "eval":
         from tabularium.learning import regression
-        from tabularium.core.roster import ROLES
         from tabularium.records.background_runtime import TaskStore
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         root = _home()
-        name = next((a for a in args[1:] if not a.startswith("--")), "coordinator")
-        if name not in AGENTS:
+        name = next((a for a in args[1:] if not a.startswith("--")), None) or roster.agents()[0]
+        if name not in roster.agents():
             sys.exit("Unknown agent: " + name)
         agent_root = root / name
         if "--review" in args:                                  # the reviewer's exam: planted defects, counted (2026-11-26)
             from tabularium.learning import review_exam
-            if not ROLES[name].delegates:
+            if not roster.role(name).delegates:
                 sys.exit(name + " reviews no delegated work.")
             record = review_exam.run(agent_root)
             print(review_exam.summary(record)); print("Saved:", record["path"])
@@ -196,7 +195,7 @@ def main(args):
         interactive = "--interactions" in args
         if interactive and ("--collect" in args or "--signal" in args):
             sys.exit("Choose one evaluation profile: interactions, collect or signal.")
-        store = None if interactive else TaskStore(agent_root, ROLES[name])
+        store = None if interactive else TaskStore(agent_root, roster.role(name))
         cases = regression.load_cases(agent_root)
         if "--collect" in args:
             import json
@@ -238,7 +237,7 @@ def main(args):
         from tabularium.learning import learning
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         root = _home()
-        for name in [a for a in args[1:] if not a.startswith("--")] or ["coordinator"]:
+        for name in [a for a in args[1:] if not a.startswith("--")] or [roster.agents()[0]]:
             if "--migrate" in args:       # 2026-11-10: checks without receipts become judgements; the grouping runs once
                 from tabularium.learning import dockets
                 out = dockets.migrate(root / name, OWNER_CHAT_ID)
@@ -248,15 +247,14 @@ def main(args):
             print(learning.digest(root / name, OWNER_CHAT_ID))
     elif args and args[0] in ("exam", "review"):
         # Weekly memory checks on demand (2026-10-11): the agent's self-test worker picks up the flag within a minute.
-        names = [a for a in args[1:] if not a.startswith("--")] or list(AGENTS)
+        names = [a for a in args[1:] if not a.startswith("--")] or list(roster.agents())
         for name in names:
             flag = _home() / name / "task_state" / f"memory_{args[0]}_requested"
             flag.parent.mkdir(parents=True, exist_ok=True); flag.touch()
         print(f"Memory {args[0]} requested for " + ", ".join(names) + "; results in <agent>/task_state/memory_" + args[0] + ".json within a few minutes.")
     elif args and args[0] == "corrections":
         # The replay of recorded corrections on demand (2026-11-23): picked up within a minute once the chat is quiet.
-        from tabularium.core.roster import ROLES
-        names = [a for a in args[1:] if not a.startswith("--")] or [n for n in AGENTS if ROLES[n].learns]
+        names = [a for a in args[1:] if not a.startswith("--")] or [n for n in roster.agents() if roster.role(n).learns]
         for name in names:
             flag = _home() / name / "task_state" / "correction_eval_requested"
             flag.parent.mkdir(parents=True, exist_ok=True); flag.touch()

@@ -1,6 +1,6 @@
 """Provider usage and a separately labelled heuristic effort score, and the per-turn awareness line.
 
-Nothing here stops work. Alex, 2026-10-08: no budget ceiling of any kind; the agent decides whether more
+Nothing here stops work. The owner, 2026-10-08: no budget ceiling of any kind; the agent decides whether more
 tokens are worth it and says so in the result; loops are stopped by the engine's detectors (identical-call
 guard, runaway streak), not by a number. The cap-and-pause regime of 2026-10-06 to 10-08 stopped eleven
 productive tasks and caught no loop, and project_budget.py, which carried it, was replaced by this module on

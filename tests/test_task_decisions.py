@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from tabularium.records.background_runtime import TaskStore
-from tabularium.core.roster import ROLES
+from tabularium.core import roster
 from tabularium.core.reply_envelope import Reply
 from tabularium.records.task_decisions import answer_record, verify_reply
 from tabularium.records.worker_lease import WorkerLease
@@ -38,7 +38,7 @@ class DurableDecisionTests(unittest.TestCase):
 
     def test_all_roles_wait_answer_restart_deliver_without_claiming_unverified_completion(self):
         self.source()
-        for role in ROLES.values():
+        for role in roster.current().agents:
             self.store.role = role
             # A declared check that never ran: "completed" from the worker is not proof
             ident = self.store.start(1, role.name + " report", "", completion_items=[
@@ -88,7 +88,7 @@ class DurableDecisionTests(unittest.TestCase):
         self.assertIn("Old unresolved choice", TaskStore(self.root).live_context(1))
 
     def test_waiting_delegate_reports_through_owner_not_duplicate_chat(self):
-        self.store.role = ROLES["librarian"]
+        self.store.role = roster.role("librarian")
         db = sqlite3.connect(self.store.database)
         try:
             db.execute("CREATE TABLE research_requests(task INTEGER)")
@@ -146,7 +146,7 @@ class AgentDecisionFlowTests(unittest.TestCase):
             tmp.cleanup()
 
     def test_all_agents_tools_context_and_omitted_claim_audit(self):
-        for name in ROLES:
+        for name in roster.agents():
             tmp = tempfile.TemporaryDirectory()
             try:
                 agent = make_agent(name, tmp.name)

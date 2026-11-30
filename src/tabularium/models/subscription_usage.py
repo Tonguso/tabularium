@@ -1,7 +1,7 @@
 """Cached allowance reads; no inference prompts and no credentials in cached/UI data."""
 from tabularium.paths import home as _home
 from tabularium.models.openai_chatgpt import ChatGPTPlan
-from tabularium.core.roster import AGENTS
+from tabularium.core import roster
 from tabularium.core.wire_budget import message_budget
 import asyncio
 import json
@@ -26,7 +26,7 @@ def read_cache():
 
 def openai_status():
     rows=[]
-    for name in AGENTS:
+    for name in roster.agents():
         try:
             plan=ChatGPTPlan(name.capitalize())
             profile=plan.load() or {}

@@ -1,7 +1,7 @@
-"""Weekly memory review: a report of clean-up candidates in memory.md, for the agent to propose to Alex (2026-10-11).
+"""Weekly memory review: a report of clean-up candidates in memory.md, for the agent to propose to the owner (2026-10-11).
 
 Nothing here changes memory. The report lists what a reader would want to merge or retire; the agent reads it,
-proposes the edits to Alex in one message, and changes nothing until he agrees (the same rule as approved lessons).
+proposes the edits to the owner in one message, and changes nothing until he agrees (the same rule as approved lessons).
 
 Candidates:
 - duplicates: two bullet lines that say nearly the same thing (character-bigram Jaccard >= DUP_THRESHOLD), outside the
@@ -10,7 +10,7 @@ Candidates:
 - stale ACTIVE sections: a heading marked ACTIVE whose text carries no date in the last STALE_ACTIVE_DAYS days;
 - core size: the lines above the detail marker, which every turn pays for;
 - changed facts (2026-11-11, after Anthropic's note on agent memory): every current sourced fact is read against
-  Alex's later messages, and the examiner model says whether he changed it. The record outranks the note. The
+  the owner's later messages, and the examiner model says whether he changed it. The record outranks the note. The
   memory file had carried two "current" email methods for two days, one of them superseded by his own message.
 Output: task_state/memory_review.md (the report) and task_state/memory_review.json (counts, for the dashboard and
 for the one-time note the agent receives on his next turn)."""
@@ -20,16 +20,17 @@ from tabularium.memory.memory_store import current_facts
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from tabularium.core import roster
 
 DUP_THRESHOLD = 0.6
 MAX_FACT_CHECKS = 60
 FACT = re.compile(r"(?ms)^### Fact ([0-9a-f]+)\n```json\n(.*?)\n```")
-CHANGE_PROMPT = """A fact recorded about Alex, and messages he sent later that share words with it.
+CHANGE_PROMPT = """A fact recorded about {owner}, and messages he sent later that share words with it.
 
 Recorded from his message of {said_at}: "{quote}"
 Fact: {content}
 
-Later messages from Alex:
+Later messages from {owner}:
 {later}
 
 Did a later message change, revoke or replace what the fact records (a new decision, a changed preference, a method he
@@ -127,7 +128,7 @@ def stale_active(text, today, days=STALE_ACTIVE_DAYS):
 
 
 def sourced_facts(text):
-    """Current facts that came from one of Alex's messages: id, content, the source message id, when, his words."""
+    """Current facts that came from one of the owner's messages: id, content, the source message id, when, his words."""
     out = []
     for m in FACT.finditer(current_facts(text)):
         try:
@@ -148,7 +149,7 @@ def sourced_facts(text):
 
 
 def changed_facts(text, chat, recall, examiner, limit=MAX_FACT_CHECKS):
-    """Each current sourced fact against Alex's later messages on the same words. The examiner reads them and says
+    """Each current sourced fact against the owner's later messages on the same words. The examiner reads them and says
     whether he changed the fact; its verdict must name one of the messages shown. Stops at the first examiner
     failure and reports it, so a model outage never reads as "nothing changed"."""
     out, error = [], ""
@@ -162,7 +163,7 @@ def changed_facts(text, chat, recall, examiner, limit=MAX_FACT_CHECKS):
             continue
         shown = "\n".join(f"- message {m['id']} ({str(m.get('said_at', ''))[:16]}): {str(m.get('excerpt', ''))[:500]}" for m in later)
         try:
-            verdict = json.loads(examiner(CHANGE_PROMPT.format(said_at=fact["said_at"][:10], quote=fact["quote"],
+            verdict = json.loads(examiner(CHANGE_PROMPT.format(owner=roster.owner(), said_at=fact["said_at"][:10], quote=fact["quote"],
                                                                content=fact["content"], later=shown), CHANGE_SCHEMA) or "")
         except ValueError:
             continue
@@ -195,7 +196,7 @@ def review(text, today=None, chat=None, recall=None, examiner=None):
 
 def report_markdown(result, path_hint=""):
     lines = [f"# Memory review {result['today']}", "",
-             f"{result['candidates']} candidate clean-up(s). Propose them to Alex; change nothing until he agrees.",
+             f"{result['candidates']} candidate clean-up(s). Propose them to {roster.owner()}; change nothing until he agrees.",
              f"Core (above the detail marker): {result['core_lines']} lines of {result['total_lines']}.", ""]
     if result["duplicates"]:
         lines += ["## Near-duplicate bullets (merge or drop one)", ""]
@@ -226,7 +227,7 @@ def report_markdown(result, path_hint=""):
 
 def run(agent_dir, today=None, chat=None, recall=None, examiner=None):
     """Review <agent_dir>/memory.md and write the report and the json summary under task_state. Returns the summary.
-    With `chat`, `recall` and `examiner`, the sourced facts are also read against Alex's later messages."""
+    With `chat`, `recall` and `examiner`, the sourced facts are also read against the owner's later messages."""
     agent_dir = Path(agent_dir)
     memory = agent_dir / "memory.md"
     text = memory.read_text(encoding="utf-8-sig") if memory.exists() else ""

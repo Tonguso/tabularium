@@ -1,6 +1,7 @@
 """The agent's scheduled checks of its own memory: the review, the trial, the exam and the replay of the owner's
 corrections.
 """
+from tabularium.core import roster
 import json
 import time
 
@@ -9,7 +10,7 @@ class MemoryChecks:
     """Part of AgentApp (tabularium.core.agent_app): methods moved here unchanged on 2026-11-24."""
 
     def run_memory_review(self):
-        """Report clean-up candidates in memory.md; the agent proposes them to Alex on his next turn."""
+        """Report clean-up candidates in memory.md; the agent proposes them to the owner on his next turn."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.memory import memory_review, memory_exam
         examiner = ((lambda prompt, schema: memory_exam.examiner_call(self, prompt, schema))
@@ -34,7 +35,7 @@ class MemoryChecks:
                 f"({len(result['duplicates'])} near-duplicate bullets, {len(result['expired_facts'])} expired facts, "
                 f"{len(result['stale_active'])} ACTIVE sections without a recent date, {len(result.get('changed_facts', []))} "
                 f"sourced facts his later messages changed). When convenient, read it and propose "
-                "the edits to Alex in one short message; change nothing until he agrees. Clean-ups go through "
+                f"the edits to {roster.owner()} in one short message; change nothing until he agrees. Clean-ups go through "
                 "remember(kind=consolidate): gather the edits, state=trial, show him the exam before/after, apply on his go.]")
 
     def run_memory_trial(self):
@@ -69,7 +70,7 @@ class MemoryChecks:
         return record
 
     def run_memory_exam(self):
-        """Ask the agent a few questions about what Alex told him this week; record the result, send nothing."""
+        """Ask the agent a few questions about what the owner told him this week; record the result, send nothing."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.memory import memory_exam
         self.ensure_initialised(OWNER_CHAT_ID)

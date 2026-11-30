@@ -71,7 +71,7 @@ def label(route):
     return f"{route['model']} · {KINDS[route['kind']]}"
 
 
-# A temporary switch to one route, beside the permanent order: Alex asked to switch to OpenAI for a
+# A temporary switch to one route, beside the permanent order: the owner asked to switch to OpenAI for a
 # while, not to reorder routing.json (2026-11-14). Its own file, so routing.json is never rewritten.
 OVERRIDE = 'routing_override.json'
 
@@ -172,7 +172,7 @@ def timed_out_before_acting(exc, agent):
 
     Timeouts stay off the hand-off list above because a request that timed out may still have run and
     executed tools, and repeating those on another route is not safe. When this turn has executed no tool
-    there is nothing to repeat (2026-11-19: Alex's 20:40 questions died on a Claude Code timeout at step
+    there is nothing to repeat (2026-11-19: the owner's 20:40 questions died on a Claude Code timeout at step
     zero and the whole turn stopped, though three further routes were configured)."""
     if not any(word in str(exc).lower() for word in ('timed out', 'timeout')):
         return None
@@ -227,7 +227,7 @@ def run(agent, messages, chat):
                 raise
             reasons.append(KINDS[route['kind']] + ': ' + str(rejected))
             # A quota already announced and merely re-confirmed when its cooldown lapsed is not
-            # news: Alex was told "limit reached" again five hours after the first notice
+            # news: the owner was told "limit reached" again five hours after the first notice
             # (2026-10-05). Announce only when a route newly runs out; success clears the record.
             subscription = route['kind'].endswith('subscription')
             # Needs a person: sign-in expired, or the Claude CLI is missing (2026-10-20: a silent two-day fallback).
