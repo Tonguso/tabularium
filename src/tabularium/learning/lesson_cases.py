@@ -292,8 +292,10 @@ def verdict(floor, ceiling):
     return "calibrated", f"the rule makes the difference: {down} of {len(floor)} passed without it, {up} of {len(ceiling)} with it"
 
 
-def reconcile(store):
-    """Grade settled calibrations (called from the task monitor beside trials.reconcile). Nothing is sent."""
+def reconcile(store, now=None):
+    """Grade settled calibrations (called from the task monitor beside trials.reconcile). Nothing is sent. A grading
+    the judge did not complete is tried again later (regression.grading_owed) before it is recorded."""
+    now = time.time() if now is None else now
     db = learning.ProjectStore(store.agent_dir).connect()
     try:
         rows = list(db.execute("SELECT chat,key,data FROM records WHERE kind='lesson' AND "
@@ -306,6 +308,8 @@ def reconcile(store):
             c = d.get(slot) or {}
             calibration = c.get("calibration") or {}
             if c.get("status") != "calibrating" or calibration.get("done") or not calibration.get("runs"):
+                continue
+            if (calibration.get("grading") or {}).get("after", 0) > now:
                 continue
             tasks = [store.get(r["task"]) for r in calibration["runs"]]
             if any(t["status"] in regression.ACTIVE or store.lease_busy(t["id"]) for t in tasks):
@@ -321,6 +325,11 @@ def reconcile(store):
                     g.update(passed=False, quality=0, note="Run did not finish: " + task["status"])
                 g.update(task=task["id"], status=task["status"])
                 grades[run["arm"]].append(g)
+            silent = regression.ungraded(grades["floor"] + grades["ceiling"])
+            if silent and regression.grading_owed(calibration, silent, now):
+                learning._update(store.agent_dir, row["chat"], row["key"],
+                                 lambda dd, slot=slot, grading=calibration["grading"]: dd[slot]["calibration"].update(grading=grading))
+                continue
             status, reason = verdict(grades["floor"], grades["ceiling"])
             calibration.update(done=True, finished=time.time(), grades=grades, verdict=reason)
             (Path(calibration["folder"]) / "evidence.json").write_text(json.dumps(dict(case=case, calibration=calibration), ensure_ascii=False, indent=2), encoding="utf-8")

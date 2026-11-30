@@ -193,12 +193,11 @@ def answer(runtime, chat, case):
 
 
 def judge_call(runtime, prompt):
+    from tabularium.models import structured
     model = runtime.ANTHROPIC_MODEL_ALIASES[JUDGE_ALIAS]
-    resp = runtime.anthropic_client.with_options(timeout=60.0, max_retries=1).messages.create(
-        model=model, max_tokens=400, system=JUDGE_SYSTEM, messages=[{"role": "user", "content": prompt}],
-        output_config={"format": {"type": "json_schema", "schema": JUDGE_SCHEMA}})
+    text, resp = structured.answer(runtime.anthropic_client, model, JUDGE_SYSTEM, prompt, JUDGE_SCHEMA, timeout=60.0)
     runtime._inbox.record_event("response", model, "api", "anthropic", getattr(resp, "usage", None), role="examiner")
-    return "\n".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+    return text
 
 
 def _env_fingerprint(agent_dir, release_commit=""):

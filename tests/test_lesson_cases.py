@@ -124,7 +124,7 @@ class LessonCases(unittest.TestCase):
     def test_a_judgment_requirement_is_graded_by_the_judge_and_a_silent_judge_is_not_a_broken_case(self):
         judged = [dict(id="tone", description="The reply reads as the owner's own words", check=dict(kind="judgment", rubric="Met only if no phrase is the assistant's own."))]
 
-        def run(judge):
+        def run(judge, passes=1):
             key = self.lesson(rule=f"Rule {len(seen)} {judge.__name__}")
             lesson_cases.fill(self.root, 1, key, "case", None, "Owner's wording", judged)
             lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
@@ -132,7 +132,8 @@ class LessonCases(unittest.TestCase):
                 (self.store.directory(r["task"]) / "result.txt").write_text(r["arm"], encoding="utf-8")
                 put(self.store, r["task"], "finished")
             with patch.object(regression, "api_judge", judge):
-                lesson_cases.reconcile(self.store)
+                for n in range(passes):
+                    lesson_cases.reconcile(self.store, now=1000 + n * (regression.GRADE_RETRY + 1))
             return self.read(key)
         seen = []
 
@@ -146,10 +147,39 @@ class LessonCases(unittest.TestCase):
         case = run(answers)
         self.assertEqual(case["status"], "calibrated", case["calibration"]["verdict"])
         self.assertEqual(len(seen), 2 * lesson_cases.RUNS)
-        case = run(silent)
+        case = run(silent)                                    # one silent grading settles nothing: it is tried again
+        self.assertEqual(case["status"], "calibrating")
+        self.assertEqual(case["calibration"]["grading"]["attempts"], 1)
+        case = run(silent, passes=regression.GRADE_ATTEMPTS)
         self.assertEqual(case["status"], "rejected")
         self.assertIn("not graded", case["calibration"]["verdict"])
         self.assertNotIn("broken", case["calibration"]["verdict"])
+
+    def test_a_judge_that_answers_on_the_second_grading_calibrates_the_case(self):
+        """2026-11-30: the judge's answer was cut off at its output limit, the calibration was recorded as refused,
+        and the edit the owner had approved went back to his list unchanged, each time he approved it. The runs are
+        saved; a grading the judge did not complete is repeated, and the first complete one is the verdict."""
+        judged = [dict(id="tone", description="The reply reads as the owner's own words", check=dict(kind="judgment", rubric="Met only if no phrase is the assistant's own."))]
+        key = self.lesson(rule="Rule cut off")
+        lesson_cases.fill(self.root, 1, key, "case", None, "Owner's wording", judged)
+        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        for r in self.read(key)["calibration"]["runs"]:
+            (self.store.directory(r["task"]) / "result.txt").write_text(r["arm"], encoding="utf-8")
+            put(self.store, r["task"], "finished")
+        calls = []
+
+        def judge(prompt, schema):
+            calls.append(prompt)
+            if len(calls) <= 2 * lesson_cases.RUNS:
+                return '{"items": [{"id": "tone", "met": true, "reason": "the reply uses'      # cut off mid-string
+            return json.dumps({"items": [{"id": "tone", "met": json.loads(prompt)["candidate"] == "ceiling", "reason": "read"}]})
+        with patch.object(regression, "api_judge", judge):
+            lesson_cases.reconcile(self.store, now=1000)
+            self.assertEqual(self.read(key)["status"], "calibrating")
+            lesson_cases.reconcile(self.store, now=1001)                       # too soon: no second call yet
+            self.assertEqual(len(calls), 2 * lesson_cases.RUNS)
+            lesson_cases.reconcile(self.store, now=1000 + regression.GRADE_RETRY + 1)
+        self.assertEqual(self.read(key)["status"], "calibrated", self.read(key)["calibration"].get("verdict"))
 
     def test_calibration_is_a_band_over_repeated_runs_not_one_flaky_pair(self):
         """2026-11-02 (GDPevo): one pass without the rule, or one failure with it, no longer decides the case."""

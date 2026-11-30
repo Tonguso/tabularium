@@ -272,7 +272,8 @@ def clean_pass(record):
     return True
 
 
-def reconcile(store, send):
+def reconcile(store, send, now=None):
+    now = time.time() if now is None else now
     db = learning.ProjectStore(store.agent_dir).connect()
     try:
         rows = list(db.execute("SELECT chat,key,data FROM records WHERE kind='lesson' AND json_extract(data, '$.trial.version')=2"))
@@ -289,6 +290,8 @@ def reconcile(store, send):
             tasks = [store.get(r['task']) for r in record['runs']]
             if any(t['status'] in regression.ACTIVE or store.lease_busy(t['id']) for t in tasks):
                 continue
+            if (record.get('grading') or {}).get('after', 0) > now:
+                continue
             cases = {c['id']: c for c in record['cases']}
             outcomes = []
             for run, task in zip(record['runs'], tasks):
@@ -300,6 +303,10 @@ def reconcile(store, send):
                     grade.update(passed=False, quality=0, note='Run did not finish: ' + task['status'])
                 outcomes.append(dict(run, status=task['status'], grade=grade,
                                      usage=regression.generation_usage(folder), answer=str(answer)))
+            silent = regression.ungraded([o['grade'] for o in outcomes])
+            if silent and regression.grading_owed(record, silent, now):     # the judge did not answer: grade the saved runs again later
+                learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
+                continue
             record.update(done=True, finished=time.time(), outcomes=outcomes)
             (Path(record['folder']) / 'evidence.json').write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
             path = Path(record['folder']) / 'report.md'

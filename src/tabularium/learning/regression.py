@@ -517,12 +517,31 @@ def judge_from_env():
     client = anthropic.Anthropic()
 
     def judge(prompt, schema):
-        resp = client.with_options(timeout=120.0, max_retries=1).messages.create(
-            model=JUDGE_MODEL, max_tokens=800, system=JUDGE_SYSTEM, messages=[{"role": "user", "content": prompt}],
-            output_config={"format": {"type": "json_schema", "schema": schema}})
-        return ("".join(b.text for b in resp.content if getattr(b, "type", None) == "text"),
-                dict(input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens, known=True))
+        from tabularium.models import structured
+        text, resp = structured.answer(client, JUDGE_MODEL, JUDGE_SYSTEM, prompt, schema)
+        return text, dict(input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens, known=True)
     return judge
+
+
+GRADE_ATTEMPTS = 3          # gradings tried before a judge that does not answer is recorded as such
+GRADE_RETRY = 900           # seconds between them
+
+
+def ungraded(grades):
+    """The reasons of the requirements the judge gave no verdict on, across these gradings."""
+    return [str(item.get("reason")) for grade in grades for item in grade.get("items", [])
+            if item.get("status") == "unverified" and str(item.get("reason")).startswith("Judge unverified")]
+
+
+def grading_owed(record, reasons, now):
+    """Count a grading the judge did not complete on `record` (a calibration or a trial). True while another
+    attempt is owed: the caller leaves the record unsettled and grades the saved runs again after `grading.after`.
+    A judge that did not answer says nothing about the work it was asked to judge; until 2026-11-30 one silent or
+    cut-off answer settled the record, as a refused case or a failed trial, and the edit went back to the owner."""
+    grading = record.get("grading") or {}
+    attempts = int(grading.get("attempts", 0)) + 1
+    record["grading"] = dict(attempts=attempts, after=now + GRADE_RETRY, reason=reasons[0][:200])
+    return attempts < GRADE_ATTEMPTS
 
 
 def api_judge(prompt, schema):

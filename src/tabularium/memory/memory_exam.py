@@ -109,15 +109,14 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
 
 def examiner_call(runtime, prompt, schema):
     """One examiner call with the answer requested as structured output in `schema`."""
+    from tabularium.models import structured
     model = runtime.ANTHROPIC_MODEL_ALIASES[EXAMINER_ALIAS]
-    resp = runtime.anthropic_client.with_options(timeout=60.0, max_retries=1).messages.create(
-        model=model, max_tokens=400, system=roster.fill(EXAMINER_SYSTEM), messages=[{"role": "user", "content": prompt}],
-        output_config={"format": {"type": "json_schema", "schema": schema}})
+    text, resp = structured.answer(runtime.anthropic_client, model, roster.fill(EXAMINER_SYSTEM), prompt, schema, timeout=60.0)
     try:
         runtime._inbox.record_event("response", model, "api", "anthropic", getattr(resp, "usage", None), role="examiner")
     except Exception:
         pass
-    return "\n".join(b.text for b in resp.content if getattr(b, "type", None) == "text")
+    return text
 
 
 def ask_agent(runtime, chat, question):
