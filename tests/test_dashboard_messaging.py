@@ -197,6 +197,46 @@ class DashboardMessaging(unittest.TestCase):
         self.assertEqual([r['text'] for r in rows], ['Actual queued input','Actual queued reply'])
         self.assertEqual(rows[0]['status'],'done')
 
+    def test_a_refused_write_is_answered_only_after_its_body_has_arrived(self):
+        """A client writes its headers, then its body. A refusal sent after the headers alone races the body: when
+        the body comes second it meets a closed connection and the page sees a broken connection instead of the
+        reason (the same fault failed two release gates in ten in the Gemini bridge, 2026-11-30). Both refusals that
+        happen before the body is read are held until it has come: the stale page token and the size limit."""
+        from tabularium.dashboard import server as dashboard
+        import socket
+        import threading
+        from http.server import ThreadingHTTPServer
+        ready = patch.object(dashboard, 'ROOT', self.root)
+        ready.start(); self.addCleanup(ready.stop)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), dashboard.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close); self.addCleanup(server.shutdown)
+
+        def refused(path, body, token):
+            head = (f"POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{dashboard.PORT}\r\nOrigin: {dashboard.URL}\r\n"
+                    f"Content-Type: application/json\r\n" + (f"X-CSRF-Token: {token}\r\n" if token else "") +
+                    f"Content-Length: {len(body)}\r\n\r\n").encode()
+            client = socket.create_connection(('127.0.0.1', server.server_port), timeout=5)
+            try:
+                client.sendall(head)
+                client.settimeout(0.5)
+                try:
+                    early = client.recv(200)
+                except TimeoutError:
+                    early = None
+                client.settimeout(5)
+                client.sendall(body)
+                return early, client.recv(200)
+            finally:
+                client.close()
+
+        early, answer = refused('/api/messages', b'{"agent":"coordinator","client_id":"x","text":"hello"}', '')
+        self.assertIsNone(early)
+        self.assertTrue(answer.startswith(b'HTTP/1.0 403'), answer)
+        early, answer = refused('/api/model', b'{"pad":"' + b'x' * 5000 + b'"}', dashboard.token())     # over the 4096 limit
+        self.assertIsNone(early)
+        self.assertTrue(answer.startswith(b'HTTP/1.0 400'), answer)
+
     def test_http_authentication_and_idempotent_send(self):
         from tabularium.dashboard import server as dashboard
         import http.client

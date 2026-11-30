@@ -388,9 +388,23 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,FileNotFoundError):self.send({'error':'Requested item is unavailable.'},code=400)
         except Exception as exc:
             print('[dashboard]',type(exc).__name__,url.path,str(exc)[:200]);self.send({'error':'Status is temporarily unavailable; try again.'},code=503)
+    def drop_body(self):
+        """Read and discard the body of a request that is being refused, before the refusal is sent. A client writes
+        its headers and then its body; a refusal sent after the headers alone races the body, and when the body comes
+        second it meets a closed connection and the client sees a broken connection instead of the reason
+        (2026-11-30: the same fault in the Gemini bridge failed two release gates in ten). A body past the largest
+        upload is not read: that client is cut off."""
+        self.owed=False
+        try:left=min(int(self.headers.get('Content-Length','0') or 0),64*1024*1024)
+        except ValueError:return
+        while left>0:
+            chunk=self.rfile.read(min(left,65536))
+            if not chunk:break
+            left-=len(chunk)
     def do_POST(self):
         upload = urlsplit(self.path).path == '/api/attachments'
-        if not self.allowed(True,media=upload):self.send_error(403);return
+        self.owed=True                                  # the body has not been read yet
+        if not self.allowed(True,media=upload):self.drop_body();self.send_error(403);return
         try:
             size=int(self.headers.get('Content-Length','0'))
             if upload:
@@ -399,9 +413,11 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in roster.agents():raise ValueError('Unknown agent')
                 if not messaging.ready(ROOT/name,media=True):raise ValueError('This agent is not ready for attachments yet')
                 self.connection.settimeout(60)
+                self.owed=False
                 self.send(messaging.store_attachment(ROOT/name,args.get('name',[''])[0],self.rfile,size))
                 return
             if not 0<size<=(32768 if self.path=='/api/messages' else 4096):raise ValueError('Invalid request size')
+            self.owed=False
             value=json.loads(self.rfile.read(size))
             print('[dashboard write]',self.path,json.dumps({k:v for k,v in value.items() if k not in ('text','client_id')},ensure_ascii=False)[:200])
             if self.path=='/api/skill_edit':
@@ -479,8 +495,11 @@ class Handler(BaseHTTPRequestHandler):
                 store.control(OWNER_CHAT_ID,task['id'],action)
                 self.send({'message':'Cancellation requested; the worker stops at a safe boundary.' if action=='cancel' else 'Resume queued; the worker has not necessarily started yet.'})
             else:self.send_error(404)
-        except (ValueError,KeyError,TypeError) as exc:self.send({'error':clean(exc)},code=400)
+        except (ValueError,KeyError,TypeError) as exc:
+            if self.owed:self.drop_body()
+            self.send({'error':clean(exc)},code=400)
         except Exception as exc:
+            if self.owed:self.drop_body()
             print('[dashboard action]',type(exc).__name__);self.send({'error':'Action could not be completed. Refresh status before retrying.'},code=503)
 
 

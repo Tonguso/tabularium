@@ -196,6 +196,47 @@ class GeminiBridge(unittest.TestCase):
             BACKGROUND_TASK_ID="",
         )
 
+    def test_the_bridge_reads_a_whole_request_before_it_refuses_it(self):
+        """A refusal sent after the headers alone races the request's body, which a client writes second: the body
+        then meets a closed connection and the client's read is aborted (WinError 10053) instead of receiving the 403.
+        That failed this suite in two release gates out of ten, only under load. The bridge must stay silent until
+        the body it was told to expect has arrived."""
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = self._make_agent(Path(tmp))
+            seen = {}
+
+            def script(cmd, kwargs, stdin_text):
+                config = json.loads((Path(kwargs["cwd"]) / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
+                host, port = config["mcpServers"]["agent"]["serverUrl"].split("://", 1)[1].split("/", 1)[0].split(":")
+                body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
+                client = socket.create_connection((host, int(port)), timeout=5)
+                try:
+                    client.sendall(f"POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n"
+                                   f"Content-Length: {len(body)}\r\n\r\n".encode())
+                    client.settimeout(0.5)
+                    try:
+                        seen["before_body"] = client.recv(200)          # nothing may come while the body is owed
+                    except TimeoutError:
+                        seen["before_body"] = None
+                    client.settimeout(5)
+                    client.sendall(body)
+                    seen["after_body"] = client.recv(200)
+                finally:
+                    client.close()
+                envelope = {"reply": "Done", "modality": "text", "work": "none", "task_outcome": "none", "question": "",
+                            "decision_task_id": 0, "decision_id": 0, "status_claims": [], "correction": [],
+                            "not_correction": [], "answers": [], "request": "done"}
+                return ([{"event": "init", "conversation_id": "conv-r"},
+                         {"event": "result", "result": {"conversation_id": "conv-r", "status": "SUCCESS",
+                                                        "response": json.dumps(envelope), "structured_output": envelope}}], 0, "")
+
+            with patch.object(bridge, "find_gemini_cli", return_value="agy.exe"), \
+                 patch("subprocess.Popen", side_effect=_fake_agy_popen(script)):
+                bridge.run_gemini(agent, [{"role": "user", "content": "Hello"}], 1, "gemini-4-carbon-high")
+            self.assertIsNone(seen["before_body"])
+            self.assertTrue(seen["after_body"].startswith(b"HTTP/1.0 403"), seen["after_body"])
+
     def test_loopback_mcp_runs_only_owned_tools_on_turn_thread_and_records_usage(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

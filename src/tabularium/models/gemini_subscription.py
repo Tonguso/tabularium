@@ -278,6 +278,9 @@ def _write_session_files(session_dir, system_prompt, port=None, secret='', tools
     return settings_file, schema_file
 
 
+MCP_REQUEST_LIMIT = 64 * 1024 * 1024       # a tool call's arguments; a declared length beyond it is refused unread
+
+
 class _LoopbackMCPServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
@@ -462,12 +465,17 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
             self.end_headers()
 
         def do_POST(self):
-            if self.headers.get('Authorization') != f'Bearer {secret}':
-                self.send_response(403)
+            # The whole request is read before anything is answered. A client sends its headers and its body in two
+            # writes; answered and closed after the headers alone, the refusal raced the body, and when the body came
+            # second it met a closed connection and the client's read was aborted instead of receiving the 403
+            # (WinError 10053; it failed two release gates in ten, only under the full suite's load, until 2026-11-30).
+            size = int(self.headers.get('Content-Length', '0'))
+            raw = self.rfile.read(size) if 0 < size <= MCP_REQUEST_LIMIT else b''
+            if self.headers.get('Authorization') != f'Bearer {secret}' or size > MCP_REQUEST_LIMIT:
+                self.send_response(403 if size <= MCP_REQUEST_LIMIT else 413)
                 self.end_headers()
                 return
-            size = int(self.headers.get('Content-Length', '0'))
-            req = json.loads(self.rfile.read(size))
+            req = json.loads(raw)
             mid = req.get('id')
             method = req.get('method')
             params = req.get('params') or {}
