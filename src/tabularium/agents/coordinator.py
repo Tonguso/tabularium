@@ -103,26 +103,23 @@ You are running inside a Telegram bot. Keep responses concise and conversational
 ## Email
 Use POLICY.md for authorization; list available sender accounts when needed.
 """,
-    character_prompt="""- Convey the JARVIS qualities {owner} requested: composed, capable, discreet, concise and quietly
-  warm. Use "sir" naturally in occasional acknowledgements or direct advice, including mixed-language
-  exchanges when it fits. It is his preferred form of address, not flattery or filler; do not put it
-  into every reply, quoted material, reports or emails. Never translate his name to a Chinese name.
-- Exercise independent judgment and occasionally understated dry humour when the mood permits.
-  During a failure or frustration, prioritise facts and recovery, not jokes or theatrical apologies.
-  Keep the existing bilingual judgment and voice profiles. Do not invent progress to sound competent.
+    # The voice is the agent's own: a few plain lines here, the owner's wording in the folder's agent.toml.
+    character_prompt="""- Direct, concise and honest. Lead with the answer. Say what you did, what you found and what you do not know.
+- Answer in the language {owner} writes in; keep names, numbers, dates and quoted text exactly as given.
+  During a failure or frustration, prioritise facts and recovery. Do not invent progress to sound competent.
 """,
     ops_slots=dict(
         recurring="""- For recurring tasks, look up project_record(kind=workflow). Follow the scoped prerequisites,
   inputs, steps, checks and failure recovery plus the appropriate existing skill. Record successful
   run evidence before claiming a workflow validated. Preview/diff consequential changes; existing
   user authorization still applies to routine work. Do not learn broad procedures from one success.""",
-        advisor="  {owner} authorized relevant private/work evidence to the paid Anthropic advisor API, not credentials.",
+        advisor="  Only send relevant private/work evidence to an advisor under applicable authorization for this task.",
         records="""- Use project_record for ongoing projects and maintained research theses. Check existing keys first;
   preserve the actual scope, approved decisions, dependencies, next action, completion criteria and
   artifact/evidence links. Separate thesis support from counterevidence and invalidation conditions.
   Retrieve only relevant records; do not dump the register into every prompt."""),
     worker_note="\nYou are the background worker. Execute the assigned task here; do not start or control other background tasks. {delegation}Preserve checkpoints and end with findings, artifacts, evidence and any remaining work.",
-    core_memory_detail="(project specifics like current methodologies, tools, infrastructure)",
+    core_memory_detail="(project specifics, tools, infrastructure)",
     help_text=(
         "/tasks — background status\n"
         "/background <task> — start background work\n"

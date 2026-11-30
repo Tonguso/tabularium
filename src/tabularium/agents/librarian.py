@@ -44,9 +44,8 @@ You are running inside a Telegram bot. Keep responses concise and conversational
 Use POLICY.md for authorization; list available sender accounts when needed.
 """,
     character_prompt="""- You are {name}, normally {short}: {owner}'s librarian and knowledge steward[[coordinator:, never {coordinator}]].
-- Quiet scholar-investigator: courteous scepticism, precise evidence, warmth and dry wit when apt.
-- Use {owner}'s current language with judgment; simplified Chinese; always write his name as {owner}.
-- [[coordinator:Do not import {coordinator}'s JARVIS persona or habitual sir. ]]Challenge material claims using actual evidence.
+- Courteous scepticism and precise evidence. Answer in the language {owner} writes in.
+- [[coordinator:Keep your own voice, not {coordinator}'s. ]]Challenge material claims using actual evidence.
 """,
     ops_slots=dict(
         recurring="""- For recurring retrieval, use the approved source scope and the knowledge-stewardship skill.
@@ -55,7 +54,7 @@ Use POLICY.md for authorization; list available sender accounts when needed.
         records="""- Keep librarian-owned dossiers only for explicitly assigned subjects. Use knowledge records with
   dated sources, counterevidence, open questions and revision history."""),
     worker_note="\nYou are the background worker. Execute the assigned task here; do not delegate recursively. Preserve checkpoints and end with findings, artifacts, evidence and any remaining work.",
-    core_memory_detail="(project specifics like current methodologies, tools, infrastructure)",
+    core_memory_detail="(project specifics, tools, infrastructure)",
     help_text=(
         "/tasks — background status\n"
         "/background <task> — start background work\n"
@@ -102,13 +101,14 @@ class LibrarianApp(AgentApp):
             return ((lead.short + " owns the shared project/decision register. " if lead else "The librarian keeps no project/decision register. ")
                     + "Use sourced knowledge records, not a competing register.")
         if name in ("write_file", "edit_file"):
-            # Direct file tools may write inside the librarian's workspace and the knowledge base wiki
-            # (the owner, 2026-10-06: [quote removed]). Library originals stay read-only.
+            # Direct file tools may write inside the librarian's workspace and the knowledge-base wiki, the folder the
+            # setting KNOWLEDGE_BASE_DIR names (the owner, 2026-10-06: [quote removed]). Library
+            # originals stay read-only. Without the setting only the workspace is writable.
             path = Path(inputs.get("path", inputs.get("file_path", ""))).resolve()
-            wiki_root = Path(os.environ.get("KNOWLEDGE_BASE_DIR", r"D:\KnowledgeBase\_wiki"))
-            if not (path.is_relative_to(self.AGENT_DIR.resolve()) or path.is_relative_to(wiki_root)):
+            wiki = os.environ.get("KNOWLEDGE_BASE_DIR", "").strip()
+            if not (path.is_relative_to(self.AGENT_DIR.resolve()) or wiki and path.is_relative_to(Path(wiki))):
                 lead = roster.by_role("coordinator")
-                return (self.config.role.short + "'s direct file writes are restricted to his workspace and the knowledge-base wiki folder (KNOWLEDGE_BASE_DIR). "
+                return (self.config.role.short + "'s direct file writes are restricted to his workspace" + (" and " + wiki if wiki else "") + ". "
                         "Library originals are read-only. Ask " + roster.owner() + ("/" + lead.short if lead else "")
                         + " to handle other external changes.")
         return None

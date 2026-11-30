@@ -1,15 +1,17 @@
 {
   "name": "Tabularium",
   "short_name": "Tabularium",
-  "start_url": "/",
+  "start_url": "/#messaging",
   "display": "standalone",
-  "background_color": "#f8f7f4",
-  "theme_color": "#1b2a22",
+  "background_color": "#050809",
+  "theme_color": "#050809",
   "icons": [
     {
       "src": "/assets/tabularium.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }
-  ]
+  ],
+  "id": "/",
+  "scope": "/"
 }

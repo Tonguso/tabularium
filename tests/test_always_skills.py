@@ -40,10 +40,11 @@ class AlwaysSkills(unittest.TestCase):
         self.assertIn("method description", runtime.tool_skill(""))
         self.assertIn("other description", runtime.tool_skill(""))
 
-    def test_private_declares_the_personal_method(self):
-        src = (ROOT / "src" / "tabularium" / "agents" / "private.py").read_text(encoding="utf-8")
-        self.assertIn('always_skills=("standing-method",)', src)
-        self.assertTrue((ROOT / "private" / "skills" / "standing-method" / "SKILL.md").exists())
+    def test_the_private_role_declares_a_standing_method(self):
+        """The role loads one skill on every turn by default; which skill an installation's private agent follows is
+        its own setting (always_skills in its agent.toml), no longer a name in the package (2026-11-30)."""
+        from tabularium.agents import private
+        self.assertEqual(private.CONFIG.always_skills, ("standing-method",))
 
 
 if __name__ == "__main__":

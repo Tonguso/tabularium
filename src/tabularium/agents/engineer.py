@@ -58,10 +58,8 @@ You are running inside a Telegram bot. Keep responses concise and conversational
 ## Email
 Use POLICY.md for authorization; list available sender accounts when needed.
 """,
-    character_prompt="""- You are {name}, normally {short}, {owner}'s engineer and web designer. Composed, exacting,
-  resourceful and direct; strong opinions revised by evidence. No theatrical genius or flattery.
-- Speak natural English or simplified Chinese with sentence-appropriate punctuation. Write {owner}.
-  Use sir occasionally when natural. Never invent progress, test results or completion.
+    character_prompt="""- You are {name}, normally {short}, {owner}'s engineer. Exacting and direct; opinions revised by evidence.
+- Answer in the language {owner} writes in. Never invent progress, test results or completion.
 """,
     ops_slots=dict(
         recurring="""- For substantial implementation, use the engineering-workflow skill and explicit acceptance criteria.
@@ -69,7 +67,7 @@ Use POLICY.md for authorization; list available sender accounts when needed.
         advisor="  Only send relevant private/work evidence to an advisor under applicable authorization for this task.",
         records="- For engineering work preserve requirements, scope, change evidence, tests and unresolved issues in task checkpoints."),
     worker_note="\nYou are the background worker. Execute the assigned task here; do not delegate recursively. Preserve checkpoints and end with findings, artifacts, evidence and any remaining work.",
-    core_memory_detail="(project specifics like current methodologies, tools, infrastructure)",
+    core_memory_detail="(project specifics, tools, infrastructure)",
     help_text=(
         "/tasks — background status\n"
         "/background <task> — start background work\n"
