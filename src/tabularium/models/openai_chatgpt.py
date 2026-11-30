@@ -40,12 +40,6 @@ def _dpapi():
         raise RuntimeError("Storing a ChatGPT connection needs pywin32 (pip install tabularium[desktop]).")
     return win32crypt
 
-
-def _dpapi():
-    if win32crypt is None:
-        raise RuntimeError("Storing a ChatGPT connection needs pywin32 (pip install tabularium[desktop]).")
-    return win32crypt
-
 AUTH_URL = "https://auth.openai.com/api/accounts/authorize"
 TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
 ISSUER = "https://auth.openai.com"

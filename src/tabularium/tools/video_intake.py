@@ -32,7 +32,7 @@ _FFMPEG_FALLBACK = (r"C:\Users\owner\AppData\Local\Microsoft\WinGet\Packages"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _TOO_BIG_NOTE = ("[{owner} sent a video over Telegram's 20 MB limit for bots, so it could not be downloaded. It would get "
-                "through saved to D: or P:\\ with the path sent, or compressed.]")
+                "through saved to a local folder with the path sent, or compressed.]")
 _MIME_EXT = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm",
              "video/x-matroska": ".mkv", "video/x-msvideo": ".avi", "video/mpeg": ".mpg"}
 

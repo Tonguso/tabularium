@@ -113,6 +113,7 @@ class LibrarianApp(AgentApp):
                         + " to handle other external changes.")
         return None
 
+
 def build(agent_dir, overrides, role):
     """The librarian of this installation, in its folder (see tabularium.agents.build)."""
     from tabularium.agents import identify
