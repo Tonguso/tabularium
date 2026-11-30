@@ -143,6 +143,12 @@ class Trials(unittest.TestCase):
         self.assertNotIn('notified', self.record())
         trials.reconcile(self.store, lambda *a: True)
         self.assertTrue(self.record()['notified'])
+        # back on his list, the edit says why in one sentence and what his answer does now (2026-11-30: a returned
+        # edit looked exactly as it had before his go)
+        card = next(p for p in learning.proposals(self.root, 1) if p['key'] == self.key)
+        self.assertTrue(card['tried'])
+        self.assertRegex(card['returned'], r"^Back from its trial, which it did not pass: with the new wording \d of \d runs met every "
+                                           r"check, with the current wording \d of \d\. Apply adopts it anyway; Drop discards it\.$")
 
     def test_claims_do_not_replace_deliverables(self):
         self.start(); self.settle()

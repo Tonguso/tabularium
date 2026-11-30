@@ -531,8 +531,21 @@ def proposals(root, chat):
         if trial.get('notified') and trial.get('report'):
             try: shown += '\n\nTRIAL DONE:\n' + Path(trial['report']).read_text(encoding='utf-8')[:3000]
             except OSError: shown += '\n\nTRIAL DONE (report file missing).'
+        # Why an edit he has already answered is on his list again, in one sentence, and what his next answer does.
+        # Until 2026-11-30 a returned edit looked exactly as it had before his go, its trial result at the end of a
+        # long text: "the very same proposal comes up again".
+        returned, tried = '', bool(trial.get('notified') and trial.get('outcomes'))
+        if tried:
+            new = [o for o in trial['outcomes'] if o.get('arm') == 'variant']
+            old = [o for o in trial['outcomes'] if o.get('arm') == 'baseline']
+            met = lambda runs: sum(bool((o.get('grade') or {}).get('passed')) for o in runs)
+            returned = (f"Back from its trial, which it did not pass: with the new wording {met(new)} of {len(new)} runs met every "
+                        f"check, with the current wording {met(old)} of {len(old)}. Apply adopts it anyway; Drop discards it.")
+        elif block_reason:
+            returned = ("Back without a trial: " + ' '.join(block_reason.split())[:1200] +
+                        " Apply, no trial adopts it as written; Draft a case first has the agent write a new test; Drop discards it.")
         out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, at=p.get('at') or d.get('_updated', 0), shown=shown,
-                        blocked=bool(block_reason), fold=bool(p.get('fold'))))
+                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried))
     out.sort(key=lambda r: r['at'])
     return out
 

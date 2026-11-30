@@ -380,6 +380,10 @@ class LessonCases(unittest.TestCase):
         shown = next(p for p in learning.proposals(self.root, 1) if p["key"] == key)
         self.assertTrue(shown["blocked"])
         self.assertIn("the wording does not produce it", shown["shown"])
+        # the card says in one sentence why it is back and what each answer does now
+        self.assertTrue(shown["returned"].startswith("Back without a trial: Case calibration refused"))
+        self.assertIn("Apply, no trial adopts it as written", shown["returned"])
+        self.assertFalse(shown["tried"])
 
     def test_a_case_is_mended_a_bounded_number_of_times(self):
         key, case = self.refused_for_a_check_the_rule_does_not_decide()
