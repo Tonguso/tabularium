@@ -284,6 +284,72 @@ class LessonCases(unittest.TestCase):
         self.assertEqual(record["splits"], {a + "-case": "development", b + "-case": "development", a + "-reserved": "heldout"})
         self.assertEqual(len(started["tasks"]), 6)
 
+    def approved_by_the_owner(self, key):
+        """The state the owner's Apply leaves while the case is prepared: his words kept, the edit off his list."""
+        go = {"source_id": 7, "quote": "yes, add that case", "at": 1.0}
+        learning._update(self.root, 1, key, lambda d: d.update(auto_apply=dict(go), case_requested={"source": "message:7", "quote": go["quote"], "at": 1.0}))
+
+    def refused_for_a_check_the_rule_does_not_decide(self):
+        """A case of two checks, calibrated on the owner's go: the rule decides one (result.txt holds A); the other
+        (extra.txt, which no run writes) is about something else, so it is missed with the rule stated too."""
+        key = self.lesson(rule=f"Rule {len(self.store.status(1))}")
+        extra = dict(id="extra", description="extra.txt holds the write-up", check=dict(kind="text", path="extra.txt", expected="Z"))
+        lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A"), extra])
+        self.approved_by_the_owner(key)
+        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        return key, self.settle(key, "case", "X", "A")
+
+    def test_a_refused_case_goes_back_to_its_author_with_what_each_check_showed(self):
+        """2026-11-30: three of four cases the coordinator wrote were refused because they carried checks the rule
+        does not decide (the quality of the write-up; an insight from the incident the rule does not state). The
+        refusal said only "1 of 3 runs passed", the agent was never asked to mend its case, and the owner met the
+        same proposal again each time he approved it."""
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        self.assertEqual(case["status"], "rejected")
+        self.assertIn("extra: met in 0 of 3 runs with the rule stated", case["calibration"]["verdict"])
+        self.assertNotIn("value:", case["calibration"]["verdict"])                 # the check the rule decides is not blamed
+        self.assertEqual(case["calibration"]["requirements"]["value"], {"floor": 0, "ceiling": 3, "of": [3, 3], "said": ""})
+        self.assertEqual((case["revisions"], learning.read(self.root, 1, key).get("go_blocked")), (1, None))
+        task = self.store.get(case["repair_task"])
+        self.assertTrue(task["request"].startswith(f"[Skill trial case repair {key}]"))
+        self.assertIn("- extra (extra.txt holds the write-up): 0 of 3 without, 0 of 3 with.", task["request"])
+        self.assertIn("- value (result.txt holds A): 0 of 3 without, 3 of 3 with.", task["request"])
+        self.assertNotIn(key, [p["key"] for p in learning.proposals(self.root, 1)])    # being mended: not his to deal with
+        # the author takes the stray check out and calibrates again: the case is kept and the owner's go carries on
+        lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A")])
+        lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+        put(self.store, task["id"], "finished")
+        self.assertIn(self.settle(key, "case", "X", "A")["status"], ("calibrated", "approved"))
+        self.assertNotIn("repair_task", self.read(key))
+
+    def test_a_mending_that_ends_without_a_case_returns_the_edit_with_the_authors_finding(self):
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        task = case["repair_task"]
+        (self.store.directory(task) / "result.txt").write_text("The check is what the owner corrected; the wording does not produce it. Proposed: name the file.", encoding="utf-8")
+        put(self.store, task, "finished")
+        lesson_cases.reconcile(self.store)
+        lesson = learning.read(self.root, 1, key)
+        self.assertIn("the wording does not produce it", lesson["go_blocked"]["reason"])
+        self.assertEqual(lesson["go_blocked"]["quote"], "yes, add that case")          # his go is kept with the reason
+        self.assertNotIn("auto_apply", lesson)
+        shown = next(p for p in learning.proposals(self.root, 1) if p["key"] == key)
+        self.assertTrue(shown["blocked"])
+        self.assertIn("the wording does not produce it", shown["shown"])
+
+    def test_a_case_is_mended_a_bounded_number_of_times(self):
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        for revision in range(1, lesson_cases.CASE_REPAIRS + 1):
+            self.assertEqual(self.read(key)["revisions"], revision)
+            put(self.store, self.read(key)["repair_task"], "finished")
+            extra = dict(id="extra", description="extra.txt holds the write-up", check=dict(kind="text", path="extra.txt", expected="Z"))
+            lesson_cases.fill(self.root, 1, key, "case", None, "Owner named A", [requirement("A"), extra])   # mended badly
+            lesson_cases.calibrate(self.root, 1, key, self.store, "You are the agent.")
+            self.settle(key, "case", "X", "A")
+        lesson = learning.read(self.root, 1, key)
+        self.assertEqual(lesson["case"]["revisions"], lesson_cases.CASE_REPAIRS)       # no third task
+        self.assertIn("extra: met in 0 of 3 runs with the rule stated", lesson["go_blocked"]["reason"])
+        self.assertEqual(lesson["go_blocked"]["quote"], "yes, add that case")
+
     def test_the_monitor_grades_calibrations_beside_trials(self):
         src = Path(rt.__file__).read_text(encoding="utf-8")
         self.assertIn("lesson_cases.reconcile(self)", src)

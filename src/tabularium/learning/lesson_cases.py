@@ -25,6 +25,7 @@ from tabularium.learning import learning
 from tabularium.learning import regression
 CASES_FILE = "lesson_cases.json"
 RUNS = 3            # runs per arm in calibration
+CASE_REPAIRS = 2    # times the agent revises a refused case on the owner's go before the edit returns to him
 FLOOR_MAX = 1 / 3   # without the rule: at most this share may pass
 CEILING_MIN = 2 / 3 # with the rule stated: at least this share must pass
 DRAFT_REVIEWER = "agent draft; awaiting the owner's yes"
@@ -276,6 +277,34 @@ def calibrate(root, chat, key, store, system_prompt, slot="case", max_steps=12, 
                 note="Floor and ceiling runs queued in isolation; the verdict is recorded when all settle and shows in the digest.")
 
 
+def by_requirement(floor, ceiling):
+    """{requirement id: {"floor": passed, "ceiling": passed, "of": [floor runs, ceiling runs], "said": a reason the
+    grader gave on a ceiling run that failed it}}: which checks of a case the rule decides. A case is refused or kept
+    as a whole; this says which of its checks did it."""
+    table = {}
+    for arm, grades in (("floor", floor), ("ceiling", ceiling)):
+        for grade in grades:
+            for item in grade.get("items", []):
+                row = table.setdefault(item["id"], {"floor": 0, "ceiling": 0, "said": ""})
+                row[arm] += item.get("status") == "passed"
+                if arm == "ceiling" and item.get("status") != "passed" and not row["said"]:
+                    row["said"] = " ".join(str(item.get("reason") or item.get("status")).split())[:240]
+    for row in table.values():
+        row["of"] = [len(floor), len(ceiling)]
+    return table
+
+
+def faults(table):
+    """The checks that keep a case out of the band, each with what it shows: ["R2: 0 of 3 with the rule stated"]."""
+    out = []
+    for name, row in table.items():
+        if row["ceiling"] < CEILING_MIN * row["of"][1]:
+            out.append(f"{name}: met in {row['ceiling']} of {row['of'][1]} runs with the rule stated")
+        elif row["floor"] > FLOOR_MAX * row["of"][0]:
+            out.append(f"{name}: already met in {row['floor']} of {row['of'][0]} runs without the rule")
+    return out
+
+
 def verdict(floor, ceiling):
     """The calibration band over repeated runs. Broken: with the rule stated outright fewer than CEILING_MIN of the
     runs pass. Not discriminating: without it more than FLOOR_MAX already pass. One run per arm (old records) grades
@@ -331,7 +360,10 @@ def reconcile(store, now=None):
                                  lambda dd, slot=slot, grading=calibration["grading"]: dd[slot]["calibration"].update(grading=grading))
                 continue
             status, reason = verdict(grades["floor"], grades["ceiling"])
-            calibration.update(done=True, finished=time.time(), grades=grades, verdict=reason)
+            table = by_requirement(grades["floor"], grades["ceiling"])
+            if status == "rejected" and faults(table) and not reason.startswith("not graded"):
+                reason += " (" + "; ".join(faults(table)) + ")"
+            calibration.update(done=True, finished=time.time(), grades=grades, verdict=reason, requirements=table)
             (Path(calibration["folder"]) / "evidence.json").write_text(json.dumps(dict(case=case, calibration=calibration), ensure_ascii=False, indent=2), encoding="utf-8")
 
             def change(dd, slot=slot, status=status, calibration=calibration):
@@ -354,12 +386,91 @@ def reconcile(store, now=None):
                             dd.pop("auto_apply", None)
                             dd["go_blocked"] = {"reason": msg, "source": f"message:{int(auto['source_id'])}", "quote": auto["quote"], "at": time.time()}
                         learning._update(store.agent_dir, row["chat"], row["key"], mark_blocked)
+                elif status == "rejected" and int(c.get("revisions", 0)) < CASE_REPAIRS and not reason.startswith("not graded"):
+                    repair(store, row["chat"], row["key"], case, calibration)       # the agent's case, the agent's to mend
                 elif status == "rejected":
                     def mark_rejected(dd, msg=reason, auto=auto):
                         dd.pop("case_requested", None)
                         dd.pop("auto_apply", None)
                         dd["go_blocked"] = {"reason": f"Case calibration refused ({msg}).", "source": f"message:{int(auto['source_id'])}", "quote": auto["quote"], "at": time.time()}
                     learning._update(store.agent_dir, row["chat"], row["key"], mark_rejected)
+    close_repairs(store)
+
+
+REPAIR = """[Skill trial case repair {key}] The trial case you wrote for {key} was calibrated and refused: {verdict}. Mend it. Do not message {owner}.
+
+Each check of the case, by how many of the {runs} runs met it without the rule and with the rule stated outright:
+{table}
+
+A case measures one thing: whether the rule changes what you do. A check belongs in it only if someone who follows the rule, and knows nothing else about the incident, must meet it, while someone who does not would probably miss it. Take each check that was not met with the rule stated and decide which of these it is:
+(a) Not decided by the rule: the quality or content of the deliverable, a detail of the incident, knowledge the rule does not state. Take it out, or rewrite it as what the rule decides.
+(b) Exactly what {owner} corrected, and the rule as worded does not produce it. Leave it in: the edit is too weak, and a case weakened until it passes would hide that. Change nothing; end the task with one paragraph saying what he corrected, why this wording does not produce it, and the wording you would propose instead. It is shown to him with the edit.
+A check already met without the rule measures nothing: take it out or sharpen it.
+
+For (a): lesson action=case with the revised requirements (the same request and fixtures unless they were the fault), then lesson action=calibrate. The runtime grades it and carries on from there. Never add a check to make the numbers work."""
+
+
+def repair(store, chat, key, case, calibration):
+    """A case refused on the owner's go goes back to the agent that wrote it, with what each check showed, before it
+    goes back to the owner (2026-11-30: three of four cases were refused for checks the rule does not decide, the
+    agent was never told which, and the owner met the same proposal again each time he approved it). The edit stays
+    off his list while the case is mended; close_repairs returns it when the mending ends without a case."""
+    from tabularium.core import roster
+    table = calibration.get("requirements") or {}
+    described = {r["id"]: r.get("description", "") for r in case.get("requirements", [])}
+    lines = [f"- {name} ({' '.join(str(described.get(name, '')).split())[:160]}): {row['floor']} of {row['of'][0]} without, "
+             f"{row['ceiling']} of {row['of'][1]} with." + (f" The grader on a run that missed it: {row['said']}" if row["said"] else "")
+             for name, row in table.items()]
+    request = REPAIR.format(key=key, verdict=calibration.get("verdict", "refused"), owner=roster.owner(), runs=RUNS, table="\n".join(lines))
+    task = store.start(chat, request, "", extra={"notify_telegram": False, "meta": True},
+                       completion_items=[{"item": f"Each check of {key}'s case that was not met with the rule stated is classed as not decided by the rule or as what the owner corrected",
+                                          "check": "the result names each such check and its class", "critical": True},
+                                         {"item": f"{key}'s case is revised and calibration started, or the result says in one paragraph why the edit is too weak",
+                                          "check": "lesson action=calibrate returned its runs, or the paragraph is the result", "critical": True}])
+
+    def change(d):
+        d["case"]["revisions"] = int(d["case"].get("revisions", 0)) + 1
+        d["case"]["repair_task"] = task["id"]
+        d.pop("go_blocked", None)
+    learning._update(store.agent_dir, chat, key, change)
+    return task["id"]
+
+
+def close_repairs(store):
+    """A mending that ended without a calibration under way returns the edit to the owner with what the agent
+    concluded (the edit is too weak, or the task stopped). Without this an edit whose mending failed would stay off
+    his list for good."""
+    db = learning.ProjectStore(store.agent_dir).connect()
+    try:
+        rows = list(db.execute("SELECT chat,key,data FROM records WHERE kind='lesson' AND json_extract(data, '$.case.repair_task') IS NOT NULL"))
+    finally:
+        db.close()
+    for row in rows:
+        d = json.loads(row["data"])
+        c = d.get("case") or {}
+        if c.get("status") == "calibrating":
+            continue
+        try:
+            task = store.get(c["repair_task"])
+        except (KeyError, ValueError, TypeError):
+            task = None
+        if task and (task["status"] in regression.ACTIVE or store.lease_busy(task["id"])):
+            continue
+        said = ""
+        if task and c.get("status") not in ("calibrated", "approved"):
+            result = store.directory(task["id"]) / "result.txt"
+            said = " ".join(result.read_text(encoding="utf-8").split())[:900] if result.exists() else f"the mending task ended as {task['status']} without a result"
+
+        def change(dd, said=said):
+            dd["case"].pop("repair_task", None)
+            if dd.get("status") != "proposed" or dd["case"].get("status") in ("calibrated", "approved") or dd.get("go_blocked"):
+                return                                  # settled, carried on, or already back on his list with its reason
+            auto = dd.pop("auto_apply", None) or {}
+            dd.pop("case_requested", None)
+            verdict_text = (dd["case"].get("calibration") or {}).get("verdict", "refused")
+            dd["go_blocked"] = {"reason": f"Case calibration refused ({verdict_text}). After revising it the agent concluded: {said}",
+                                "source": f"message:{int(auto.get('source_id', 0))}", "quote": auto.get("quote", ""), "at": time.time()}
+        learning._update(store.agent_dir, row["chat"], row["key"], change)
 
 
 def cases_path(root):
