@@ -133,6 +133,20 @@ class VitruviusApp(AgentApp):
         }
         if kind not in commands:
             return Failed(f"Error: unknown kind {kind}. Use one of {', '.join(commands)}.")
+        if kind in ("pytest", "unittest") and candidate.exists():
+            py_files = [candidate] if candidate.is_file() else (list(candidate.glob("*.py"))[:12] if "scratch" in str(candidate).lower() else [])
+            for pf in py_files:
+                try:
+                    src = pf.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if re.search(r"\btime\.sleep\s*\(\s*(?:[5-9](?:\.\d*)?|[1-9]\d+(?:\.\d*)?)\s*\)", src):
+                    from tabularium.core.outcome import Refused
+                    return Refused(
+                        "run_checks is for tests, not polling processes with time.sleep. "
+                        "Save task_checkpoint(wait_for_pids=[pid, ...]) and end your turn with task_outcome='waiting'; "
+                        "the runtime parks at zero token cost and wakes you when those PIDs exit."
+                    )
         argv = commands[kind] + extra
         limit = max(10, min(int(timeout or CHECK_TIMEOUT_DEFAULT), 600))
         started = time.time()

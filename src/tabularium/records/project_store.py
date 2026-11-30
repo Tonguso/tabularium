@@ -97,6 +97,8 @@ class ProjectStore:
                 health=json.loads(path.read_text(encoding="utf-8"))
             except (OSError,ValueError):
                 continue
+            if not task.get("pid") or health.get("pid") != task.get("pid"):
+                continue
             if now-float(health.get("last_progress",now))>600:
                 self.notify_once(f"stalled:{task['id']}:{task['pid']}",task["chat"],
                     f"{tasks.label(task)} has reported no progress for over 10 minutes. Last stage: "

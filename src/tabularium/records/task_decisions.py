@@ -539,6 +539,8 @@ def finish(store, ident, result, *, commit=True, notes=None):
         # while the same return a minute later would have woken it (poll_waiting).
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
+        waiting_pids = [int(p) for p in ((checkpoint or {}).get("wait_for_pids") or [])
+                        if hasattr(store, "local_pid_alive") and store.local_pid_alive(p)]
         req_table = getattr(store.role, "request_table", None)
         delegated = bool(context.get("notify_telegram") is False or (
             req_table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (req_table,)).fetchone()
@@ -554,6 +556,9 @@ def finish(store, ident, result, *, commit=True, notes=None):
         elif in_flight:
             state = lifecycle.WAITING
             evidence["reasons"].append("Unaccepted dependencies: " + ", ".join(d["request_id"] for d in pending))
+        elif waiting_pids:
+            state = lifecycle.WAITING
+            evidence["reasons"].append("Waiting on local process(es): " + ", ".join(str(p) for p in waiting_pids))
         elif pending:
             # Returned and not reviewed: the worker reads it next, told once per delivery, as poll_waiting tells it.
             steers = [text for text in (store.return_steer(ident, d["request_id"]) for d in pending)
@@ -671,15 +676,34 @@ def context(store, chat, task=None):
             "SELECT id,question,answer FROM decisions WHERE chat=? AND kind='question' AND state<>'pending' "
             "AND answer IS NOT NULL AND answer<>'' AND updated>? ORDER BY updated DESC LIMIT 12",
             (chat, time.time() - RULING_SECONDS))]
+        recent_delegations = []
+        if task is None and db.execute("SELECT 1 FROM sqlite_master WHERE name='delegations'").fetchone():
+            for r in db.execute(
+                "SELECT d.request_id, d.agent, d.purpose, d.status, d.task, d.updated, t.status AS owner_status "
+                "FROM delegations d JOIN tasks t ON t.id=d.task "
+                "WHERE t.chat=? AND d.updated>? ORDER BY d.updated DESC LIMIT 8",
+                (chat, time.time() - RULING_SECONDS),
+            ):
+                recent_delegations.append({
+                    "request_id": r["request_id"],
+                    "agent": r["agent"],
+                    "purpose": (r["purpose"] or "")[:160],
+                    "status": r["status"],
+                    "owner_task": r["task"],
+                    "owner_status": r["owner_status"],
+                    "updated_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(r["updated"] or 0)),
+                })
     finally:
         db.close()
     decisions = store.decisions(chat, task)
     unanswered = len(lapsed(store, chat, since=time.time() - LAPSED_SECONDS)) if task is None else 0
-    if not ids and not decisions and not outcomes and not rulings and not unanswered and not aside:
+    if not ids and not decisions and not outcomes and not rulings and not unanswered and not aside and not recent_delegations:
         return ""
     for outcome in outcomes:
         outcome['answer'] = outcome['answer'][:1500] if outcome['answer'] else 'Outcome unknown.'
     evidence = {"tasks": [store.live(chat, i) for i in ids], "pending_decisions": decisions}
+    if recent_delegations:
+        evidence['recent_delegations'] = recent_delegations
     if outcomes:
         evidence['action_outcomes'] = outcomes
     if rulings:

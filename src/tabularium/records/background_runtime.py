@@ -944,6 +944,32 @@ class TaskStore:
             pass
         return ts
 
+    def local_pid_alive(self, pid):
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0:
+            return False
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259)
+            finally:
+                kernel32.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
     def poll_waiting(self):
         with self.db() as db:
             rows = [dict(r) for r in db.execute(
@@ -963,6 +989,26 @@ class TaskStore:
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate asked a question; resume queued", notified=1, quiet=True)
                 continue
+            if was_waiting:
+                cp_path = self.directory(ident) / "checkpoint.json"
+                try:
+                    cp_data = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.is_file() else {}
+                except (OSError, ValueError):
+                    cp_data = {}
+                watched = [int(p) for p in (cp_data.get("wait_for_pids") or []) if int(p) > 0]
+                if watched:
+                    live_pids = [p for p in watched if self.local_pid_alive(p)]
+                    if live_pids:
+                        continue
+                    cp_data["wait_for_pids"] = []
+                    atomic_json(cp_path, cp_data)
+                    self.control(task["chat"], ident, "steer",
+                        f"Watched local process(es) {', '.join(str(p) for p in watched)} have exited. "
+                        "Inspect their saved output/logs and continue.")
+                    if not in_flight:
+                        with self.db() as db:
+                            lifecycle.move(db, ident, "wake", "queued", "Local process finished; resume queued", notified=1, quiet=True)
+                        continue
             if not in_flight:
                 returned = [d for d in self.delegations(ident) if d["status"] == "returned"]
                 if not was_waiting and not returned:
@@ -1104,7 +1150,7 @@ class TaskStore:
 
     def checkpoint(self, chat, ident, completed, next_action, evidence, blocker="", estimate_effective_tokens=None, items_done=None,
                    plan=None, estimate_turns=None, done_when="", task_type="", lesson="",
-                   facts=None, guesses=None, decisions=None, completion_items=None):
+                   facts=None, guesses=None, decisions=None, completion_items=None, wait_for_pids=None):
         task=self.get(ident)
         if task["chat"] != chat:
             raise ValueError("Task belongs to another chat.")
@@ -1115,6 +1161,12 @@ class TaskStore:
             previous = json.loads((self.directory(ident)/"checkpoint.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             pass
+        if wait_for_pids is not None:
+            value["wait_for_pids"] = [int(p) for p in wait_for_pids if int(p) > 0]
+        elif previous.get("wait_for_pids"):
+            alive = [int(p) for p in previous["wait_for_pids"] if self.local_pid_alive(p)]
+            if alive:
+                value["wait_for_pids"] = alive
         # Feasibility estimate and completed items persist across checkpoints unless restated.
         if estimate_effective_tokens is not None:
             value["estimate_effective_tokens"] = int(estimate_effective_tokens)

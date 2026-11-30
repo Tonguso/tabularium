@@ -151,6 +151,75 @@ class DelegationStuckFixesTests(unittest.TestCase):
             self.cal._responses_call(client2, model="m", instructions="", input_items=[], tools=[], plan_mode=True)
         self.assertNotIsInstance(ctx.exception, provider_routing.Unavailable)
 
+    def test_worker_wait_for_pids_parks_and_wakes_on_exit_and_run_checks_blocks_sleep_loops(self):
+        import subprocess
+        import sys
+        from tabularium.core.outcome import Refused
+        vit = make_agent("engineer", self.home / "engineer")
+        store = vit._background
+        tid = store.start(1, "Run long fit", extra={"notify_telegram": False}, completion_items=WORK)["id"]
+        put(store, tid, "running")
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], creationflags=flags)
+        self.addCleanup(lambda: (proc.kill(), proc.wait()))
+
+        store.checkpoint(1, tid, "Started detached fit", "Inspect output", ["fit.log"], wait_for_pids=[proc.pid])
+        (store.directory(tid) / "result.txt").write_text("Waiting for fit.", encoding="utf-8")
+        self.assertEqual(store.finish(tid, Reply("Waiting for fit.", task_outcome="waiting")), WAITING)
+
+        # While PID is alive, poll_waiting keeps worker parked at zero tokens
+        store.poll_waiting()
+        self.assertEqual(store.get(tid)["status"], WAITING)
+
+        # Once PID exits, poll_waiting wakes worker with a steer and clears wait_for_pids
+        proc.kill()
+        proc.wait()
+        store.poll_waiting()
+        self.assertEqual(store.get(tid)["status"], "queued")
+        self.assertTrue(any("Watched local process" in c["text"] for c in store.pending_controls(tid)))
+        cp = json.loads((store.directory(tid) / "checkpoint.json").read_text(encoding="utf-8"))
+        self.assertEqual(cp.get("wait_for_pids"), [])
+
+        # Fake sleep-polling pytest file is refused with guidance to use wait_for_pids
+        fake_gate = self.home / "engineer" / "test_fake_gate.py"
+        fake_gate.write_text("import time\ndef test_wait():\n    while True:\n        time.sleep(10)\n", encoding="utf-8")
+        out = vit.tool_run_checks("pytest", str(self.home / "engineer"), "test_fake_gate.py")
+        self.assertIsInstance(out, Refused)
+        self.assertIn("wait_for_pids", str(out))
+
+    def test_project_monitor_ignores_stale_health_from_previous_worker_pid(self):
+        store = self.coordinator._background
+        tid = store.start(1, "Receive Vit work", completion_items=WORK)["id"]
+        with store.db() as db:
+            db.execute("UPDATE tasks SET status='running', pid=31700 WHERE id=?", (tid,))
+        hpath = store.directory(tid) / "task_state" / "health.json"
+        hpath.parent.mkdir(parents=True, exist_ok=True)
+        # Old worker PID 20001 from an hour ago must NOT trigger false 10-minute alert on new PID 31700
+        hpath.write_text(json.dumps({"pid": 20001, "phase": "model", "last_progress": time.time() - 3600}), encoding="utf-8")
+        alerts = []
+        store.projects.monitor(lambda chat, msg: alerts.append(msg), store)
+        self.assertEqual(alerts, [])
+
+        # Matching live PID genuinely stalled > 10 minutes DOES alert
+        hpath.write_text(json.dumps({"pid": 31700, "phase": "model", "last_progress": time.time() - 3600}), encoding="utf-8")
+        store.projects.monitor(lambda chat, msg: alerts.append(msg), store)
+        self.assertEqual(len(alerts), 1)
+
+    def test_foreground_live_context_surfaces_recently_completed_delegations(self):
+        store = self.coordinator._background
+        tid = store.start(1, "Receive Cal reversal work", completion_items=WORK)["id"]
+        store.add_delegation(tid, "cal", "coordinator-cal-fg-138", "Intraday reversal literature", "owner_decision")
+        with store.db() as db:
+            db.execute("UPDATE delegations SET status='read', updated=? WHERE request_id='coordinator-cal-fg-138'", (time.time(),))
+        put(store, tid, "finished")
+
+        ctx = store.live_context(1)
+        self.assertIn("coordinator-cal-fg-138", ctx)
+        payload = json.loads(ctx.split("\n", 1)[1])
+        rec = next(d for d in payload["recent_delegations"] if d["request_id"] == "coordinator-cal-fg-138")
+        self.assertEqual(rec["status"], "read")
+        self.assertEqual(rec["owner_status"], "finished")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -159,7 +159,7 @@ def call(action, request=None, request_id=None):
     if expired:
         store.control(OWNER_CHAT_ID,task['id'],'cancel')
         task=store.get(task['id'])
-    states={'finished':'completed','needs_attention':'partial','interrupted':'blocked','starting':'queued','needs_answer':'question'}
+    states={'finished':'completed','needs_attention':'partial','interrupted':'blocked','starting':'queued','needs_answer':'question','waiting_on_delegate':'running'}
     result=store.directory(task['id'])/'result.txt'
     health=ROOT/'task_state'/'transport.json'
     try:
