@@ -50,8 +50,8 @@ in that roster and no others. Then:
    refuses everyone else.
 2. Open `coordinator\SKILL.md` and write who the agent is and who you are. The template is a plain assistant; everything
    from the tone to what it must ask before doing is yours to change. `agent.toml` holds the settings that are the
-   agent's own (its display name, its voice lines, its ports, and `work_roots`: the folders outside its own that its
-   file tools may read and write; without them an agent touches only its own folder).
+   agent's own (its voice lines, its ports, its background worker pool `workers`, and `work_roots`: the folders outside
+   its own that its file tools may read and write; without them an agent touches only its own folder).
 3. Start it:
 
 ```bat
@@ -74,41 +74,47 @@ agent is in [examples/minimal](examples/minimal/README.md).
 - **Durable everything.** Questions to you, confirmations of risky actions, outgoing messages, task state, tool
   receipts and requirements live in SQLite and files. A crash, a restart or an answer that arrives hours later loses
   nothing.
-- **Background work with proof.** Long jobs run in worker processes with checkpoints, numbered requirements and
-  declared checks that run on the delivered bytes. "Finished" is derived from the records, never declared.
-- **Delegation by contract.** A coordinator briefs another agent with numbered obligations; delivery is accepted
-  from the checks, not the report; what no check could confirm reaches you named as unproven. The reviewer is
-  examined too: each week it reviews staged deliveries with one planted defect each, and the catches are counted.
-- **Owner-judged learning.** Agents turn your corrections into exact skill edits and change nothing until you say so.
-  A proposal must delete the rule it blames rather than add beside it, name the designs considered, and account for
-  the same rule in the agent's other skills; it never lengthens a method. Your verdict from the dashboard settles at
+- **Background work with proof.** Long jobs run in isolated worker pools (including detached Git worktrees for
+  engineering edits) with checkpoints, numbered requirements and declared checks that run on the delivered bytes and
+  reject vacuous `exit 0` scripts against a zero-byte shadow file. "Finished" is derived from the records, never
+  declared.
+- **Delegation by contract.** A coordinator briefs another agent in-process with numbered obligations, steers or stages
+  multi-step pipelines (`steer`, `resume`, `inputs_from`) without rework penalties, and accepts delivery from the checks
+  rather than the report (with a cross-provider adversarial disprover check when reviewing work from its own model
+  family); what no check could confirm reaches you named as unproven. The reviewer is examined too: each week it reviews
+  staged deliveries with one planted defect each, and the catches are counted.
+- **Owner-judged learning.** Agents turn your corrections into exact skill edits—or AST-screened Python validator
+  (`checks/*.py`) and helper (`scripts/*.py`) modules—and change nothing until you say so.
+  A prose proposal must delete the rule it blames rather than add beside it, name the designs considered, and account
+  for the same rule in the agent's other skills; it never lengthens a method. Your verdict from the dashboard settles at
   once, and an approved edit is counted helped or hurt on later tasks.
-- **Memory that is tested.** One readable memory file per agent, writes that must quote you, a weekly exam, a
-  weekly review that reads every sourced fact against what you said later, and tidy-ups applied only after the exam
-  passes on both versions.
-- **Operations like software.** A supervisor, self-tests, per-task traces, a regression benchmark, and a weekly
-  scorecard of the numbers a change is judged by: how often you corrected an agent, tokens per turn, how often you
-  were asked, and what delegation cost. Releases go only onto tested, committed code on which each agent has
-  answered one real turn; a release pauses running workers at their next safe point and resumes them on the new
-  build. The dashboard switches an agent's model in one click.
+- **Memory that is tested.** One readable memory file per agent (pinned to the conversation seed so multi-turn prompt
+  caches stay warm), writes that must quote you, hybrid `FTS5` BM25 + bilingual concept + `float32` vector RRF search,
+  bi-temporal shared work facts across non-private roles, a weekly exam, a weekly review that reads every sourced fact
+  against what you said later, and tidy-ups applied only after the exam passes on both versions.
+- **Operations like software.** A supervisor, isolated self-tests, per-task traces, a regression benchmark, live SSE
+  dashboard updates (`/api/stream`), and a weekly scorecard of the numbers a change is judged by: how often you
+  corrected an agent, tokens per turn, how often you were asked, and what delegation cost. Releases go only onto tested,
+  committed code on which each agent has answered one real turn; a release pauses running workers at their next safe
+  point and resumes them on the new build. The dashboard switches an agent's model in one click.
 
-- **A request carries what it needs.** Tools used often are sent in full; the rest are one line each and arrive
-  with their full instructions the first time an agent reaches for one. A rule about one tool lives with that
+- **A request carries what it needs.** Tools used often are sent in full and run concurrently when side-effect-free; the
+  rest are one line each and arrive with their full instructions the first time an agent reaches for one, alongside AST
+  `code_outline` / `code_references` symbol tools and `@eN` browser element refs. A rule about one tool lives with that
   tool, not in the prompt every call reads.
 
 ## Add the rest of the cast
 
-The roster is one table in `src/tabularium/core/roster.py`; each slot names the role module that runs it:
+Roles live in `src/tabularium/core/roster.py`, while `roster.json` in your home folder names your cast:
 
-| Slot | Folder in the home | Role module | Does | Needs |
+| Role | Default folder | Role module | Does | Needs |
 |---|---|---|---|---|
-| `coordinator` | `coordinator/` | `agents/coordinator.py` | Talks to you, researches, delegates, learns | `TELEGRAM_BOT_TOKEN` |
-| `librarian` | `librarian/` | `agents/librarian.py` | Evidence gathering and knowledge records for the coordinator; two parallel workers | `LIBRARIAN_TELEGRAM_BOT_TOKEN` |
-| `engineer` | `engineer/` | `agents/engineer.py` | Builds and tests artifacts on the machine for the coordinator | `ENGINEER_TELEGRAM_BOT_TOKEN` |
-| `private` | `private/` | `agents/private.py` | Personal matters in confidence: no shell, no delegation, no learning loop | `PRIVATE_TELEGRAM_BOT_TOKEN` |
+| `coordinator` | `coordinator/` | `agents/coordinator.py` | Singleton: talks to you, researches, delegates, learns | `TELEGRAM_BOT_TOKEN` |
+| `librarian` | `librarian/` | `agents/librarian.py` | Evidence gathering and knowledge records for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` |
+| `engineer` | `engineer/` | `agents/engineer.py` | Builds and tests artifacts in isolated worktrees for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` |
+| `private` | `private/` | `agents/private.py` | Singleton: personal matters in confidence—no shell, no delegation, no learning loop, no shared facts | `<KEY>_TELEGRAM_BOT_TOKEN` |
 
-`tabularium init <role> --name <name>` adds each agent to the roster and writes its folder; each needs its own bot token
-(`<KEY>_TELEGRAM_BOT_TOKEN`, where KEY is its key in `roster.json`; the coordinator uses `TELEGRAM_BOT_TOKEN`). One agent fills a role. With more than one agent, run them under
+`tabularium init <role> --name <name>` (optionally `--key <folder>`) adds each agent to `roster.json` and writes its folder; each needs its own bot token (`<KEY>_TELEGRAM_BOT_TOKEN`, where KEY is its key in `roster.json`; the coordinator uses `TELEGRAM_BOT_TOKEN`). `coordinator` and `private` are singletons, while you may initialise multiple `librarian` or `engineer` specialists and set `workers = N` in any agent's `agent.toml`. With more than one agent, run them under
 the supervisor instead of by hand: `tabularium supervisor` starts every configured agent and the dashboard, restarts
 a crashed one, and runs the test gate before a release (`tabularium restart`). On Windows, register it to start at
 logon with Task Scheduler, task name `AgentsSupervisor`, action `pythonw -m tabularium supervisor` in the home
@@ -175,16 +181,16 @@ The code is one package, `src/tabularium/`; an installation's agents and records
 
 | Path | What it is |
 |---|---|
-| `core/` | The runtime: engine (turn loop), `agent_app` (tools and handlers), reply envelope, roster, logging |
-| `records/` | The task store (`background_runtime`), lifecycle table, decisions, requirements and proof, outbox, receipts |
-| `channels/` | Telegram with the owner gate; the dashboard's message channel |
-| `models/` | Provider routing, the Claude, ChatGPT and Gemini subscription routes, the Gemini API route, usage accounting |
-| `tools/` | Web search, page reading, SEC filings, the desktop, spreadsheets, video, the knowledge archive |
-| `memory/` | The memory file, conversation recall, the weekly exam, consolidation, image memory |
-| `learning/` | Lessons, trials, benchmark cases, corrections, the regression benchmark, interaction evaluation |
-| `delegation/` | Briefs as contracts, the research and work clients, the audited local delegate command |
+| `core/` | The runtime: engine (concurrent turn loop), `agent_app` (tools and handlers), reply envelope, `@eN` browser tools, roster, logging |
+| `records/` | The task store (`background_runtime`), lifecycle table, decisions, requirements and proof, isolated worktrees, outbox, receipts |
+| `channels/` | Telegram with the owner gate; the dashboard's message channel; the local wake-word voice bridge |
+| `models/` | Provider routing, prompt-cached Anthropic/OpenAI/Gemini API & subscription routes, usage accounting |
+| `tools/` | Web search, page reading, AST `code_intel` (`code_outline`, `code_references`), SEC filings, desktop, spreadsheets, video, knowledge archive |
+| `memory/` | The memory file, hybrid `FTS5` + bilingual + `float32` RRF recall (`semantic_index`), bi-temporal `work_facts`, weekly exam, consolidation |
+| `learning/` | Lessons, `checks/*.py` and `scripts/*.py` validators/helpers, trials, benchmark cases, corrections, specialist & disprover reviews |
+| `delegation/` | Briefs as contracts, in-process & CLI audited delegation (`steer`, `resume`, `inputs_from`), research and work clients |
 | `ops/` | Supervisor, release gate, retention, the operations snapshot, scorecards, the control commands |
-| `dashboard/` | The local web server, its static page and the Android wrapper; it never commands an agent |
+| `dashboard/` | The local web server with SSE `/api/stream`, its static page and the Android wrapper; it never commands an agent |
 | `agents/` | `build()` and the four role modules: coordinator, librarian, engineer, private |
 | `templates/` | What `tabularium init` writes: `SKILL.md`, `memory.md`, `agent.toml`, `routing.json`, `.env`, `POLICY.md` |
 | `cli.py`, `paths.py`, `config.py` | The `tabularium` command, the home folder, the `.env` loader |
@@ -222,17 +228,15 @@ To cite the software, see `CITATION.cff`.
 
 ## Status
 
-Version 0.5. It runs daily, and it is not yet a drop-in product:
+Version 0.6. It runs daily, and it is not yet a drop-in product:
 
-- Windows first. The supervisor's process adoption and the desktop tool assume Windows; the engine,
-  Telegram, SQLite and the command-line entry point do not. Cross-platform support is the next piece of work.
-- The agents' prompts address the owner by a placeholder name. Making the owner's name a setting is open work.
-- The slots are the four of the roster. A fifth agent is a line in the roster and a role module; naming agents
-  freely in `agent.toml` is open work.
-- Subscription model routes (Claude Code, the ChatGPT desktop app) depend on those clients being installed and
-  signed in; the paid APIs are the fallback.
-- The four entry points are the working examples of the roster; their skills, memory and the owner's data are not
-  included.
+- Windows first. The supervisor's process adoption, Job Object subprocess containment and the desktop tool assume
+  Windows; the engine, Telegram, SQLite and the command-line entry point do not. Cross-platform support is open work.
+- Subscription model routes (Claude Code, the ChatGPT desktop app, Gemini CLI) depend on those clients being installed
+  and signed in; the paid APIs are the fallback.
+- The package names nobody: `roster.json` and `agent.toml` define your owner name, agent names, personas and specialist
+  worker pools, while the four reference folders (`coordinator/`, `librarian/`, `engineer/`, `private/`) ship generic
+  starter examples without the author's skills, memory or operational data.
 
 ## Contributing
 

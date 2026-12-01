@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.0, 28 November 2026
+Version 1.1, 1 December 2026
 
 ## Abstract
 
@@ -58,18 +58,21 @@ Six rules explain almost every part of the system, and a proposed change is chec
 
 ### 3.1 The cast
 
-Four agents share one engine and have separate identities, skills, memory, folders and Telegram bots. They never share
+Agents share one engine and have separate identities, skills, memory, folders and Telegram bots. They never share
 a conversation and never read each other's files.
 
-| Agent | Role | Delegates to | Notes |
+| Role | Purpose | Delegates to | Notes |
 |---|---|---|---|
-| Coordinator | Research, analysis, coordination of the others | Librarian, engineer | Owns briefs, acceptance and the report to the owner |
-| Librarian | Evidence gathering, knowledge records | Nobody | Two parallel workers; runs under the caller's budget |
-| Engineer | Implementation on the owner's machine | Nobody | Two parallel workers; builds and tests in isolated Git worktrees |
-| Private agent | Personal matters, in confidence | Nobody | No shell, no delegation, no learning loop, no shared facts; records closed to maintainers |
+| Coordinator | Research, analysis, coordination of the others | Librarian, engineer | Singleton; owns briefs, acceptance and the report to the owner |
+| Librarian | Evidence gathering, knowledge records | Nobody | One or more specialists; configurable parallel worker pool (`workers`, default two); runs under the caller's budget |
+| Engineer | Implementation on the owner's machine | Nobody | One or more specialists; configurable parallel worker pool; builds and tests in isolated Git worktrees |
+| Private agent | Personal matters, in confidence | Nobody | Singleton; no shell, no delegation, no learning loop, no shared facts; records closed to maintainers |
 
-The roster is one table in code. A role declares whether the agent delegates, how many workers it runs, whether the
-owner's corrections start a diagnosis, and which tools it may hold. Adding an agent is adding a row.
+The package itself names nobody. Four roles in code declare whether an agent in that role delegates, how many workers
+it runs by default, whether the owner's corrections start a diagnosis, and which tools it may hold; the installation's
+`roster.json` names the owner and the cast, and each agent's `agent.toml` holds its own wording, work roots and worker
+pool size. The coordinator and the private agent are singletons; an installation may run one or several librarians and
+engineers (for instance a filings librarian beside a macro librarian) without adding code.
 
 Why several agents, when any agent can run workers? A worker is the same agent in another process: the same memory,
 skills, tools and privileges, there so the agent keeps answering while long work runs. Separate agents give what a
@@ -83,21 +86,22 @@ The number four is not essential; the divisions that matter are privilege, indep
 
 ### 3.2 The machine
 
-Six processes run on one PC: a supervisor, the four agents, and a dashboard. The supervisor starts the others,
+A supervisor, the configured agents, and a dashboard run on one PC. The supervisor starts the others,
 adopts them after its own restart, watches heartbeats, and restarts a crashed process with a crash-loop guard; a
 planned exit is acknowledged and never counted as a crash. Each agent is one Python process holding a Telegram
-connection, an inbox, and the shared engine. Long work runs in a separate worker process per task, with a lease that
-survives manager restarts. The dashboard is a local web page that reads the records; it never commands an agent.
+connection, an inbox, and the shared engine. Long work runs in a separate worker thread or process per task, with a lease that
+survives manager restarts. The dashboard is a local web page that reads the records and subscribes to live Server-Sent
+Events (`/api/stream`); it never commands an agent.
 
 | Part | What it is |
 |---|---|
 | Inbox | A small database per chat: waiting messages, follow-ups, updates to running jobs, usage events |
-| Engine | Shared code: the turn loop, the tool dispatcher, the reply envelope, the safety rails |
+| Engine | Shared code: the turn loop, the concurrent tool dispatcher, the reply envelope, the safety rails |
 | Task store | SQLite: tasks, the events of their lifecycle, decisions, controls, delegations, requirements, proof |
 | Outbox | Every outgoing message, written before it is sent, retried in order after an outage |
-| Memory | One text file per agent plus a searchable archive of every conversation |
-| Skills | Folders with a written method (`SKILL.md`) the agent loads when a task matches |
-| Checks | A daily self-test, a self-test after every model-client update, weekly memory exam and review |
+| Memory | One text file per agent, a searchable conversation archive, and a shared work-fact and vector store across non-private roles |
+| Skills | Folders with a written method (`SKILL.md`), plus optional deterministic validators (`checks/*.py`) and helper scripts (`scripts/*.py`) |
+| Checks | An isolated daily self-test, a self-test after every model-client update, weekly memory exam and review |
 | Desktop | The owner's screen, mouse and keyboard as one tool, taken per task on the owner's yes |
 
 ![Figure 1. The machine: one agent process, its records, the worker, the supervisor and the dashboard](figures/fig1-machine.svg)
@@ -109,24 +113,33 @@ survives manager restarts. The dashboard is a local web page that reads the reco
 Every message becomes one turn: the model reads the message and the current records, uses tools, and returns one
 reply. The path is the same for all four agents.
 
-1. The owner sends text, a voice note, a document or a photo. Voice is transcribed; a voice message gets a spoken
-   reply. The owner can also speak to the coordinator through an optional local microphone and speaker: a separate
-   process that recognises its wake word on the machine, sends nothing out before it hears it, and puts what was
-   said into the same inbox, so a spoken request is the same turn, with the same tasks and conversation.
+1. The owner sends text, a voice note, a video, a document or a photo. Voice is transcribed with roster and thread
+   vocabulary hints and answered in spoken register without a batching delay; video transcription runs on its own
+   background thread so multi-minute transcription never holds the chat lock. The owner can also speak to the
+   coordinator through an optional local microphone and speaker: a separate process that recognises its wake word on
+   the machine, sends nothing out before it hears it, and puts what was said into the same inbox, so a spoken request
+   is the same turn, with the same tasks and conversation.
 2. The inbox records the message durably, with its Telegram id. A message that arrives while a turn is running is
    queued, and the running turn is told about it at the next tool result, not after it finishes. A photo album
    reaches the inbox as one update per photo and is treated as one message: one turn, one reply, one queue notice.
-3. The request is built from the saved history plus what is true now, attached to the latest message on the wire
-   copy only: the core memory read fresh from the file, this turn's notes, live task status scoped to the request,
-   the questions still open, the owner's answers to this chat's questions over the last two days (rulings that bind
-   every later question, from any turn or worker), and a runtime note if the owner has corrected the agent twice in
-   the current thread.
-4. The model works: tool calls are executed by the runtime, and each one leaves a receipt on disk before and after
-   it runs. Tool outputs above a size are archived to files the model can read back, not kept in context. The
-   request carries in full only the tools that are used often; the rest are one line each inside a single tool,
-   `use_tool`, which returns a tool's full instructions the first time the model reaches for it in a turn and runs
-   it on the next call. The runtime runs the named tool as itself, so approvals, the path boundary and the
-   receipts are the same either way.
+3. The request is built from the saved history plus what is true now on the wire copy only: core memory read fresh from
+   the file is pinned to the opening seed message of the window so completed intermediate exchanges stay byte-identical
+   for provider prefix caching across turns, while volatile turn context attaches to the latest message—this turn's
+   notes, live task status scoped to the request, the questions still open, the owner's answers to this chat's
+   questions over the last two days (rulings that bind every later question, from any turn or worker), and a runtime
+   note if the owner has corrected the agent twice in the current thread. API routes also attach tool-list cache
+   breakpoints on Anthropic and per-chat continuation state on OpenAI Responses.
+4. The model works: tool calls are executed by the runtime, each leaving a unique receipt on disk before and after it
+   runs. When a step calls several side-effect-free read, search or delegation tools at once, the runtime runs them
+   concurrently and returns results in call order. Engineers inspect Python files structurally with AST `code_outline`
+   and `code_references` tools before reading whole files; browser navigation numbers visible interactive elements as
+   `@e1`, `@e2`, … so `browser_click` and `browser_type` act without brittle CSS selectors; and shell subprocesses run
+   inside Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with the active Python environment prepended so
+   timed-out commands cannot leave orphan grandchildren holding pipes. Tool outputs above a size are archived to files
+   the model can read back, not kept in context. The request carries in full only the tools that are used often; the
+   rest are one line each inside a single tool, `use_tool`, which returns a tool's full instructions the first time the
+   model reaches for it in a turn and runs it on the next call. The runtime runs the named tool as itself, so
+   approvals, the path boundary and the receipts are the same either way.
 5. The model returns a reply envelope: the reply text, what it claims (work started, question asked, request
    handled), which of the owner's messages it answers, and whether the owner just corrected it.
 6. The runtime checks the claims against the records. A promise of work with no job started, a reply that leaves
@@ -194,7 +207,9 @@ the same command once more against a zero-byte shadow file in place of the deliv
 (`exit 0`, or a bare path-existence test) is rejected as vacuous rather than recorded as passing proof. A changed file,
 a changed test, a rework or an interrupted check makes the proof stale. Model prose about a requirement is stored as
 an assessment, never as proof. A requirement with no declared check (a comparison, a conclusion, a recommendation) is a
-judgment item: the owner judges it by reading the result, and the runtime says nothing about it. Whether every
+judgment item: the owner judges it by reading the result, and the runtime says nothing about it; calling
+`verify_requirement` on a judgment-only item returns a structured `unverified` record rather than a tool error, so a
+worker checking a finished prose report cannot trip the repeated-failure runaway guard. Whether every
 instruction carries a declared requirement is guidance shown to the worker, never evidence against finished work.
 
 ### 4.4 Completion
@@ -202,7 +217,9 @@ instruction carries a declared requirement is guidance shown to the worker, neve
 "Finished" is derived, not declared, and every ending of a task names who acts next: the worker again, a delegate,
 the owner, or nobody because the work is done. A task finishes only when every declared check has current passing
 proof, no question to the owner is pending, no instruction is undelivered, and every delegated piece has been reviewed.
-A delegate that returned just before its parent paused wakes the worker once with that delivery; a review with unmet
+A delegate that returned just before its parent paused wakes the worker once with that delivery; a checkpointed process
+wait (`wait_for_pids`) whose watched PIDs have already exited before `finish()` runs queues an immediate continuation
+instead of stranding the task; a review with unmet
 items closes the request and records the unmet items as explicit gaps rather than leaving the task unable to end; and
 a worker that stops short without declaring completion and with nothing else in flight asks the owner, in its own
 message, whether to carry on or drop it. A worker that claims completion while failing a declared check stays in
@@ -242,9 +259,11 @@ after that.
 Agents do not talk to each other. The coordinator writes a brief, because an AI writes a better prompt than a person,
 and the brief is a contract: numbered completion items with the critical ones first, how each will be verified, an
 early judgment slice the delegate finishes first, a budget target the delegate sizes its work by (never a stop), and
-a completion condition. The request is recorded against the coordinator's task. The coordinator can read the
-delegate's checkpoint, answer a question it stopped on, rework named items, or rescope by adding obligations; it
-cannot silently remove one.
+a completion condition. Local delegation runs in-process with credential scrubbing and an audited SQLite record rather
+than spawning a fresh interpreter per call. The request is recorded against the coordinator's task. The coordinator can
+read the delegate's checkpoint, answer a question it stopped on, steer an active request or release its next stage
+without a rework penalty (`steer` and `resume`), rework named items when a delivery falls short, or rescope by adding
+obligations; it cannot silently remove one.
 
 ![Figure 3. Delegation by contract](figures/fig3-delegation.svg)
 
@@ -268,8 +287,9 @@ multi-source reading.
 
 Engineering tasks whose allowed paths lie inside a Git repository run inside a detached `git worktree` under the
 engineer's task state rather than on the live checkout. Cancellation discards the worktree cleanly; requirement checks
-execute against the isolated bytes before any merge; normal acceptance merges the verified changes into the live
-repository; and an owner-tier task holds the verified worktree unmerged until the owner answers yes.
+execute against the isolated bytes before any merge; normal acceptance merges both uncommitted edits and Git commits
+made since the task's base commit (`core.quotepath=false`) into the live repository; and an owner-tier task holds the
+verified worktree unmerged until the owner answers yes.
 
 ### 5.3 Acceptance and the owner's view
 
@@ -385,23 +405,25 @@ Ids replaced copied text here too: an unrelated, unknown or invalid id cannot ma
 
 An agent's memory is one text file, readable by the owner, plus a searchable archive of every conversation and a
 shared store of provenance-checked work facts across the three non-private roles. The model remembers nothing between
-turns; the current file is attached fresh to the latest message of every request, with both active sourced preferences
-and active sourced decisions surfaced into core view, so a correction or decision is in force from the next request
-and neither hidden below the detail marker nor contradicted by a stale copy. One tool writes memory, and a decision or
+turns; the current file is read fresh on every request and pinned to the seed message of the wire window, with both
+active sourced preferences and active sourced decisions surfaced into core view, so a correction or decision is in force
+from the next request without invalidating cached intermediate turns or leaving older copies behind. One tool writes memory, and a decision or
 preference of the owner can be written only with the message cited and the owner's words quoted, which the runtime
 checks. Because an agent busy editing a deliverable can forget to record a durable statement mid-turn, a quiet-period
 extractor scans newly archived owner messages ten minutes after a conversation goes idle, proposes durable decisions
 or preferences with structured output, and passes each through the exact same source-message and verbatim-quote gate
 before saving or superseding a prior fact. Verified tool observations (`actions/*.json` SHA-256 receipts) about APIs,
-data sources and repositories also index into a shared work-fact store across the three learning roles (the private
-agent is excluded by its role table in code), so discoveries made by one specialist travel automatically with later
-briefs and tasks.
+data sources and repositories also index into a bi-temporal shared work-fact store (`valid_from`, `valid_to`,
+`superseded_by`) across the learning roles (the private agent is excluded by its role table in code), so discoveries
+made by one specialist travel automatically with later briefs and tasks while superseded endpoints or schemas retire
+cleanly from default recall without erasing history.
 
-Search across memory passages, the conversation archive and shared work facts runs on SQLite `FTS5` with CJK
-overlapping bigrams and strictly-positive Lucene BM25 scoring rather than literal single-line substrings or unweighted
-word counts, so rare project and entity names outrank common words and multi-term queries match across lines. Two
-checks run weekly. A memory exam takes ten durable things the owner said that week (not instructions about one
-deliverable), has a separate model turn each into a question, asks the agent with only `read_memory` available so the
+Search across memory passages, the conversation archive and shared work facts combines SQLite `FTS5` (with CJK
+overlapping bigrams and corpus-wide Lucene BM25 IDF scoring), offline bilingual English–Chinese concept expansion, and
+optional SQLite-cached `float32` cosine embeddings fused via Reciprocal Rank Fusion (`hybrid_rrf`), while archive
+ingestion tracks a per-chat inbox watermark so importing new turns touches only newly arrived messages. Two
+checks run weekly. A memory exam takes ten durable things the owner said that week (stripping attachment cache paths
+and excluding instructions about one deliverable), has a separate model turn each into a question, asks the agent with only `read_memory` available so the
 test measures `memory.md` itself, and records the score; it is shown on the dashboard with the missed questions. A
 memory review proposes tidy-ups as a candidate copy, which is applied only after the exam passes on both the current
 and the candidate version and the owner agrees, and only onto the version it was built from. The review also reads
@@ -452,11 +474,12 @@ accepts rather than what the agent is told.
    rewritten in one and left saying the old thing in five. Two pending rewrites conflict only when they touch
    overlapping text or the same Markdown section of a skill file, so an unreviewed edit in one section never blocks an
    unrelated fix in another; a second edit to the same section must explain the first's observations and replaces it.
-   Where a failure can be prevented mechanically rather than in prose, a lesson may instead propose a deterministic
-   Python validator (`skills/<skill>/checks/*.py`), AST-checked to forbid network, shell or destructive imports, which
-   runs automatically at zero prompt tokens whenever an artifact is written or verified. The act itself was
+   Where a failure or recurring calculation can be handled mechanically rather than in prose, a lesson may instead
+   propose a deterministic Python validator (`skills/<skill>/checks/*.py`) or reusable helper module
+   (`skills/<skill>/scripts/*.py`), syntax- and AST-checked to forbid network, shell or destructive imports, which
+   runs at zero prompt tokens. The act itself was
    restated in the tool, at the owner's word: a lesson is not an append to a list of rules; before proposing, the
-   agent reads every skill the cause could touch, and the edit is a deletion, a replacement, a check script, or an
+   agent reads every skill the cause could touch, and the edit is a deletion, a replacement, a check or helper script, or an
    addition only where the method is truly silent. The agent also names the
    observations the cause explains. One instance is enough when it carries a
    receipt (the owner's message or a task record); a claim with neither a receipt nor a second instance stays an
@@ -500,8 +523,9 @@ accepts rather than what the agent is told.
    result, a completion record or the owner's message) and the version of the method the task ran under; one task
    counts once per lesson, and a check without those three is kept only as an uncounted judgement. In addition to
    explicit checks, the maintenance loop automatically records a `verification:<task_id>` receipt when a real task
-   runs under an edited skill, passes completion verification, and draws zero owner corrections over the following
-   twenty-four hours—graduating proven edits to verified without relying on the model to remember its own bookkeeping.
+   runs under an edited skill, passes completion verification, and draws zero owner corrections in the fifteen minutes
+   following delivery—graduating proven edits to verified without relying on the model to remember its own bookkeeping
+   or letting an unrelated correction hours later freeze graduation.
    A measured recurrence before any success removes an unverified ledger line or check script and returns the lesson
    to candidate; a verified entry stays and keeps being counted.
 
@@ -551,7 +575,9 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Status from records | An agent claiming work is running when it is not | Live task status is attached to every turn; contradictions are logged |
 | Requirement verification | A build accepted on its builder's report crashed on first use; a vacuous `exit 0` check passed on an empty file | Declared checks run on the delivered bytes and fail if they also pass on a zero-byte shadow file; verdicts say how the reviewer knows |
 | Cross-provider disprover | A reviewer on the worker's own model family shared its blind spots | Same-provider reviews require a cold disprover pass on another provider family first; disproved items need passing machine proof |
-| Worktree isolation | Unaccepted or cancelled engineering work dirtied the live checkout | Git builds run in detached worktrees, merge on acceptance, and hold unmerged at owner tier until the owner's yes |
+| Worktree isolation | Unaccepted or cancelled engineering work dirtied the live checkout; committed files inside a clean worktree vanished on merge | Git builds run in detached worktrees, merge both uncommitted and committed task diffs on acceptance (`core.quotepath=false`), and hold unmerged at owner tier until the owner's yes |
+| Subprocess containment | Timed-out shell calls left orphan grandchildren holding pipes; bare `python` hit the Windows Store stub | Subprocesses attach to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), run with `CREATE_NO_WINDOW`, and prepend the active Python environment to `PATH` |
+| Isolated self-test lane | Daily self-tests competed for the owner's chat lock and overwrote cached conversation blocks | Self-tests run on an isolated synthetic chat id (`-999`), never touching the owner's live chat state |
 | Solo-search cap | The coordinator ran 65 solo searches when it skipped loading its delegation skill | More than six solo web/browser fetches without a librarian delegation or `solo:` checkpoint note is refused in code |
 | Delegate's own account | The coordinator as sole witness | The delegate's head lines travel unedited under the verdict |
 | Durable requirements | An instruction lost when a checkpoint rewrote the list | Obligations have stable numbers; omission never removes one |
@@ -645,8 +671,9 @@ agents and the coding agents.
 
 Tabularium borrows from, and departs from, several lines of published work.
 
-- **Reflexion and Voyager** keep verbal lessons and a library of executable skills. Tabularium keeps both, but gates
-  promotion behind a trial and the owner's words; ungated libraries fill with the agent's own patches.
+- **Reflexion and Voyager** keep verbal lessons and a library of executable skills. Tabularium keeps both—including
+  AST-screened validator (`checks/*.py`) and helper (`scripts/*.py`) modules—but gates promotion behind a trial and the
+  owner's words; ungated libraries fill with the agent's own patches.
 - **ACE (Agentic Context Engineering)** grows a playbook by delta edits with helpful and harmful counts per entry,
   curated by merging and retiring, instead of rewriting a prompt. Tabularium's lesson ledger follows that shape, with
   two differences: counts come from the runtime's recorded checks rather than the model's own grading, and every
@@ -662,9 +689,10 @@ Tabularium borrows from, and departs from, several lines of published work.
   The variant search is not built, because there is no metric here that could rank variants without the owner.
 - **HippoRAG 2, Graphiti and Mem0** combine associative retrieval, temporal fact invalidation and post-turn fact
   extraction so memory neither depends on exact phrasing nor vanishes when an acting turn forgets to take notes.
-  Tabularium pairs BM25 + subword FTS5 ranking and quiet-period extraction with a stricter write boundary: no extracted
-  preference or decision enters memory unless its source message id and verbatim quote verify in code, and shared work
-  facts exclude the private role structurally.
+  Tabularium pairs `FTS5` BM25 + bilingual concept expansion + `float32` vector Reciprocal Rank Fusion, bi-temporal
+  `valid_from`/`valid_to` supersession on shared work facts, and quiet-period extraction with a stricter write boundary:
+  no extracted preference or decision enters memory unless its source message id and verbatim quote verify in code, and
+  shared work facts exclude the private role structurally.
 - **ExpeL, Agent Workflow Memory (AWM) and TextGrad** retrieve paired positive and negative trajectories, inject
   workflow hints dynamically, and propagate structured critiques backward across multi-agent call graphs. Tabularium
   applies contrastive brief retrieval on delegation, relevance-ranked lesson hints in foreground and background turns,
@@ -673,7 +701,9 @@ Tabularium borrows from, and departs from, several lines of published work.
 - **Generative Agents** consolidate memory by periodic reflection. Tabularium's memory review does the same with an
   exam before and after and the owner's consent.
 - **SWE-agent and Manus** argue that the agent-computer interface is the agent's intelligence: receipts, archived
-  outputs, refusals of pointless repeats. Tabularium's receipts, archive and loop detectors follow that line.
+  outputs, structural symbol navigation, element-referenced browsing, and refusals of pointless repeats. Tabularium's
+  receipts, archive, AST `code_outline` / `code_references`, `@eN` browser element refs, and loop detectors follow that
+  line.
 - **τ-bench** showed that an agent passing a task once passes it only about half the time across repeats, and that
   this reliability is what users feel. Tabularium's benchmark reports pass-every-time and flaky cases per task type,
   and its interactive evaluation injects user events mid-task in the τ-bench manner, against real agent processes.
@@ -697,17 +727,17 @@ Tabularium borrows from, and departs from, several lines of published work.
   rate is a trend over shared cases, not a score.
 - Declared checks prove execution against bytes, not that the check was the right one. Subjective quality remains a
   judgment, labelled as such.
-- The system is single-owner, single-machine, Windows, and addresses the owner by name in prompts. Generalising
-  these is open work.
+- The system is single-owner, single-machine and Windows-first: process adoption, Job Object containment and the desktop
+  tool assume Windows, though the package itself names nobody and reads every identity from the home's `roster.json`.
+  Cross-platform process management is open work.
 - Model access through vendors' own clients is the operator's responsibility under the vendors' terms.
 - Command screening is not a sandbox. A process the model directs no longer inherits the home's keys and tokens, but
   it runs as the owner and can read and write what he can; an operating-system boundary is not built.
 - The release probe is two turns per agent on its primary route. A release does not exercise a fallback route, and
   a fault that needs a long conversation, a picture or a rarely used tool can still pass it.
-- The conversation is found again in the provider's cache only on the subscription route, only for the owner's own
-  conversation, and not while a picture is in view; a worker's task and those turns are sent whole as before. The
-  saving was measured on two turns (a second turn wrote 709 tokens where the first wrote 34,043); the weekly
-  number on real traffic has not been read yet.
+- Multi-turn prompt caching holds across both subscription and direct API routes for ongoing conversations (via
+  seed-pinned core memory, Anthropic tool-list cache breakpoints, and per-chat OpenAI `ResponsesContext` continuation),
+  while each background worker task still starts a fresh context of its own.
 - Lessons have not lowered the share of messages the owner corrects: it stayed between 13% and 19% over five
   weeks, and one rule (answer from the source opened in this turn) was written at least seven times while the
   failure returned. A check in code on whether a turn opened anything was measured and rejected: corrected turns
@@ -811,6 +841,8 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-11-27 | Unaccepted engineering edits touched live checkouts, same-provider reviews shared the builder's blind spots, vacuous `exit 0` checks counted as proof, sequential librarian-to-engineer chains woke the coordinator in between, and daily correction replays re-billed unchanged cases | Git tasks run in detached worktrees merged only on acceptance (held at owner tier); same-provider reviews require a cross-provider disprover pass; passing command checks are re-probed against a zero-byte shadow file; `inputs_from` stages and wires multi-agent pipelines in the monitor poll; skills accept zero-token AST-checked Python validators; unchanged replay cases memoize by environment fingerprint |
 | 2026-11-28 | Twenty-one coordinator tasks sat in `needs_attention`, fourteen times more often on hand-offs: a delegate returning just as its worker paused stopped the task, and a review with unmet items left the request looking unread forever | Every ending of a task names who acts next: a raced return wakes the worker once, a review with gaps closes the request and records the gaps, and a worker stopping short with nothing else in flight asks the owner whether to carry on or drop it |
 | 2026-11-28 | Audit of six weeks of memory and learning records found all 23 sourced decisions hidden below the detail cutoff, memory and recall using literal substring matching, durable facts lost when busy turns forgot to call `remember`, specialists starting with near-empty memory and zero proposals, one pending edit locking an entire `SKILL.md`, `hints()` missing from foreground chat and starved by older applied entries, seven method-review dockets wedged after zero-action runs, and the coordinator running 65 solo searches when it skipped opening its delegation skill | Active sourced decisions surface at turn start; `FTS5` + Lucene BM25 + CJK bigrams index memory, recall, hints and contrastive brief exemplars; quiet-period extraction captures verbatim-quoted facts; shared work facts span learning roles while excluding the private agent; solo coordinator search loops are refused in code; skill locks scope to sections; docket reviews require a ruling; specialist reworks queue specialist diagnoses; settled passing tasks auto-record verification receipts; specialists carry role-specific benchmark suites |
+| 2026-11-30 | Prompts and the dashboard still carried the first installation's example agent names, putting one cast's names on every new installation | The package names nobody (`test_no_names_in_the_package.py`): roles live in code, every owner and agent name comes from the home's `roster.json`, and per-agent wording lives in `agent.toml` |
+| 2026-12-01 | Deep audit of live fleet traces found core memory shifting across `window[-1]` every turn (breaking API prefix caches), sequential read/delegate tool calls, 1–2s subprocess startup per local delegation and staged follow-ups counted as reworks, committed worktree files lost when `git status` was clean, `verify_requirement` on prose items tripping `RunawayStop`, a fast-exit race in `wait_for_pids`, cross-lingual English–Chinese recall misses and unretired stale work facts, daily self-tests contending for the owner's chat lock, and two-worker specialist bottlenecks | Core memory pins to the window's seed message with tool-list cache breakpoints and OpenAI continuation state; side-effect-free tools and delegations execute concurrently; local delegation runs in-process with non-punitive `steer` and `resume`; worktree merges include committed diffs (`core.quotepath=false`); prose verification returns structured `unverified`; `finish()` re-checks `wait_for_pids`; recall fuses `FTS5` BM25, bilingual concepts and `float32` vectors via RRF with bi-temporal `work_facts`; engineers gain AST `code_outline`/`code_references` and `@eN` browser refs; `roster.json` accepts multiple specialists with configurable `workers`; skills accept `scripts/*.py` helpers; self-tests isolate to `-999`; dashboard streams via SSE |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its

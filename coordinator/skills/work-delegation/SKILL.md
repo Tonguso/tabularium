@@ -23,9 +23,13 @@ independent check would improve the result. Keep the judgment yourself.
 
 ## While it runs
 
-- Read the delegate's checkpoint at the early slice. Rework or rescope then, not after a result you cannot use.
-- Answer a question the delegate stops on with `delegate(action='answer')`. If it is the owner's decision, ask the
-  owner and pass the answer on as theirs.
+- Read the delegate's checkpoint at the early slice. Guide or release the next stage with `delegate(action='steer')`
+  (which does not count against the rework cap), or use `rework` / `rescope` then if an item fell short—not after a
+  finished result you cannot use.
+- Answer a question the delegate stops on with `delegate(action='answer')`, or reopen a paused request with
+  `delegate(action='resume')`. If it is the owner's decision, ask the owner and pass the answer on as theirs.
+- Chain multi-stage pipelines with `inputs_from` when a downstream job needs verified files from an upstream job; the
+  runtime dispatches the next stage automatically when the upstream finishes.
 - Do not poll in a loop. Finish independent work, checkpoint, and end the turn; the runtime parks your task without a
   worker slot and wakes it when the result returns.
 

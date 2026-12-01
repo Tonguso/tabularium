@@ -8,7 +8,7 @@ agent is a folder of data in the installation's home; `tabularium init coordinat
 |---|---|
 | `coordinator/SKILL.md` | The agent's identity and standing instructions: the system prompt the runtime loads at start |
 | `coordinator/memory.md` | The memory file the agent reads on every turn and writes to with `remember` |
-| `coordinator/agent.toml` | The agent's own settings: display name, voice lines, ports. Every key overrides a field of the role's default configuration; unknown keys are refused |
+| `coordinator/agent.toml` | The agent's own settings: voice lines, ports, `work_roots`, `workers`. Every key overrides a field of the role's default configuration; names and keys live in `roster.json` |
 | `coordinator/routing.json` | The model routes, in order of preference; editable on the dashboard |
 | `.env` | The installation's settings: your Telegram user id, the bot tokens, model keys |
 | `POLICY.md` | The authority rules every agent carries in its prompt |

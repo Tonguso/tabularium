@@ -1,6 +1,6 @@
 [project]
 name = "tabularium"
-version = "0.5.0"
+version = "0.6.0"
 description = "An owner-judged agent framework: the records decide, not anyone's word."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -25,6 +25,7 @@ dependencies = [
     "claude-agent-sdk>=0.1",
     "cryptography>=42",
     "tiktoken>=0.7",
+    "numpy>=1.26",
     "pandas>=2.2",
     "lxml>=5.0",
     "Pillow>=10.0",
