@@ -1,0 +1,311 @@
+"""Voice shares Cato's durable inbox, never executes an agent tool itself."""
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from tabularium.channels.voice import VoiceGate, VoiceState, VoiceBridge
+
+
+class VoiceChannel(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name)
+        agent = self.home / 'coordinator'
+        agent.mkdir()
+        from tabularium.core.agent_runtime import DurableInbox
+        from tabularium.records.outbox import Outbox
+        self.inbox = DurableInbox(agent, lambda *a: None)
+        self.outbox = Outbox(agent, lambda: self.fail('Voice must never call Telegram'))
+        (self.home / 'dashboard').mkdir()
+        (self.home / 'dashboard/csrf_token').write_text('fixture-only')
+        self.bridge = VoiceBridge(self.home)
+        from tabularium.channels.owner_telegram import OWNER_CHAT_ID
+        self.owner = OWNER_CHAT_ID
+
+    def receive(self, value):
+        self.assertEqual(value['agent'], 'coordinator')
+        return self.inbox.accept_dashboard(value['client_id'], value['text'], value.get('decision_id'))
+
+    def test_background_speech_is_ignored_until_local_activation(self):
+        now = [0]
+        gate = VoiceGate(clock=lambda: now[0], idle_seconds=10)
+        self.assertIsNone(gate.heard('Buy something'))
+        gate.wake()
+        self.assertEqual(gate.heard('what is running?'), 'what is running?')
+        self.assertEqual(gate.heard('And the other task?'), 'And the other task?')
+        now[0] = 11
+        self.assertFalse(gate.active)
+
+    def test_empty_transcript_and_dismissal_do_not_create_requests(self):
+        gate = VoiceGate()
+        gate.wake()
+        self.assertIsNone(gate.heard(''))
+        self.assertIsNone(gate.heard('Stop listening'))
+        self.assertFalse(gate.active)
+        self.assertIsNone(gate.heard('continue'))
+        gate.wake()
+        self.assertEqual(gate.heard('检查之前的任务'), '检查之前的任务')
+
+    def test_transcript_enters_existing_inbox_with_existing_owner_and_handler(self):
+        self.bridge.enqueue('Check the task we discussed on Telegram')
+        self.bridge.flush(self.receive)
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            row = db.execute('SELECT handler,payload,status FROM jobs').fetchone()
+        finally:
+            db.close()
+        self.assertEqual(row[0], 'handle_message')
+        self.assertEqual(json.loads(row[1])['text'], 'Check the task we discussed on Telegram')
+        self.assertEqual(row[2], 'pending')
+        self.assertEqual(self.bridge.state.data['pending'], [])
+
+    def test_lost_acknowledgment_and_process_restart_cannot_duplicate_request(self):
+        self.bridge.enqueue('Continue the same task')
+        def lost_ack(value):
+            self.receive(value)
+            raise ConnectionError('response lost after accepting')
+        self.assertRaises(ConnectionError, self.bridge.flush, lost_ack)
+        recovered = VoiceBridge(self.home)
+        recovered.flush(self.receive)
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 1)
+        finally:
+            db.close()
+        self.assertEqual(recovered.state.data['pending'], [])
+
+    def test_interruption_changes_playback_only_and_never_cancels_agent_work(self):
+        self.bridge.enqueue('Keep working on the task')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['The task is running'], channel='dashboard', original='The task is running', job=1)
+        reply = self.bridge.replies()[0]
+        self.bridge.begin_playback(reply)
+        self.bridge.end_playback('interrupted')
+        recovered = VoiceBridge(self.home)
+        self.assertEqual(recovered.replies(), [])
+        self.assertEqual(recovered.state.data['playback']['status'], 'interrupted')
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            self.assertEqual(db.execute('SELECT status FROM jobs').fetchone()[0], 'pending')
+        finally:
+            db.close()
+
+    def test_crash_during_speech_does_not_claim_completed_playback(self):
+        self.bridge.enqueue('A question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Saved in the same conversation'], channel='dashboard', original='Saved in the same conversation', job=1)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        recovered = VoiceBridge(self.home)
+        self.assertEqual(recovered.state.data['playback']['status'], 'interrupted')
+        self.assertEqual(recovered.replies(), [])
+
+    def test_previous_history_and_telegram_notifications_are_not_spoken_unsolicited(self):
+        self.outbox.put(self.owner, ['Old response'], channel='dashboard', original='Old response', job=1)
+        fresh_state = self.home / 'fresh-state.json'
+        fresh = VoiceBridge(self.home, state_path=fresh_state)
+        db = sqlite3.connect(self.outbox.path)
+        try:
+            db.execute("INSERT INTO outbox(chat,text,first,channel,original,job,created) VALUES (1,'Other notification',1,'telegram','Other notification',2,0)")
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual(fresh.replies(), [])
+
+    def test_external_endpoint_cannot_receive_dashboard_credentials(self):
+        self.assertRaises(ValueError, VoiceBridge, self.home, url='https://example.com')
+
+    def test_replies_from_another_chat_cannot_be_spoken(self):
+        self.bridge.enqueue('A question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner + 1, ['Not for this owner'], channel='dashboard', original='Not for this owner', job=9)
+        self.assertEqual(self.bridge.replies(), [])
+
+    def test_an_unrelated_inbox_receipt_cannot_acknowledge_a_voice_request(self):
+        self.bridge.enqueue('The actual request')
+        other = self.inbox.accept_dashboard('unrelated', 'Something else')
+        self.assertRaises(ValueError, self.bridge.flush, lambda value: other)
+        self.assertEqual(len(self.bridge.state.data['pending']), 1)
+
+    def test_yes_binds_only_to_a_question_that_finished_playing(self):
+        self.bridge.enqueue('Ask me')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Run the parked action?'], decision=42, channel='dashboard',
+                        original='Run the parked action?', job=1)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.end_playback('spoken')
+        self.bridge.enqueue('Yes.')
+        self.bridge.flush(self.receive)
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            payload = json.loads(db.execute('SELECT payload FROM jobs ORDER BY id DESC LIMIT 1').fetchone()[0])
+        finally:
+            db.close()
+        self.assertEqual(payload.get('decision_id'), 42)
+
+    def test_interrupted_question_cannot_authorize_an_action(self):
+        self.bridge.enqueue('Ask me')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Run the parked action?'], decision=42, channel='dashboard',
+                        original='Run the parked action?', job=1)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.end_playback('interrupted')
+        self.assertRaises(ValueError, self.bridge.enqueue, 'Yes')
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            self.assertEqual(db.execute('SELECT count(*) FROM jobs').fetchone()[0], 1)
+        finally:
+            db.close()
+
+    def test_a_shared_turn_reply_is_available_even_when_delivered_on_telegram(self):
+        self.bridge.enqueue('The voice follow-up')
+        self.bridge.flush(self.receive)
+        db = sqlite3.connect(self.outbox.path)
+        try:
+            db.execute("INSERT INTO outbox(chat,text,first,channel,original,job,created,status) VALUES (?,'Shared reply',1,'telegram','Shared reply',99,0,'sent')", (self.owner,))
+            db.commit()
+        finally:
+            db.close()
+        self.assertEqual([r['text'] for r in self.bridge.replies()], ['Shared reply'])
+
+    def test_unbound_approval_words_never_reach_the_agent(self):
+        for text in ['yes', 'no', 'okay', 'go']:
+            self.assertRaises(ValueError, self.bridge.enqueue, text)
+        self.assertEqual(self.bridge.state.data['pending'], [])
+
+    def test_activation_does_not_read_replies_saved_before_the_wake(self):
+        self.bridge.enqueue('An earlier question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Earlier conversation'], channel='dashboard', original='Earlier conversation', job=1)
+        self.bridge.dismiss()
+        self.bridge.activate()
+        self.assertEqual(self.bridge.replies(), [])
+        self.outbox.put(self.owner, ['Current conversation'], channel='dashboard', original='Current conversation', job=2)
+        self.assertEqual([r['text'] for r in self.bridge.replies()], ['Current conversation'])
+
+    def test_new_activation_preserves_unsent_requests_but_clears_old_question(self):
+        self.bridge.enqueue('Still owed')
+        self.bridge.state.data['question'] = 42
+        self.bridge.activate()
+        self.assertEqual(len(self.bridge.state.data['pending']), 1)
+        self.assertIsNone(self.bridge.state.data['question'])
+
+    def test_activated_request_keeps_the_agents_name_as_actual_content(self):
+        gate = VoiceGate()
+        gate.wake()
+        self.assertEqual(gate.heard('Cato is still working on my task'), 'Cato is still working on my task')
+
+    def test_reply_after_133_seconds_is_still_delivered_when_microphone_is_asleep(self):
+        now = [0]
+        gate = VoiceGate(clock=lambda: now[0])
+        gate.wake()
+        self.bridge.enqueue('What is two plus two?')
+        self.bridge.flush(self.receive)
+        now[0] = 133
+        self.assertFalse(gate.active)
+        self.outbox.put(self.owner, ['Four.'], channel='dashboard', original='Four.', job=1)
+        self.assertTrue(self.bridge.can_play(gate))
+        self.assertEqual(self.bridge.replies()[0]['text'], 'Four.')
+        db = sqlite3.connect(self.inbox.database)
+        try:
+            db.execute("UPDATE jobs SET status='done'"); db.commit()
+        finally: db.close()
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.end_playback('spoken')
+        self.assertFalse(self.bridge.can_play(gate))
+
+    def test_new_wake_does_not_skip_the_answer_still_owed(self):
+        self.bridge.enqueue('Keep this answer')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Owed answer'], channel='dashboard', original='Owed answer', job=1)
+        self.bridge.activate()
+        self.assertEqual([r['text'] for r in self.bridge.replies()], ['Owed answer'])
+
+    def test_explicit_dismissal_stops_speech_without_cancelling_the_inbox_job(self):
+        gate = VoiceGate(clock=lambda: 133)
+        self.bridge.enqueue('A question')
+        self.bridge.flush(self.receive)
+        self.bridge.dismiss()
+        self.assertFalse(self.bridge.can_play(gate))
+        db = sqlite3.connect(self.inbox.database)
+        try: self.assertEqual(db.execute('SELECT status FROM jobs').fetchone()[0], 'pending')
+        finally: db.close()
+
+    def test_pending_reply_survives_voice_process_recovery(self):
+        self.bridge.enqueue('An answer is still owed')
+        self.bridge.flush(self.receive)
+        recovered = VoiceBridge(self.home)
+        self.assertTrue(recovered.can_play(VoiceGate(clock=lambda: 133)))
+
+    def test_a_shared_reply_while_the_voice_job_is_running_does_not_end_waiting(self):
+        self.bridge.enqueue('The pending question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Other shared reply'], channel='dashboard', original='Other shared reply', job=99)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.end_playback('spoken')
+        self.assertTrue(self.bridge.can_play(VoiceGate(clock=lambda: 133)))
+
+    def test_a_final_transcript_from_gated_audio_survives_capture_window_expiry(self):
+        now = [0]
+        gate = VoiceGate(clock=lambda: now[0])
+        gate.wake()
+        now[0] = 133
+        self.assertFalse(gate.active)
+        self.assertEqual(gate.heard('The fully transcribed question'), 'The fully transcribed question')
+
+    def test_delivery_settles_when_the_inbox_finishes_after_audio_playout(self):
+        self.bridge.enqueue('A question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['Answer'], channel='dashboard', original='Answer', job=1)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.end_playback('spoken')
+        gate = VoiceGate(clock=lambda: 133)
+        self.assertTrue(self.bridge.can_play(gate))
+        db = sqlite3.connect(self.inbox.database)
+        try: db.execute("UPDATE jobs SET status='done'"); db.commit()
+        finally: db.close()
+        self.assertFalse(self.bridge.can_play(gate))
+
+    def test_playback_of_an_older_reply_cannot_settle_a_follow_up(self):
+        self.bridge.enqueue('First question')
+        self.bridge.flush(self.receive)
+        self.outbox.put(self.owner, ['First reply'], channel='dashboard', original='First reply', job=1)
+        self.bridge.begin_playback(self.bridge.replies()[0])
+        self.bridge.enqueue('Follow-up question')
+        self.bridge.flush(self.receive)
+        db = sqlite3.connect(self.inbox.database)
+        try: db.execute("UPDATE jobs SET status='done'"); db.commit()
+        finally: db.close()
+        self.bridge.end_playback('interrupted')
+        self.assertTrue(self.bridge.can_play(VoiceGate(clock=lambda: 133)))
+
+    def test_audio_recovery_cannot_start_a_second_concurrent_inbox_flush(self):
+        import threading
+        entered, release, overlap = threading.Event(), threading.Event(), threading.Event()
+        calls, failures = [], []
+        self.bridge.enqueue('One request across audio recovery')
+        def post(value):
+            calls.append(value['client_id'])
+            if len(calls) == 1:
+                entered.set()
+                release.wait(2)
+            else:
+                overlap.set()
+            return self.receive(value)
+        def flush():
+            try: self.bridge.flush(post)
+            except Exception as exc: failures.append(exc)
+        first, second = threading.Thread(target=flush), threading.Thread(target=flush)
+        first.start()
+        self.assertTrue(entered.wait(1))
+        try:
+            second.start()
+            concurrent = overlap.wait(.2)
+        finally:
+            release.set()
+            first.join(3)
+            second.join(3)
+        self.assertFalse(concurrent, 'A recovering audio session must share the existing inbox transport')
+        self.assertEqual(failures, [])
+        self.assertEqual(len(calls), 1)

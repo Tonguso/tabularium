@@ -136,6 +136,20 @@ agent is three values; the rest are optional.
 
 Subscription routes use the vendors' own clients and are the operator's responsibility under the vendors' terms.
 
+### Talking to the coordinator out loud (optional)
+
+`tabularium.channels.voice` is a local microphone and speaker for the coordinator. It is a separate process on the
+same inbox, tasks and conversation as Telegram and the dashboard; starting or stopping it does not restart an agent.
+
+1. Install the audio packages, best in their own virtual environment: `pip install "tabularium[voice]"`.
+2. Set `OPENAI_API_KEY`: speech recognition and the spoken voice use your own OpenAI key. Nothing is sent anywhere
+   until the wake word is heard; the wake word is recognised on your machine.
+3. Download a Sherpa ONNX keyword-spotting model (the code expects `sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20`)
+   into `<home>/<agent folder>/voice/models/`, and write your wake word in that folder as `<agent key>-keywords.txt`
+   in the model's keyword format. `--wake-model PATH` or `<AGENT KEY>_VOICE_WAKE_MODEL` names another folder.
+4. Start it with the dashboard running: `python -m tabularium.channels.voice --home <home>`. `--devices` lists the
+   microphones and speakers; `--input-device ID` and `--output-device ID` choose them for this process only.
+
 ## How it works
 
 The white paper is the full account. The short version, with the figures from it:

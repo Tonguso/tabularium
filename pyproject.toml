@@ -38,6 +38,7 @@ dependencies = [
 [project.optional-dependencies]
 browser = ["playwright>=1.45"]
 desktop = ["pyautogui>=0.9"]
+voice = ["livekit-agents[openai,silero]>=1.9", "sherpa-onnx>=2.0", "sounddevice>=0.5"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
