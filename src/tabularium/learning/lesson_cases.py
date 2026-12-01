@@ -610,7 +610,9 @@ def recombine(root, chat, key, with_keys):
 
 def default_spec(root, chat, key, spec):
     """A trial without chosen cases runs on the lesson's own skill: approved development cases of that skill as
-    development, approved reserved cases of that skill as held-out."""
+    development, approved reserved cases of that skill as held-out. A reserved case an earlier trial
+    of this lesson already ran is development from then on: a second wording is tried on the same cases as the first,
+    and what its author has seen is not counted as unseen (until 2026-12-01 such a trial was refused outright)."""
     if isinstance(spec, dict) and (spec.get("development_cases") or spec.get("heldout_cases")):
         return spec
     d = learning.read(root, chat, key)
@@ -628,6 +630,12 @@ def default_spec(root, chat, key, spec):
             development.append(case_id(row["key"], "case"))
         if (other.get("reserved") or {}).get("status") == "approved":
             heldout.append(case_id(row["key"], "reserved"))
+    seen = {f for r in d.get("trial_history", []) + ([d["trial"]] if d.get("trial") else []) for f in r.get("exposed", [])}
+    if seen and heldout:
+        from tabularium.learning import trials
+        known = {c["id"]: c for c in regression.load_cases(root)}
+        again = [i for i in heldout if i in known and trials.case_identity(known[i]) in seen]
+        development, heldout = development + again, [i for i in heldout if i not in again]
     out = dict(spec or {})
     out.update(development_cases=sorted(development), heldout_cases=sorted(heldout))
     return out

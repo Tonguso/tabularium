@@ -283,6 +283,10 @@ class LessonCases(unittest.TestCase):
         record = learning.read(self.root, 1, a)["trial"]
         self.assertEqual(record["splits"], {a + "-case": "development", b + "-case": "development", a + "-reserved": "heldout"})
         self.assertEqual(len(started["tasks"]), 6)
+        # a second wording is tried on the same cases: the reserved one this lesson has now run is development
+        again = lesson_cases.default_spec(self.root, 1, a, {})
+        self.assertEqual((again["development_cases"], again["heldout_cases"]), (sorted([a + "-case", b + "-case", a + "-reserved"]), []))
+        self.assertEqual(lesson_cases.default_spec(self.root, 1, b, {})["heldout_cases"], [a + "-reserved"])   # unseen by the other lesson
 
     def approved_by_the_owner(self, key):
         """The state the owner's Apply leaves while the case is prepared: his words kept, the edit off his list."""

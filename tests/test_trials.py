@@ -64,12 +64,13 @@ class Trials(unittest.TestCase):
     def ctx(self, ident):
         return json.loads((self.store.directory(ident) / 'context.json').read_text(encoding='utf-8'))
 
-    def settle(self, crash=False):
+    def settle(self, crash=False, new_wording_works=True):
         for i, run in enumerate(self.record()['runs']):
             folder = self.store.directory(run['task'])
             out = folder / 'trial_output'
             out.mkdir(exist_ok=True)
-            (out / 'result.txt').write_text('A' if run['case'] == 'dev' else 'B', encoding='utf-8')
+            right = 'A' if run['case'] == 'dev' else 'B'
+            (out / 'result.txt').write_text(right if new_wording_works or run['arm'] == 'baseline' else 'WRONG', encoding='utf-8')
             (folder / 'result.txt').write_text('Claim: everything passed.', encoding='utf-8')
             put(self.store, run['task'], 'interrupted' if crash and i == 0 else 'finished', 'Worker error: test')
 
@@ -145,10 +146,79 @@ class Trials(unittest.TestCase):
         self.assertTrue(self.record()['notified'])
         # back on his list, the edit says why in one sentence and what his answer does now (2026-11-30: a returned
         # edit looked exactly as it had before his go)
-        card = next(p for p in learning.proposals(self.root, 1) if p['key'] == self.key)
-        self.assertTrue(card['tried'])
-        self.assertRegex(card['returned'], r"^Back from its trial, which it did not pass: with the new wording \d of \d runs met every "
-                                           r"check, with the current wording \d of \d\. Apply adopts it anyway; Drop discards it\.$")
+        card = self.card()
+        self.assertTrue(card['tried'] and card['passed'])
+        self.assertEqual(card['badge'], 'trial passed')
+        self.assertEqual(card['returned'], "Its trial passed: with the new wording 4 of 4 runs met every check, with the current "
+                                           "wording 4 of 4. Apply adopts it; Drop discards it.")
+
+    def card(self):
+        return next((p for p in learning.proposals(self.root, 1) if p['key'] == self.key), None)
+
+    def fail_on_his_go(self):
+        """He said apply; the trial his go started ran and the new wording did not pass."""
+        learning._update(self.root, 1, self.key, lambda d: d.update(auto_apply={'source_id': 7, 'quote': 'ok, approve it', 'at': 1}))
+        self.start(); self.settle(new_wording_works=False)
+        notices = []
+        trials.reconcile(self.store, lambda c, t: notices.append(t))
+        return notices
+
+    def test_a_wording_that_fails_his_trial_comes_back_as_a_different_wording(self):
+        """2026-12-01, the owner: [quote removed] The same wording used to return, to be adopted as failed or dropped."""
+        notices = self.fail_on_his_go()
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(notices[0].startswith(f"Skill edit {self.key} FAILED its trial and was not applied: with the new wording 0 of 4 "
+                                              "runs met every check, with the current wording 4 of 4. Its author is writing a different wording"))
+        self.assertEqual(self.skill.read_text(encoding='utf-8'), SKILL)                    # nothing applied
+        lesson = learning.read(self.root, 1, self.key)
+        task = self.store.get(lesson['revision']['task'])
+        self.assertIn('Freeze membership.', task['request'])                              # the wording that failed
+        self.assertIn('dev / value', task['request'])                                     # and what each check showed
+        self.assertIn('0 of 2 with your wording', task['request'])
+        self.assertIsNone(self.card())                                                    # off his list while its author works
+        trials.reconcile(self.store, lambda *a: self.fail('nothing more is sent'))
+        self.assertIsNone(self.card())
+        # its author proposes a different wording and the task ends: back on his list, said to be the second
+        self.propose('Freeze membership at the rebalance date.')
+        put(self.store, task['id'], 'finished')
+        trials.reconcile(self.store, lambda *a: self.fail('nothing more is sent'))
+        card = self.card()
+        self.assertEqual(card['badge'], 'failed trial, new wording')
+        self.assertTrue(card['returned'].startswith("The wording you approved failed its trial (with the new wording 0 of 4 runs met every "
+                                                    "check, with the current wording 4 of 4) and was not applied. This is a different wording"))
+        self.assertIn('It has not been tried yet: Apply runs its trial', card['returned'])
+        self.assertFalse(card['tried'])
+        self.assertIn('ADD AT THE END:\nFreeze membership at the rebalance date.', card['shown'])
+        self.assertIn('WHICH FAILED ITS TRIAL', card['shown'])
+        self.assertTrue(card['shown'].rstrip().endswith('Freeze membership.'))            # the first wording, beside the second
+        # the second wording is tried by its author: the card carries both results
+        self.spec = dict(development_cases=['dev', 'held'], heldout_cases=[], repetitions=2, max_steps=12)
+        self.start(); self.settle()
+        trials.reconcile(self.store, lambda *a: True)
+        card = self.card()
+        self.assertIn('Its own trial passed: with the new wording 4 of 4', card['returned'])
+        self.assertTrue(card['passed'])
+        self.assertNotIn('task', learning.read(self.root, 1, self.key)['revision'])       # an agent's own trial starts no further round
+
+    def test_an_author_with_no_better_wording_says_so_on_the_card(self):
+        self.fail_on_his_go()
+        task = learning.read(self.root, 1, self.key)['revision']['task']
+        (self.store.directory(task) / 'result.txt').write_text('The current skill already freezes membership; drop the edit.', encoding='utf-8')
+        put(self.store, task, 'finished')
+        trials.reconcile(self.store, lambda *a: self.fail('nothing more is sent'))
+        card = self.card()
+        self.assertEqual(card['badge'], 'trial not passed')
+        self.assertEqual(card['returned'], "Back from its trial, which it did not pass: with the new wording 0 of 4 runs met every check, "
+                         "with the current wording 4 of 4. Asked for a different wording, its author concluded: The current skill already "
+                         "freezes membership; drop the edit. Apply anyway adopts it as it is; Drop discards it.")
+
+    def test_a_trial_that_did_not_run_to_the_end_asks_nobody_for_a_new_wording(self):
+        learning._update(self.root, 1, self.key, lambda d: d.update(auto_apply={'source_id': 7, 'quote': 'ok, approve it', 'at': 1}))
+        self.start(); self.settle(crash=True)
+        self.store.retry_interrupted()
+        trials.reconcile(self.store, lambda *a: True)
+        self.assertNotIn('revision', learning.read(self.root, 1, self.key))               # a crashed run says nothing about the wording
+        self.assertEqual(self.card()['badge'], 'trial not passed')
 
     def test_claims_do_not_replace_deliverables(self):
         self.start(); self.settle()

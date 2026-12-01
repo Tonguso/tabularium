@@ -506,6 +506,8 @@ def proposals(root, chat):
         if not p: continue
         trial = d.get('trial') or {}
         if trial.get('version') == 2 and not trial.get('notified'): continue   # running on his go: the runtime's work, not his
+        revision = d.get('revision') or {}
+        if revision.get('task'): continue      # failed the trial his go started: with its author for a different wording
         method = Path(p.get('method_path', ''))
         skills = Path(root).resolve() / 'skills'
         skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
@@ -534,18 +536,34 @@ def proposals(root, chat):
         # Why an edit he has already answered is on his list again, in one sentence, and what his next answer does.
         # Until 2026-11-30 a returned edit looked exactly as it had before his go, its trial result at the end of a
         # long text: "the very same proposal comes up again".
-        returned, tried = '', bool(trial.get('notified') and trial.get('outcomes'))
-        if tried:
-            new = [o for o in trial['outcomes'] if o.get('arm') == 'variant']
-            old = [o for o in trial['outcomes'] if o.get('arm') == 'baseline']
-            met = lambda runs: sum(bool((o.get('grade') or {}).get('passed')) for o in runs)
-            returned = (f"Back from its trial, which it did not pass: with the new wording {met(new)} of {len(new)} runs met every "
-                        f"check, with the current wording {met(old)} of {len(old)}. Apply adopts it anyway; Drop discards it.")
+        # A wording that failed the trial his go started went back to its author (trials.revise): what he sees now is
+        # the different wording, said to be one, with the first and its result beside it (2026-12-01).
+        from tabularium.learning import trials
+        returned, badge, tried = '', '', bool(trial.get('notified') and trial.get('outcomes'))
+        passed = tried and trials.clean_pass(trial)
+        second = bool(revision) and revision.get('proposal') != trials.proposal_id(p)
+        if second:
+            shown += '\n\nTHE WORDING YOU APPROVED, WHICH FAILED ITS TRIAL (' + revision.get('tally', '') + '):\n' + revision.get('new_text', '')
+            returned = (f"The wording you approved failed its trial ({revision.get('tally', '')}) and was not applied. "
+                        "This is a different wording from its author. ")
+            returned += (f"Its own trial passed: {trials.tally(trial)}. Apply adopts it; Drop discards it." if passed else
+                         f"It did not pass its trial either: {trials.tally(trial)}. Apply anyway adopts it; Drop discards it." if tried else
+                         "It has not been tried yet: Apply runs its trial and adopts it on a pass; Drop discards it.")
+            badge = 'failed trial, new wording'
+        elif passed:
+            returned, badge = f"Its trial passed: {trials.tally(trial)}. Apply adopts it; Drop discards it.", 'trial passed'
+        elif tried:
+            returned = f"Back from its trial, which it did not pass: {trials.tally(trial)}. "
+            if revision.get('said'):
+                returned += "Asked for a different wording, its author concluded: " + revision['said'] + " "
+            returned += "Apply anyway adopts it as it is; Drop discards it."
+            badge = 'trial not passed'
         elif block_reason:
             returned = ("Back without a trial: " + ' '.join(block_reason.split())[:1200] +
                         " Apply, no trial adopts it as written; Draft a case first has the agent write a new test; Drop discards it.")
+            badge = 'no trial'
         out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, at=p.get('at') or d.get('_updated', 0), shown=shown,
-                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried))
+                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge))
     out.sort(key=lambda r: r['at'])
     return out
 
@@ -656,8 +674,8 @@ GO = re.compile(r"^Skill edit (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$
 def settle_go(root, chat, key, verdict, source_id, quote, store):
     """The owner's verdict on a proposed edit, settled immediately. drop: retired. apply, no trial: applied. apply: runs a
     paired trial from Lesson #1 onward (approving a calibrated case or driving background case calibration first when a
-    TaskStore is present), auto-applying on a clean pass and returning to his list only when calibration or the trial
-    fails."""
+    TaskStore is present), auto-applying on a clean pass. A wording that fails the trial goes back to its author for a
+    different one (trials.revise) and returns to his list as that; a case that cannot be calibrated returns as it is."""
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()
@@ -708,8 +726,8 @@ def settle_go(root, chat, key, verdict, source_id, quote, store):
             raise ValueError('No background task store available to run the trial.')
         _update(root, chat, key, lambda d: (d.update(auto_apply={'source_id': int(source_id), 'quote': quote, 'at': time.time()}), d.pop('go_blocked', None)))
         out = trials.start(root, chat, key, {}, store)
-        return (f"Skill edit {key}: trial queued, {len(out['tasks'])} runs. Clean passes apply automatically; "
-                "failures return to your list with the report.")
+        return (f"Skill edit {key}: trial queued, {len(out['tasks'])} runs. A clean pass applies it; if it fails, "
+                "you are told and its author writes a different wording for your list.")
     except ValueError as exc:
         reason = str(exc)
         _update(root, chat, key, lambda d: d.pop('auto_apply', None))

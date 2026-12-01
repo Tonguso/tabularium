@@ -283,6 +283,94 @@ def clean_pass(record):
     return True
 
 
+def tally(record):
+    """How a finished trial came out, as the owner reads it."""
+    met = lambda arm: [bool((o.get('grade') or {}).get('passed')) for o in record.get('outcomes', []) if o.get('arm') == arm]
+    new, old = met('variant'), met('baseline')
+    return f"with the new wording {sum(new)} of {len(new)} runs met every check, with the current wording {sum(old)} of {len(old)}"
+
+
+def measured(record):
+    """Every run of the trial finished and was graded: its result says something about the wording."""
+    outcomes = record.get('outcomes') or []
+    return bool(outcomes) and not record.get('scheduling_error') and all(o['status'] == 'finished' for o in outcomes) \
+        and not regression.ungraded([o['grade'] for o in outcomes])
+
+
+REVISE = """[Skill edit second wording {key}] {owner} said to apply your edit {key}. Its trial ran first and the edit did not pass: {tally}. It was not applied. Write a different wording. Do not message {owner}.
+
+The wording that was tried:
+{wording}
+
+Each check of the trial, by how many runs met it with the current skill and with your wording in it:
+{table}
+
+What the runs with your wording actually produced:
+{outputs}
+
+Read those outputs before you write anything: they show what an agent did with your wording in front of it. Then say which of these it is:
+(a) The wording did not change what the agent does: too general to act on, missing the step that matters, or about something else than the checks that failed. Propose a different edit with lesson action=propose on {key} (the same rules as any edit; never the wording that failed, reworded), then lesson action=trial on {key} so it is tried on the same cases. {owner} is shown the new wording with the result of the first and of this one.
+(b) No wording of this rule would do it: the current skill already meets the checks, or what went wrong is not a matter of method. Change nothing; end the task with one paragraph saying which and what you would do instead. It is shown to him with the edit.
+Never change the trial case to make a wording pass."""
+
+
+def revise(store, chat, key, lesson, record):
+    """An edit that failed the trial the owner's go started goes back to the agent that wrote it for a different
+    wording, with what each check showed (2026-12-01, the owner: [quote removed]; until then the same wording returned to his list and his only
+    choices were to adopt what had just failed or to drop the lesson). The edit is off his list while the agent
+    works; close_revisions puts it back."""
+    from tabularium.core import roster
+    from tabularium.learning import lesson_cases
+    lines, outputs = [], []
+    for case in record['cases']:
+        runs = [o for o in record['outcomes'] if o['case'] == case['id']]
+        described = {r['id']: r.get('description', '') for r in case.get('requirements', [])}
+        table = lesson_cases.by_requirement([o['grade'] for o in runs if o['arm'] == 'baseline'], [o['grade'] for o in runs if o['arm'] == 'variant'])
+        for name, row in table.items():
+            lines.append(f"- {case['id']} / {name} ({' '.join(str(described.get(name, '')).split())[:160]}): {row['floor']} of {row['of'][0]} "
+                         f"with the current skill, {row['ceiling']} of {row['of'][1]} with your wording."
+                         + (f" The grader on a run that missed it: {row['said']}" if row['said'] else ''))
+        outputs += [f"- {case['id']}, run {o['attempt']}: {o['answer']} and the folder trial_output beside it" for o in runs if o['arm'] == 'variant']
+    p = lesson['proposal']
+    request = REVISE.format(key=key, owner=roster.owner(), tally=tally(record), wording=p.get('new_text') or f"(delete) {p.get('current_text', '')}",
+                            table='\n'.join(lines), outputs='\n'.join(outputs))
+    task = store.start(chat, request, '', extra={'notify_telegram': False, 'meta': True},
+                       completion_items=[{'item': f"A different wording of {key} is proposed and its trial started, or the result says in one paragraph why no wording would do",
+                                          'check': 'lesson action=trial returned its runs, or the paragraph is the result', 'critical': True}])
+    learning._update(store.agent_dir, chat, key, lambda d: d.update(revision=dict(
+        task=task['id'], proposal=record['proposal'], new_text=p.get('new_text', ''), tally=tally(record), at=time.time())))
+    return task['id']
+
+
+def close_revisions(store):
+    """A revision whose task has ended returns the edit to the owner's list: with the new wording when the agent
+    proposed one, otherwise with what the agent concluded."""
+    db = learning.ProjectStore(store.agent_dir).connect()
+    try:
+        rows = list(db.execute("SELECT chat,key,data FROM records WHERE kind='lesson' AND json_extract(data, '$.revision.task') IS NOT NULL"))
+    finally:
+        db.close()
+    for row in rows:
+        d = json.loads(row['data'])
+        try:
+            task = store.get(d['revision']['task'])
+        except (KeyError, ValueError, TypeError):
+            task = None
+        if task and (task['status'] in regression.ACTIVE or store.lease_busy(task['id'])):
+            continue
+        said = ''
+        if d.get('status') == 'proposed' and proposal_id(d.get('proposal') or {}) == d['revision'].get('proposal'):
+            result = store.directory(task['id']) / 'result.txt' if task else None
+            said = (' '.join(result.read_text(encoding='utf-8').split())[:900] if result and result.exists()
+                    else f"the task ended as {task['status'] if task else 'lost'} without a result")
+
+        def change(dd, said=said):
+            dd['revision'].pop('task', None)
+            if said:
+                dd['revision']['said'] = said
+        learning._update(store.agent_dir, row['chat'], row['key'], change)
+
+
 def reconcile(store, send, now=None):
     now = time.time() if now is None else now
     db = learning.ProjectStore(store.agent_dir).connect()
@@ -340,11 +428,18 @@ def reconcile(store, send, now=None):
         else:
             if auto:
                 learning._update(store.agent_dir, row['chat'], row['key'], lambda d: (d.pop('auto_apply', None), d.pop('case_requested', None)))
+            again = bool(auto) and measured(record)      # his go, and the wording is what failed: its author writes another
+            if again:
+                report_body = (f"Skill edit {row['key']} FAILED its trial and was not applied: {tally(record)}. Its author is writing "
+                               f"a different wording; that comes to your list with this result beside it.\n\n{report_body}")
             delivered = send(row['chat'], report_body)
             if delivered is False:
                 raise OSError('Lesson comparison was not delivered')
             record['notified'] = True
             learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
+            if again:
+                revise(store, row['chat'], row['key'], lesson_data, record)
+    close_revisions(store)
 
 
 def render_report(record):
