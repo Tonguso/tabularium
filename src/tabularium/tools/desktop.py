@@ -115,12 +115,14 @@ def _drop(agent_dir):
 
 
 def holder(root, exclude):
-    """The name of another agent whose grant is still live, or ''."""
+    """The name of another agent whose grant is still live, or ''. The other agents are the roster's, each in its
+    folder of the home `root`. Until 2026-12-01 every folder beside the agent's own counted as one: where the home
+    was a shared folder (a test's agent in the system's temporary folder) a second test run at the same moment
+    held "the desktop" and a release failed on it."""
     now = time.time()
-    for path in sorted(Path(root).glob(f"*/{GRANT_FILE.as_posix()}")):
-        name = path.parents[1].name
+    for name in sorted(roster.agents()):
         if name != exclude:
-            g = grant(path.parents[1])
+            g = grant(Path(root) / name)
             if g and g.get("since", 0) + GRANT_SECONDS > now:
                 return name
     return ""

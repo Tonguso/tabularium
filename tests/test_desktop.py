@@ -3,6 +3,7 @@ credential window or his hand on the mouse; coordinates mapped from the screensh
 import base64
 import io
 import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -144,6 +145,15 @@ class DesktopTool(unittest.TestCase):
             (tree / name / "task_state" / "desktop_grant.json").write_text(json.dumps({"chat": OWNER_CHAT_ID, "job": 0, "since": since}))
         self.assertEqual(desktop.holder(tree, "coordinator"), "engineer")      # a live grant counts; an expired one does not
         self.assertEqual(desktop.holder(tree, "engineer"), "")
+        # only an agent of this home can hold it: a folder beside the agent's that is nobody's (another test run in
+        # the same temporary folder, 2026-12-01) is not one, and the desktop is taken
+        stranger = Path(tempfile.mkdtemp(dir=self.root.parent))
+        self.addCleanup(shutil.rmtree, stranger, True)
+        (stranger / "task_state").mkdir()
+        (stranger / "task_state" / "desktop_grant.json").write_text(json.dumps({"chat": OWNER_CHAT_ID, "job": 0, "since": time.time()}))
+        self.assertEqual(desktop.holder(self.root.parent, self.root.name), "")
+        self.assertIn("Desktop taken", self.granted())
+        self.run_tool(action="release")
         with patch.object(desktop, "holder", lambda root, exclude: "engineer"):
             result = self.run_tool(action="take", purpose="x")
         self.assertIsInstance(result, Refused)
