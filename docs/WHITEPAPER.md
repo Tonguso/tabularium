@@ -110,7 +110,9 @@ Every message becomes one turn: the model reads the message and the current reco
 reply. The path is the same for all four agents.
 
 1. The owner sends text, a voice note, a document or a photo. Voice is transcribed; a voice message gets a spoken
-   reply.
+   reply. The owner can also speak to the coordinator through an optional local microphone and speaker: a separate
+   process that recognises its wake word on the machine, sends nothing out before it hears it, and puts what was
+   said into the same inbox, so a spoken request is the same turn, with the same tasks and conversation.
 2. The inbox records the message durably, with its Telegram id. A message that arrives while a turn is running is
    queued, and the running turn is told about it at the next tool result, not after it finishes. A photo album
    reaches the inbox as one update per photo and is treated as one message: one turn, one reply, one queue notice.
