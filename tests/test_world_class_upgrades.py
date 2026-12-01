@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace as NS
 import unittest
@@ -152,11 +153,20 @@ class Phase2SpeedAndCaching(unittest.TestCase):
             ldir.mkdir()
             agent = make_agent(roster.role_of("librarian").name, ldir)
 
-            def slow_fetch(url: str, query: str = ""):
-                time.sleep(0.22)
+            all_started = threading.Barrier(4, timeout=5.0)
+            last_finished_first = threading.Event()
+
+            def barrier_fetch(url: str, query: str = ""):
+                # Proves all 4 calls run concurrently (sequential execution cannot pass a 4-party barrier)
+                # and forces url /3 to return before /0../2 to prove call-order preservation.
+                all_started.wait()
+                if url.endswith("/3"):
+                    last_finished_first.set()
+                else:
+                    assert last_finished_first.wait(timeout=5.0)
                 return f"fetched:{url}"
 
-            agent.tool_web_fetch = slow_fetch
+            agent.tool_web_fetch = barrier_fetch
             calls = [(f"c{i}", "web_fetch", {"url": f"https://example.com/{i}"}) for i in range(4)]
             blocks = [{"type": "tool_use", "id": cid, "name": n, "input": inp} for cid, n, inp in calls]
             step = [0]
@@ -168,13 +178,9 @@ class Phase2SpeedAndCaching(unittest.TestCase):
                         return turn_loop.Exchange(blocks=blocks, calls=calls, history=api_messages)
                     return turn_loop.Exchange(text='{"reply": "All fetched"}', blocks=[{"type": "text", "text": "All fetched"}], calls=[], history=api_messages)
 
-            t0 = time.monotonic()
             msgs = agent.load_memory_context() + [{"role": "user", "content": "Fetch 4 pages"}]
             reply = turn_loop.run(agent, msgs, 1, FakeProvider())
-            elapsed = time.monotonic() - t0
             self.assertEqual(str(reply), "All fetched")
-            # 4 x 0.22s sequentially would take >= 0.88s; parallel runs in ~0.25-0.55s!
-            self.assertLess(elapsed, 0.70)
             tool_results = [m for m in msgs if m["role"] == "user" and isinstance(m["content"], list) and m["content"][0].get("type") == "tool_result"][-1]["content"]
             self.assertEqual([r["content"] for r in tool_results], [f"fetched:https://example.com/{i}" for i in range(4)])
 
