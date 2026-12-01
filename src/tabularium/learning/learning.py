@@ -154,6 +154,30 @@ def is_check_script(root, method_path):
             and (root / 'skills' / rel.parts[0] / 'SKILL.md').is_file())
 
 
+def is_helper_script(root, method_path):
+    """True when `method_path` is a reusable Python skill tool `<root>/skills/<skill>/scripts/<name>.py`."""
+    root = Path(root).resolve()
+    p = Path(method_path)
+    p = (p if p.is_absolute() else root / p).resolve()
+    try:
+        rel = p.relative_to(root / 'skills')
+    except ValueError:
+        return False
+    return (len(rel.parts) == 3 and rel.parts[1] == 'scripts' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
+            and (root / 'skills' / rel.parts[0] / 'SKILL.md').is_file())
+
+
+def validate_helper_script(code: str):
+    """Executable skill scripts cost zero prompt tokens; verify clean Python syntax and no embedded secrets."""
+    import ast
+    try:
+        ast.parse(code or '')
+    except SyntaxError as exc:
+        raise ValueError(f'Helper script has a syntax error: {exc}') from None
+    if re.search(r'(?:sk-[A-Za-z0-9_-]{16,}|\bBearer\s+[A-Za-z0-9._-]{15,})', code or ''):
+        raise ValueError('Helper script cannot contain embedded credentials.')
+
+
 def validate_check_script(code: str):
     """Check scripts cost zero prompt tokens and run before delivery; they must parse cleanly, define `check(path)`,
     and import no network, shell or destructive modules."""
@@ -184,9 +208,9 @@ def still_applies(method, p):
     file, sibling edits and version bumps among them, do not invalidate it (2026-11-08: ten approved edits had failed
     a whole-file hash check because other approved edits landed first)."""
     method = Path(method)
-    if p.get('check_script') and not p.get('current_text'):
+    if (p.get('check_script') or p.get('helper_script')) and not p.get('current_text'):
         if method.exists():
-            raise ValueError(f'Check script {method.name} already exists; propose against its current text.')
+            raise ValueError(f'Script {method.name} already exists; propose against its current text.')
         return
     if not method.is_file():
         raise ValueError('The target method file no longer exists; propose it again.')
@@ -198,7 +222,7 @@ def _skill_file(root, method_path, allow_new_check=False):
     root = Path(root).resolve()
     method = Path(method_path)
     method = (method if method.is_absolute() else root / method).resolve()
-    if allow_new_check and is_check_script(root, method):
+    if allow_new_check and (is_check_script(root, method) or is_helper_script(root, method)):
         return method
     if not (method == root / 'SKILL.md' or method.is_relative_to(root / 'skills')) or not method.is_file():
         raise ValueError('method_path must be an existing file under this agent\'s skills folder, or its SKILL.md.')
@@ -397,7 +421,9 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
     a deterministic Python check script under skills/<skill>/checks/*.py (0 prompt tokens). The file's hash is kept,
     so the edit applied later is the edit he saw."""
     check_script = is_check_script(root, method_path)
-    method = _skill_file(root, method_path, allow_new_check=check_script)
+    helper_script = is_helper_script(root, method_path)
+    code_script = check_script or helper_script
+    method = _skill_file(root, method_path, allow_new_check=code_script)
     text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip() and not current_text:
         raise ValueError('new_text is empty: nothing to add. A deletion quotes the passage that goes in current_text.')
@@ -407,6 +433,10 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
         rendered = text.replace(current_text, new_text, 1) if current_text else new_text
         if rendered.strip():
             validate_check_script(rendered)
+    elif helper_script:
+        rendered = text.replace(current_text, new_text, 1) if current_text else new_text
+        if rendered.strip():
+            validate_helper_script(rendered)
     else:
         old, new = len(' '.join(current_text.split())) if current_text else 0, len(' '.join(new_text.split()))
         if current_text and new > old:
@@ -415,10 +445,10 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
             raise ValueError(f'A lesson never lengthens a method: the replacement ({new} characters) is longer than the '
                              f'passage it replaces ({old}). Delete the rule that allowed the failure and write the right '
                              'one in its place, no longer; where the method is silent, add through the ledger (silent_at).')
-    cause = check_cause(method, text, cause, current_text, new_text, None if check_script else root)
+    cause = check_cause(method, text, cause, current_text, new_text, None if code_script else root)
     cause['file_sha256'] = _sha(method) if method.is_file() else ''
-    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or check_script, current_text=current_text or '')
-    if not check_script and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
+    explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or code_script, current_text=current_text or '')
+    if not code_script and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
         raise ValueError(f'The ledger of {method.name} holds {LEDGER_CAP} entries: rewrite the rule the cause anchors, '
                          'or fold proven entries into the prose first.')
 
@@ -432,7 +462,8 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
         d['status'] = 'proposed'
         d['proposal'] = {'method_path': str(method), 'current_text': current_text or '', 'new_text': new_text,
                          'file_sha256': _sha(method) if method.is_file() else '', 'at': time.time(),
-                         **({'check_script': True} if check_script else {})}
+                         **({'check_script': True} if check_script else {}),
+                         **({'helper_script': True} if helper_script else {})}
         d['cause'] = cause; d['explains'] = explained
         d.pop('go_blocked', None)
         case = d.get('case') or {}
@@ -484,7 +515,7 @@ def record(root, chat, content, source, method_path, current_text, new_text, tas
     """One step: the lesson and the exact skill edit it proposes, registered for the owner's go. A lesson without its edit
     is not recorded (2026-11-01: 183 candidates had been recorded, and of the last 41 only 6 ever got as far as a
     draft; the owner: [quote removed]). The edit is checked before anything is saved."""
-    check_script = is_check_script(root, method_path)
+    check_script = is_check_script(root, method_path) or is_helper_script(root, method_path)
     method = _skill_file(root, method_path, allow_new_check=check_script)
     text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip(): raise ValueError('A lesson is recorded with its edit: new_text is empty.')
@@ -591,7 +622,7 @@ def _bump_version(text):
 
 
 def render_change(text, key, p):
-    if p.get('check_script'):
+    if p.get('check_script') or p.get('helper_script'):
         return text.replace(p['current_text'], p['new_text'], 1) if p.get('current_text') else p['new_text']
     edited = text.replace(p['current_text'], p['new_text'], 1) if p['current_text'] else add_entry(text, key, p['new_text'], p['at'])
     for folded in p.get('fold', []):
@@ -624,7 +655,7 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
         if skip_trial and not matched:
             d['trial_skipped'] = {'quote': quote, 'at': time.time(), 'reason': reason}
         p = d['proposal']
-        check_script = bool(p.get('check_script'))
+        check_script = bool(p.get('check_script') or p.get('helper_script'))
         method = _skill_file(root, p['method_path'], allow_new_check=check_script)
         still_applies(method, p)
         text = method.read_text(encoding='utf-8') if method.is_file() else ''
@@ -1120,7 +1151,9 @@ def auto_check_settled(root, now=None, grace_seconds=86400):
                 if not verdict.get('passed'):
                     continue
                 t_end = float(t['updated'])
-                if any(t_end <= ct <= t_end + grace_seconds for ct in correction_times):
+                # Only treat immediate post-delivery corrections (within 15 min) as invalidating this task's delivery,
+                # rather than freezing all skill graduation across unrelated chat turns for 24 hours.
+                if any(t_end <= ct <= t_end + min(grace_seconds, 900.0) for ct in correction_times):
                     continue
                 passed_tasks.append((int(t['id']), t_end))
 

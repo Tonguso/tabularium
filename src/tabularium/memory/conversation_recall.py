@@ -29,11 +29,13 @@ ALIASES = (
 )
 
 def query_terms(query):
+    from tabularium.memory.semantic_index import expand_bilingual_terms
+    expanded_bi = expand_bilingual_terms(query, max_terms=48)
     words = re.findall(r"[A-Za-z0-9_]+|[\u3400-\u9fff]+", query.lower())
     base = list(dict.fromkeys(t for word in words for t in
         ([word] if not re.search(r"[\u3400-\u9fff]", word) or len(word) <= 2
          else [word] + [word[i:i+2] for i in range(len(word)-1)])))[:24]
-    expanded = []
+    expanded = list(expanded_bi)
     for group in ALIASES:
         if any((alias in query.lower() if re.search(r"[\u3400-\u9fff]", alias)
                 else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", query.lower()))
@@ -115,40 +117,56 @@ class ConversationRecall:
                               (str(chat), text.strip())).fetchone()[0]
 
     def ingest_saved(self, chat):
-        """Incremental recovery from retained conversations and durable incoming Telegram requests."""
+        """Incremental recovery from retained conversations and durable incoming Telegram requests using watermarks."""
         files = list(self.root.glob(f"conversation_{chat}.json"))
         files += list((self.root / "task_state" / "background").glob(f"*/conversation_{chat}.json"))
+        with closing(self.connect()) as db:
+            imported_map = dict(db.execute("SELECT source, stamp FROM imported").fetchall())
         # No tool dumps, browser cookies, configs or other agent's files.
+        changed_stamps = []
         for path in files:
-            stat = path.stat()
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
             stamp = f"{stat.st_mtime_ns}:{stat.st_size}"
-            with closing(self.connect()) as db:
-                previous = db.execute("SELECT stamp FROM imported WHERE source=?", (str(path),)).fetchone()
-            if previous and previous["stamp"] == stamp:
+            if imported_map.get(str(path)) == stamp:
                 continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if isinstance(data, list):
                     self.record(chat, data, path)
-                    with closing(self.connect()) as db, db:
-                        db.execute("INSERT OR REPLACE INTO imported VALUES (?,?)", (str(path),stamp))
+                    changed_stamps.append((str(path), stamp))
             except (OSError, ValueError):
                 continue
+        if changed_stamps:
+            with closing(self.connect()) as db, db:
+                db.executemany("INSERT OR REPLACE INTO imported VALUES (?,?)", changed_stamps)
         inbox = self.root / "task_state" / "inbox.sqlite3"
         if inbox.exists():
+            inbox_wm_key = f"inbox_max_id:{inbox}:{chat}"
+            try:
+                last_id = int(imported_map.get(inbox_wm_key, 0) or 0)
+            except ValueError:
+                last_id = 0
             with closing(sqlite3.connect(f"file:{inbox.as_posix()}?mode=ro", uri=True)) as db:
-                saved = db.execute("SELECT id,payload FROM jobs WHERE chat=?", (int(chat),)).fetchall()
-            rows = []
-            for ident, payload in saved:
-                raw = json.loads(payload)
-                text = raw.get("text") or raw.get("caption")
-                if not text:
-                    continue
-                stamp = datetime.fromtimestamp(raw["date"], ZoneInfo("UTC")).isoformat() if raw.get("date") else ""
-                rows.append((f"inbox:{chat}:{ident}", str(chat), "user", stamp, "Telegram sent time",
-                             text, str(inbox) + f"#job={ident}", time.time()))
-            with closing(self.connect()) as db, db:
-                db.executemany("INSERT OR IGNORE INTO messages(fingerprint,chat,speaker,said_at,date_kind,text,source,recorded_at) VALUES (?,?,?,?,?,?,?,?)", rows)
+                saved = db.execute("SELECT id,payload FROM jobs WHERE chat=? AND id>? ORDER BY id", (int(chat), last_id)).fetchall()
+            if saved:
+                rows = []
+                max_seen = last_id
+                for ident, payload in saved:
+                    max_seen = max(max_seen, int(ident))
+                    raw = json.loads(payload)
+                    text = raw.get("text") or raw.get("caption")
+                    if not text:
+                        continue
+                    stamp = datetime.fromtimestamp(raw["date"], ZoneInfo("UTC")).isoformat() if raw.get("date") else ""
+                    rows.append((f"inbox:{chat}:{ident}", str(chat), "user", stamp, "Telegram sent time",
+                                 text, str(inbox) + f"#job={ident}", time.time()))
+                with closing(self.connect()) as db, db:
+                    if rows:
+                        db.executemany("INSERT OR IGNORE INTO messages(fingerprint,chat,speaker,said_at,date_kind,text,source,recorded_at) VALUES (?,?,?,?,?,?,?,?)", rows)
+                    db.execute("INSERT OR REPLACE INTO imported VALUES (?,?)", (inbox_wm_key, str(max_seen)))
 
     def search(self, chat, query="", date_from="", date_to="", speaker="", limit=6, offset=0):
         self.ingest_saved(chat)

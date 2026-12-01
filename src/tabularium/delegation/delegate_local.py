@@ -73,41 +73,46 @@ def record(db, agent, request_id, payload):
         db.execute('INSERT INTO events VALUES(?,?,?,?,?)',(ident,now,agent,request_id,json.dumps(event,ensure_ascii=False)))
     return ident
 
+def invoke_inprocess(agent, action, request=None, request_id=None, message=''):
+    """Direct in-process delegation call with full credential scrubbing and SQLite audit logging (zero subprocess cold starts)."""
+    import importlib
+    raw = json.dumps(request, ensure_ascii=False) if request is not None else None
+    cleaned = clean_input(raw) if raw is not None else None
+    if SECRET.search(message or ''):
+        raise ValueError('Remove credentials from message.')
+    rid = cleaned['request_id'] if cleaned else request_id
+    if not rid:
+        raise ValueError('request_id required')
+    known = delegates()
+    if agent not in known:
+        raise ValueError(f'Unknown delegate agent: {agent}')
+    target = known[agent]
+    if message and target.entry not in ('engineer', 'librarian'):
+        raise ValueError(target.short + ' does not support steering messages')
+    if message:
+        cleaned = dict(cleaned or {'request_id': rid}, message=message)
+    db = connection()
+    operation = record(db, agent, rid, {'phase': 'intent', 'action': action, 'request_raw': raw, 'request': cleaned,
+                                        'message': message, 'outcome': 'not_yet_observed'})
+    try:
+        mod = importlib.import_module(CLIENTS[target.entry])
+        response = mod.call(action, cleaned, rid, agent_name=target.name)
+        record(db, agent, rid, {'phase': 'return', 'action': action, 'operation_id': operation, 'returncode': 0,
+                                'response': response, 'stderr': '', 'outcome': 'client_returned'})
+        return response, 0
+    except Exception as exc:
+        err_resp = {'status': 'failed', 'error': str(exc)}
+        record(db, agent, rid, {'phase': 'return', 'action': action, 'operation_id': operation, 'returncode': 1,
+                                'response': err_resp, 'stderr': str(exc), 'outcome': 'client_returned'})
+        return err_resp, 1
+    finally:
+        db.close()
+
+
 def invoke(agent, action, request_file=None, request_id=None, message=''):
     raw=request_file.read_text(encoding='utf-8-sig') if request_file else None
     request=clean_input(raw) if raw else None
-    if SECRET.search(message):
-        raise ValueError('Remove credentials from message.')
-    request_id=request['request_id'] if request else request_id
-    if not request_id:
-        raise ValueError('request_id required')
-    db=connection()
-    operation=record(db,agent,request_id,{'phase':'intent','action':action,'request_raw':raw,'request':request,'message':message,'outcome':'not_yet_observed'})
-    target=delegates()[agent]
-    args=[sys.executable,'-m',CLIENTS[target.entry],action]
-    temp=None
-    try:
-        if request:
-            scratch=_home()/coordinator().name/'scratch'; scratch.mkdir(exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',suffix='.json',dir=scratch,delete=False) as file:
-                file.write(raw); temp=Path(file.name)
-            args+=['--request-file',str(temp)]
-        else:
-            args+=['--request-id',request_id]
-        if message:
-            if target.entry!='engineer': raise ValueError(target.short+' does not support steering messages')
-            args+=['--message',message]
-        result=subprocess.run(args,capture_output=True,encoding='utf-8',errors='strict',timeout=50,env=child_env(PYTHONIOENCODING='utf-8'))
-        try: response=json.loads(result.stdout)
-        except ValueError: response={'unparsed_stdout':result.stdout}
-        record(db,agent,request_id,{'phase':'return','action':action,'operation_id':operation,'returncode':result.returncode,'response':response,'stderr':result.stderr,'outcome':'client_returned'})
-        return response,result.returncode
-    except Exception as exc:
-        record(db,agent,request_id,{'phase':'failure','action':action,'operation_id':operation,'error':str(exc),'outcome':'unknown_remote_outcome_inspect_before_retry'})
-        raise
-    finally:
-        if temp: temp.unlink(missing_ok=True)
-        db.close()
+    return invoke_inprocess(agent, action, request=request, request_id=request_id, message=message)
 
 def read_json(path):
     return safe(json.loads(path.read_text(encoding='utf-8')))

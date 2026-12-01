@@ -229,7 +229,33 @@ def sdk_tool_names(history):
         out.append(message)
     return out
 
+def _ensure_sdk_no_window() -> None:
+    """Prevent claude_agent_sdk's anyio.open_process calls from flashing console windows under pythonw.exe on Windows."""
+    import sys
+    if sys.platform != 'win32':
+        return
+    try:
+        from claude_agent_sdk._internal.transport import subprocess_cli as _sc
+        if getattr(_sc, '_tabularium_no_window', False):
+            return
+        real_anyio = _sc.anyio
+
+        class _NoWindowAnyio:
+            def __getattr__(self, attr):
+                return getattr(real_anyio, attr)
+
+            async def open_process(self, command, **kwargs):
+                kwargs['creationflags'] = kwargs.get('creationflags', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+                return await real_anyio.open_process(command, **kwargs)
+
+        _sc.anyio = _NoWindowAnyio()
+        _sc._tabularium_no_window = True
+    except Exception:
+        pass
+
+
 def run_claude(agent, messages, chat, model, reminded=False, retry=None):
+    _ensure_sdk_no_window()
     from tabularium.core import reply_envelope
     from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, AssistantMessage, create_sdk_mcp_server, query, tool
     cli = find_cli()

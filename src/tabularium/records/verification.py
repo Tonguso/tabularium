@@ -500,6 +500,13 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
     owner = store
     owner_task = task
     try:
+        if request_id and getattr(store.role, "request_table", None):
+            import sqlite3
+            with store.db() as db:
+                if (db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (store.role.request_table,)).fetchone()
+                        and db.execute(f"SELECT 1 FROM {store.role.request_table} WHERE request_id=? AND task=?",
+                                       (request_id, task)).fetchone()):
+                    request_id = ""
         if request_id:
             delivery(store, task, request_id)
             resolved = delegate(store, task, request_id)
@@ -513,7 +520,9 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
             raise ValueError("Unknown requirement number.")
         spec = items[item - 1].get("verification")
         if not spec:
-            raise ValueError("No executable check declared; this requirement is unverified.")
+            return json.dumps({"item": item, "status": "unverified", "judgment_only": True,
+                               "scope": items[item - 1]["check"],
+                               "note": "No executable check declared; evaluated by reading the deliverable."}, ensure_ascii=False)
         if request_id and store.delegation_returned_at(request_id, task) is None:
             raise ValueError("Wait for the delivered result before verifying it.")
         path = receipt_path(store, task, request_id, item)

@@ -135,6 +135,9 @@ def tail(name):
         return clean(stream.read().decode('utf-8','replace'))
 
 
+_USAGE_DB_CACHE: dict[str, tuple[int, int, float, list, list]] = {}
+
+
 def usage(name):
     midnight=datetime.now(ZoneInfo('UTC')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
     base=ROOT/name/'task_state'
@@ -142,16 +145,32 @@ def usage(name):
     groups={}; recent=[]
     for db in dbs:
         try:
-            recent += query(db,"SELECT provider,model,billing,role,created FROM usage_events WHERE kind='response' ORDER BY created DESC LIMIT 1")
-            for event in query(db,"SELECT model,billing,role,metrics FROM usage_events WHERE kind='response' AND created>=?",(midnight,)):
-                key=(event['model'],event['billing'],event['role'])
-                row=groups.setdefault(key,dict(model=key[0],billing=key[1],role=key[2],calls=0,records=[]))
-                row['calls']+=1; metrics=decode(event['metrics'], event['role'])
-                row['records'].append(metrics)
-        except (sqlite3.Error,ValueError): pass
+            st = db.stat()
+        except OSError:
+            continue
+        key_str = str(db)
+        cached = _USAGE_DB_CACHE.get(key_str)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == midnight:
+            db_recent, db_events = cached[3], cached[4]
+        else:
+            try:
+                db_recent = query(db,"SELECT provider,model,billing,role,created FROM usage_events WHERE kind='response' ORDER BY created DESC LIMIT 1")
+                db_events = query(db,"SELECT model,billing,role,metrics FROM usage_events WHERE kind='response' AND created>=?",(midnight,))
+            except (sqlite3.Error,ValueError):
+                continue
+            _USAGE_DB_CACHE[key_str] = (st.st_mtime_ns, st.st_size, midnight, db_recent, db_events)
+        recent += db_recent
+        for event in db_events:
+            key=(event['model'],event['billing'],event['role'])
+            row=groups.setdefault(key,dict(model=key[0],billing=key[1],role=key[2],calls=0,records=[]))
+            row['calls']+=1; metrics=decode(event['metrics'], event['role'])
+            row['records'].append(metrics)
     for row in groups.values():
         totals = aggregate(row.pop('records'))
-        row.update(input=totals['input_total'], output=totals['output'], reported=totals,
+        sub = totals.get('known_subtotals') or {}
+        inp = totals['input_total'] if totals['input_total'] is not None else (sub.get('input_total') if sub.get('input_total') else None)
+        out = totals['output'] if totals['output'] is not None else (sub.get('output') if sub.get('output') else None)
+        row.update(input=inp, output=out, reported=totals,
                    unknown=max(totals['unknown_fields']['input_total'],totals['unknown_fields']['output']))
     return list(groups.values()), max(recent,key=lambda x:x['created']) if recent else None
 
@@ -346,6 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 data['media_ready']=messaging.ready(ROOT/name,media=True)
                 self.send(data)
             elif url.path=='/api/state':self.send(state())
+            elif url.path=='/api/stream':self.stream_events()
             elif url.path=='/api/scorecard':self.send(weekly(ROOT))
             elif url.path in ('/api/history','/api/history/export'):
                 data=history(args.get('agent',[''])[0] or primary().name,OWNER_CHAT_ID,args.get('from',[''])[0],args.get('to',[''])[0],args.get('q',[''])[0])
@@ -388,6 +408,44 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError,FileNotFoundError):self.send({'error':'Requested item is unavailable.'},code=400)
         except Exception as exc:
             print('[dashboard]',type(exc).__name__,url.path,str(exc)[:200]);self.send({'error':'Status is temporarily unavailable; try again.'},code=503)
+    def stream_events(self):
+        """Server-Sent Events live pulse: streams sub-second agent phase/tool/message changes; exits cleanly on drain."""
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+        self.send_header('Cache-Control', 'no-cache, no-store')
+        self.send_header('Connection', 'keep-alive')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.end_headers()
+        last_sig = None
+        end_at = time.monotonic() + 25.0
+        while time.monotonic() < end_at:
+            if (ROOT / 'dashboard/task_state/drain').exists():
+                break
+            pulse = {}
+            for name in roster.agents():
+                base = ROOT / name / 'task_state'
+                h = read_json(base / 'health.json')
+                out_m = (base / 'outbox.sqlite3').stat().st_mtime_ns if (base / 'outbox.sqlite3').exists() else 0
+                in_m = (base / 'inbox.sqlite3').stat().st_mtime_ns if (base / 'inbox.sqlite3').exists() else 0
+                jobs_m = (base / 'background/jobs.sqlite3').stat().st_mtime_ns if (base / 'background/jobs.sqlite3').exists() else 0
+                pulse[name] = {
+                    'phase': h.get('phase', 'idle'),
+                    'last_progress': h.get('last_progress', 0),
+                    'out_m': out_m, 'in_m': in_m, 'jobs_m': jobs_m,
+                }
+            sig = json.dumps(pulse, sort_keys=True)
+            try:
+                if sig != last_sig:
+                    last_sig = sig
+                    payload = json.dumps({'t': time.time(), 'agents': {k: {'phase': v['phase'], 'last_progress': v['last_progress']} for k, v in pulse.items()}})
+                    self.wfile.write(f"event: pulse\ndata: {payload}\n\n".encode('utf-8'))
+                else:
+                    self.wfile.write(b": keepalive\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                break
+            time.sleep(0.75)
+
     def drop_body(self):
         """Read and discard the body of a request that is being refused, before the refusal is sent. A client writes
         its headers and then its body; a refusal sent after the headers alone races the body, and when the body comes

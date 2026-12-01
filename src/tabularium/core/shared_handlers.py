@@ -471,6 +471,30 @@ class SharedHandlers:
     def handle_usage(self, message):
         self.send_message(message.chat.id, self._inbox.usage_summary(message.chat.id))
 
+    def _stt_vocabulary_prompt(self) -> str:
+        """Domain and roster vocabulary hint so Whisper / gpt-4o-mini-transcribe preserves agent names, active threads, and bilingual finance/tech terms."""
+        terms = []
+        try:
+            cast = roster.current()
+            terms.append(cast.owner)
+            for a in cast.agents:
+                terms.extend([a.display, a.short, a.handle])
+        except Exception:
+            pass
+        try:
+            from tabularium.memory.memory_context import WorkingMemory
+            for th in WorkingMemory(self.AGENT_DIR).snapshot().get("threads", [])[:6]:
+                if th.get("name"):
+                    terms.append(str(th["name"])[:40])
+        except Exception:
+            pass
+        terms.extend([
+            "Tabularium", "LASSO", "Ornstein-Uhlenbeck", "cointegration",
+            "FICC", "Sharpe", "EBITDA", "10-K", "10-Q", "外资行", "波动率", "协整", "均值回归", "研报", "股票篮子",
+        ])
+        deduped = list(dict.fromkeys(t.strip() for t in terms if t and t.strip()))
+        return ", ".join(deduped)[:600]
+
     def handle_voice(self, message):
         chat_id = message.chat.id
         self.ensure_initialised(chat_id)
@@ -486,9 +510,15 @@ class SharedHandlers:
             audio.name = getattr(message.voice, "file_name", None) or "voice.ogg"
             if audio.name.endswith(".weba"):
                 audio.name = str(Path(audio.name).with_suffix(".webm"))
-            transcript = OAClient(api_key=self.OPENAI_API_KEY).audio.transcriptions.create(
-                model=self.STT_MODEL, file=audio
-            )
+            stt_kwargs = {"model": self.STT_MODEL, "file": audio}
+            vocab = self._stt_vocabulary_prompt()
+            if vocab:
+                stt_kwargs["prompt"] = vocab
+            try:
+                transcript = OAClient(api_key=self.OPENAI_API_KEY).audio.transcriptions.create(**stt_kwargs)
+            except TypeError:
+                stt_kwargs.pop("prompt", None)
+                transcript = OAClient(api_key=self.OPENAI_API_KEY).audio.transcriptions.create(**stt_kwargs)
             text = self._clean_transcript(transcript.text)
         except Exception as e:
             self._run_note_turn(chat_id, message, f"[{roster.owner()} sent a voice message, but transcribing it failed ({type(e).__name__}: {e}).]")

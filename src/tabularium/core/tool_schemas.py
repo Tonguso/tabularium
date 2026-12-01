@@ -4,6 +4,7 @@ from tabularium.core import roster
 from tabularium.memory.memory_context import memory_tool_schema
 from tabularium.records import verification
 from tabularium.tools.sec_edgar import SEC_FILING_TOOL
+from tabularium.tools.code_intel import CODE_OUTLINE_TOOL, CODE_REFERENCES_TOOL
 from tabularium.memory import archive_search
 from tabularium.core import deferred_tools
 from tabularium.core.outcome import Refused
@@ -95,6 +96,8 @@ class ToolSchemas:
                     "required": ["path"],
                 },
             },
+            CODE_OUTLINE_TOOL,
+            CODE_REFERENCES_TOOL,
             archive_search.SEARCH_ARCHIVED_TOOL,
             {
                 "name": "write_file",
@@ -394,7 +397,8 @@ class ToolSchemas:
         an agent with a chosen short list (Config.tool_allow) carries all of its tools in full."""
         tools = self.available_tools(provider)
         if not self.config.tool_allow:
-            tools = deferred_tools.fold(tools, None if provider == "anthropic" else openai_tool)
+            keep_active = {"code_outline", "code_references"} if getattr(getattr(self.config, "role", None), "entry", "") == "engineer" else ()
+            tools = deferred_tools.fold(tools, None if provider == "anthropic" else openai_tool, keep_active=keep_active)
         if provider == "anthropic" and tools:
             tools[-1] = {**tools[-1], "cache_control": dict(self.CACHE_CONTROL)}     # the list is cached up to its last tool
         return tools

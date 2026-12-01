@@ -339,8 +339,22 @@ if AVAILABLE:
     def create_session():
         # AudioDevice owns AEC. LiveKit's generic warmup would replace the first
         # three seconds of user speech with silence during the first spoken reply.
-        return AgentSession(stt=openai.STT(model='gpt-4o-mini-transcribe', detect_language=True, use_realtime=False),
-                               tts=openai.TTS(model='gpt-4o-mini-tts', voice='alloy', sample_rate=RATE),
+        cast_terms = []
+        try:
+            from tabularium.core import roster
+            c = roster.current()
+            cast_terms = [c.owner, *(x for a in c.agents for x in (a.display, a.short))]
+        except Exception:
+            pass
+        stt_prompt = ', '.join(dict.fromkeys([*cast_terms, 'Tabularium', 'FICC', 'EBITDA', '外资行', '波动率', '协整', '研报']))
+        voice_name = os.environ.get(listener().name.upper() + '_OPENAI_VOICE') or 'ash'
+        stt_kw = dict(model='gpt-4o-mini-transcribe', detect_language=True, use_realtime=False)
+        try:
+            stt_inst = openai.STT(**stt_kw, prompt=stt_prompt)
+        except TypeError:
+            stt_inst = openai.STT(**stt_kw)
+        return AgentSession(stt=stt_inst,
+                               tts=openai.TTS(model='gpt-4o-mini-tts', voice=voice_name, sample_rate=RATE),
                                vad=silero.VAD.load(), llm=None, aec_warmup_duration=None,
                                turn_handling={'turn_detection': 'manual',
                                               'interruption': {'resume_false_interruption': False}})

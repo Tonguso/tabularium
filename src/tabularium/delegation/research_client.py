@@ -10,7 +10,16 @@ import time
 
 from tabularium.core import roster
 
-ROOT = _home()/roster.role_of('librarian').name
+_IMPORT_ROOT = _home()/roster.role_of('librarian').name
+ROOT = _IMPORT_ROOT
+
+
+def _resolve_root(agent_name: str = "") -> Path:
+    if ROOT != _IMPORT_ROOT:
+        return ROOT
+    if agent_name:
+        return _home() / agent_name
+    return _home() / roster.role_of('librarian').name
 from tabularium.records.background_runtime import TaskStore, ACTIVE
 from tabularium.records import lifecycle
 from tabularium.tools.knowledge import secret_check
@@ -36,12 +45,13 @@ def contract_of(request):
     return {'completion_items': delegated_items(request.get('completion_items') or []), 'budget_effective_tokens': request.get('budget_effective_tokens'),
             'task_type': request.get('task_type')}
 
-def call(action, request=None, request_id=None):
-    me = roster.role_of('librarian')
+def call(action, request=None, request_id=None, agent_name: str = ""):
+    me = roster.current().role(agent_name) if agent_name else roster.role_of('librarian')
     if os.environ.get(me.env_var):
         raise ValueError(me.short+' workers cannot recursively delegate to '+me.short+'.')
     request_id = request_id or (request or {}).get('request_id')
-    store = TaskStore(ROOT)
+    root = _resolve_root(me.name)
+    store = TaskStore(root, me)
     with store.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS research_requests(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')
     if action == 'submit':
@@ -135,20 +145,25 @@ def call(action, request=None, request_id=None):
         else:
             raise ValueError('The delegate is not waiting on a question (status '+task['status']+').')
         task=store.get(task['id'])
-    elif action in ('cancel','resume'):
+    elif action in ('cancel','resume','steer'):
         if action=='resume' and time.time()>row['deadline']:
             raise ValueError('Deadline expired. Inspect partial work and submit a new explicitly scoped request.')
-        store.control(OWNER_CHAT_ID,task['id'],action)
+        msg = (request or {}).get('message') or (request or {}).get('note') or ''
+        if action == 'resume' and msg and task['status'] not in ACTIVE:
+            store.control(OWNER_CHAT_ID, task['id'], 'steer', msg)
+            store.control(OWNER_CHAT_ID, task['id'], 'resume', '')
+        else:
+            store.control(OWNER_CHAT_ID, task['id'], action, msg)
         task=store.get(task['id'])
     elif action not in ('status','result'):
-        raise ValueError('Use submit, status, result, answer, cancel or resume.')
+        raise ValueError('Use submit, status, result, answer, cancel, steer or resume.')
     expired=time.time()>row['deadline'] and task['status'] in ('queued','starting','running','cancelling')
     if expired:
         store.control(OWNER_CHAT_ID,task['id'],'cancel')
         task=store.get(task['id'])
     states={'finished':'completed','needs_attention':'partial','interrupted':'blocked','starting':'queued','needs_answer':'question','waiting_on_delegate':'running'}
     result=store.directory(task['id'])/'result.txt'
-    health=ROOT/'task_state'/'transport.json'
+    health=root/'task_state'/'transport.json'
     try:
         h=json.loads(health.read_text(encoding='utf-8'))
         available=time.time()-h.get('time',0)<120 and h.get('poll_ok',False)
@@ -199,7 +214,7 @@ def expire_requests():
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['submit','status','result','cancel','resume','answer','extend','rework','rescope'])
+    parser.add_argument('action',choices=['submit','status','result','cancel','resume','steer','answer','extend','rework','rescope'])
     parser.add_argument('--request-file',type=Path)
     parser.add_argument('--request-id')
     args=parser.parse_args()

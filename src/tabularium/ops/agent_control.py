@@ -92,7 +92,8 @@ def start_all():
     if supervisor_alive():
         request_restart()
         return "Agents already running: restart requested; each finishes its current work, then comes back on the current code."
-    done = subprocess.run(["schtasks", "/Run", "/TN", "AgentsSupervisor"], capture_output=True, encoding="utf-8", errors="replace")
+    done = subprocess.run(["schtasks", "/Run", "/TN", "AgentsSupervisor"], capture_output=True, encoding="utf-8", errors="replace",
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if done.returncode == 0:
         return "Supervisor started through Task Scheduler; the agents and the dashboard come up within a minute."
     pythonw = Path(sys.executable).with_name("pythonw.exe")
@@ -107,7 +108,8 @@ def open_dashboard():
     (Edge or Chrome app mode: no tabs, no address bar), falling back to the default browser."""
     import subprocess, urllib.request
     if not supervisor_alive():
-        subprocess.run(["schtasks", "/Run", "/TN", "AgentsSupervisor"], capture_output=True)
+        subprocess.run(["schtasks", "/Run", "/TN", "AgentsSupervisor"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     url = "http://127.0.0.1:8220/"
     for _ in range(60):
         try:

@@ -30,6 +30,7 @@ class MemoryTools:
                 end = next((n.start() for n in headings if n.start() > h.start() and len(n.group(1)) <= len(h.group(1))), len(text))
                 text = text[h.start():end]
             if query:
+                from tabularium.memory.semantic_index import expand_bilingual_terms
                 lines = text.splitlines()
                 indexes = set()
                 for i, line in enumerate(lines):
@@ -43,7 +44,8 @@ class MemoryTools:
                         window_text = "\n".join(lines[start:start + step + 2])
                         if window_text.strip():
                             chunks.append((start, window_text))
-                    for start, _ in rank_documents(chunks, query, limit=8):
+                    expanded_query = " ".join(expand_bilingual_terms(query, max_terms=32)) or query
+                    for start, _ in rank_documents(chunks, expanded_query, limit=8):
                         indexes.update(range(max(0, start - 1), min(len(lines), start + step + 2)))
                 text = "\n".join(f"{i + 1}: {lines[i]}" for i in sorted(indexes)) or "No matching memory text."
             offset, limit = max(0, int(offset)), min(24000, max(1, int(limit)))

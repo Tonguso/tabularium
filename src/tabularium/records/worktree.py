@@ -23,7 +23,7 @@ def _sha_or_none(path: Path):
 
 def _git(cwd: Path, *args, timeout: int = 30):
     return subprocess.run(
-        ["git", "-C", str(cwd), *args],
+        ["git", "-c", "core.quotepath=false", "-C", str(cwd), *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -66,6 +66,21 @@ def _dirty_relpaths(repo: Path) -> list[str]:
         rel = line[3:].split(" -> ")[-1].strip().strip('"')
         if rel:
             rels.append(rel)
+    return rels
+
+
+def _committed_relpaths(repo: Path, base_commit: str) -> list[str]:
+    """Paths changed by commits inside a task worktree (`base_commit..HEAD`), including deletions and both sides of renames."""
+    if not base_commit:
+        return []
+    res = _git(repo, "diff", "--name-status", "--no-renames", base_commit, "HEAD")
+    if res.returncode != 0:
+        return []
+    rels = []
+    for line in res.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) == 2 and parts[1].strip():
+            rels.append(parts[1].strip().strip('"'))
     return rels
 
 
@@ -281,7 +296,7 @@ def merge_task(store, task_id: int) -> dict:
         return {"merged": False, "files": []}
     initial_state = info.get("initial_state") or {}
     base_commit = info["base_commit"]
-    candidates = set(_dirty_relpaths(wt)) | set(initial_state.keys())
+    candidates = set(_dirty_relpaths(wt)) | set(_committed_relpaths(wt, base_commit)) | set(initial_state.keys())
     to_write: dict[str, bytes] = {}
     to_delete: list[str] = []
 

@@ -443,7 +443,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             resp = self.anthropic_client.messages.create(
                 model=advisor,
                 max_tokens=2048,
-                system=self.ADVISOR_SYSTEM,
+                system=[{"type": "text", "text": self.ADVISOR_SYSTEM, "cache_control": dict(self.CACHE_CONTROL)}],
                 messages=[{"role": "user", "content": request}],
             )
             u = getattr(resp, "usage", None)
@@ -507,7 +507,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         model = self.advisor_model_for(primary)
         self._inbox.record_event("attempt", model, "api", "anthropic", role="reviewer")
         response = self.anthropic_client.with_options(timeout=120.0, max_retries=0).messages.create(
-            model=model, max_tokens=2500, system=system, messages=[{"role": "user", "content": packet}])
+            model=model, max_tokens=2500,
+            system=[{"type": "text", "text": system, "cache_control": dict(self.CACHE_CONTROL)}],
+            messages=[{"role": "user", "content": packet}])
         self._inbox.record_event("response", model, "api", "anthropic", getattr(response, "usage", None), role="reviewer")
         answer = "\n".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
         return model, answer
@@ -651,26 +653,35 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         ~160k tokens a turn for it. Identical inputs and identical result twice running means the model is
         looping, not working; the refusal tells it to change something or report the blocker."""
         import hashlib
+        state_lock = getattr(self, "_tool_state_lock", None)
+        if state_lock is None:
+            state_lock = threading.RLock()
+            try:
+                self._tool_state_lock = state_lock
+            except Exception:
+                pass
         if name == USE_TOOL:                 # one of the tools listed in one line: it runs as itself, or its instructions are shown
             name, inputs, shown = self.use_tool(inputs, chat_id)
             if shown is not None:
                 return shown
         key = name + "\x00" + json.dumps(inputs, sort_keys=True, ensure_ascii=False, default=str)
-        history = self._repeat_calls.setdefault(chat_id, [])
-        recent = history[-self._REPEAT_LIMIT:]
         approved = bool(getattr(self, '_approving', None))        # the owner's yes runs a parked call whatever came before it
-        if not approved and len(recent) == self._REPEAT_LIMIT and all(k == key for k, _ in recent) and len({d for _, d in recent}) == 1:
-            return self._note_outcome(name, Refused(
-                f"NOT executed: this exact {name} call has already run {self._REPEAT_LIMIT} times in a row with the identical "
-                "result. Repeating it cannot change the outcome. Read the previous result, change the inputs or the tool, "
-                "or report the blocker and stop."), chat_id)
+        with state_lock:
+            history = self._repeat_calls.setdefault(chat_id, [])
+            recent = list(history[-self._REPEAT_LIMIT:])
+            if not approved and len(recent) == self._REPEAT_LIMIT and all(k == key for k, _ in recent) and len({d for _, d in recent}) == 1:
+                return self._note_outcome(name, Refused(
+                    f"NOT executed: this exact {name} call has already run {self._REPEAT_LIMIT} times in a row with the identical "
+                    "result. Repeating it cannot change the outcome. Read the previous result, change the inputs or the tool, "
+                    "or report the blocker and stop."), chat_id)
         try:
             result = self._execute_tool_unguarded(name, inputs, chat_id)
             result = bound_result(result, self.AGENT_DIR / "context_archive" / "results")
-            if name == "read_file":
-                result = self._dedup_episode_read(chat_id, inputs, result)
-            elif name == "skill":
-                result = self._dedup_episode_skill(chat_id, inputs, result)
+            with state_lock:
+                if name == "read_file":
+                    result = self._dedup_episode_read(chat_id, inputs, result)
+                elif name == "skill":
+                    result = self._dedup_episode_skill(chat_id, inputs, result)
         except TaskStopped:
             raise                      # worker control flow, not a tool failure
         except Exception as exc:
@@ -681,9 +692,11 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         # every call, so with them included two identical failures never looked identical (the coordinator's review,
         # 2026-10-07 21:12: the guard was silently defeated in every background worker).
         core = str(result).split("\n\n[Budget ", 1)[0]
-        history.append((key, hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()))
-        del history[:-self._REPEAT_LIMIT]
-        return self._note_outcome(name, result, chat_id)
+        with state_lock:
+            history = self._repeat_calls.setdefault(chat_id, [])
+            history.append((key, hashlib.sha256(core.encode("utf-8", "replace")).hexdigest()))
+            del history[:-self._REPEAT_LIMIT]
+            return self._note_outcome(name, result, chat_id)
 
     def _dedup_episode_read(self, chat_id, inputs, result):
         """Within one episode, an unchanged file span already shown above returns a compact reference instead of

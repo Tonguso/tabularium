@@ -150,7 +150,8 @@ def parse(data, file) -> Roster:
             raise bad(f"{where} has unknown field(s) {', '.join(unknown)}")
         agents.append(Role(key, entry=role, display=entry["display_name"].strip(), short=entry["short_name"].strip(),
                            title=entry["title"].strip(), avatar=avatar.strip(), handle=handle, **BEHAVIOUR[role]))
-    for what, values in (("key", [a.name for a in agents]), ("role", [a.entry for a in agents]),
+    for what, values in (("key", [a.name for a in agents]),
+                         ("role", [a.entry for a in agents if a.entry in ("coordinator", "private")]),
                          ("handle", [a.handle for a in agents])):
         repeated = sorted({v for v in values if values.count(v) > 1})
         if repeated:

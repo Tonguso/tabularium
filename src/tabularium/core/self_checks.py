@@ -195,16 +195,23 @@ class SelfChecks:
         target = self.AGENT_DIR / "SKILL.md"
         text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change nothing.] "
                 f"Call read_file on {target} (a few lines are enough), then reply with exactly the word OK.")
-        incoming = SimpleNamespace(chat=SimpleNamespace(id=OWNER_CHAT_ID), text=text, date=int(time.time()), reply_to_message=None)
+        selftest_chat = -999
+        incoming = SimpleNamespace(chat=SimpleNamespace(id=selftest_chat), text=text, date=int(time.time()), reply_to_message=None)
         import copy
         messages = roster.fill(copy.deepcopy(list(self.SELFTEST_HISTORY)))
         before = len(messages)
         started = time.time(); reply = ""; error = ""; ok = False
         self.ensure_initialised(OWNER_CHAT_ID)
-        with self.get_chat_lock(OWNER_CHAT_ID):
+        if OWNER_CHAT_ID in self.model_providers:
+            self.model_providers[selftest_chat] = self.model_providers[OWNER_CHAT_ID]
+        if OWNER_CHAT_ID in self.anthropic_models:
+            self.anthropic_models[selftest_chat] = self.anthropic_models[OWNER_CHAT_ID]
+        if OWNER_CHAT_ID in self.openai_models:
+            self.openai_models[selftest_chat] = self.openai_models[OWNER_CHAT_ID]
+        with self.get_chat_lock(selftest_chat):
             try:
                 messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
-                reply = self.run_turn(messages, OWNER_CHAT_ID) or ""
+                reply = self.run_turn(messages, selftest_chat) or ""
                 used_tool = any(isinstance(m.get("content"), list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in m["content"])
                                for m in messages[before:])
                 ok = "OK" in reply.upper() and used_tool
@@ -214,7 +221,7 @@ class SelfChecks:
                     incoming.text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change "
                                      "nothing.] Reply with exactly the word OK once more; call no tool.")
                     messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
-                    ok = "OK" in (self.run_turn(messages, OWNER_CHAT_ID) or "").upper()
+                    ok = "OK" in (self.run_turn(messages, selftest_chat) or "").upper()
                     error = "" if ok else "the second turn's reply was not OK"
             except Exception as exc:
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"

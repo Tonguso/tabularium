@@ -540,8 +540,8 @@ def finish(store, ident, result, *, commit=True, notes=None):
         # while the same return a minute later would have woken it (poll_waiting).
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
-        waiting_pids = [int(p) for p in ((checkpoint or {}).get("wait_for_pids") or [])
-                        if hasattr(store, "local_pid_alive") and store.local_pid_alive(p)]
+        raw_wait_pids = [int(p) for p in ((checkpoint or {}).get("wait_for_pids") or []) if int(p) > 0]
+        waiting_pids = [p for p in raw_wait_pids if hasattr(store, "local_pid_alive") and store.local_pid_alive(p)]
         req_table = getattr(store.role, "request_table", None)
         delegated = bool(context.get("notify_telegram") is False or (
             req_table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (req_table,)).fetchone()
@@ -560,6 +560,19 @@ def finish(store, ident, result, *, commit=True, notes=None):
         elif waiting_pids:
             state = lifecycle.WAITING
             evidence["reasons"].append("Waiting on local process(es): " + ", ".join(str(p) for p in waiting_pids))
+        elif raw_wait_pids and state != "finished":
+            # Fast-exit race: watched PID(s) finished before finish() checked them; queue immediate continuation.
+            if commit:
+                cp_path = folder / "checkpoint.json"
+                cp_copy = dict(checkpoint or {})
+                cp_copy["wait_for_pids"] = []
+                from tabularium.core.agent_runtime import atomic_json
+                atomic_json(cp_path, cp_copy)
+                steer_msg = (f"Watched local process(es) {', '.join(str(p) for p in raw_wait_pids)} have exited. "
+                             "Inspect their saved output/logs and continue.")
+                db.execute("INSERT INTO controls(task,text) VALUES (?,?)", (ident, steer_msg))
+            state = "queued"
+            evidence["reasons"].append("Watched local process(es) already exited; immediate resume queued.")
         elif pending:
             # Returned and not reviewed: the worker reads it next, told once per delivery, as poll_waiting tells it.
             steers = [text for text in (store.return_steer(ident, d["request_id"]) for d in pending)

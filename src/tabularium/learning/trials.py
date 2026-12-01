@@ -77,7 +77,7 @@ def start(agent_root, chat, key, spec, store):
     if any(case_identity(available[i]) in exposed for i in heldout):
         raise ValueError("Held-out inputs already exposed by this lesson; use fresh cases.")
     p = lesson["proposal"]
-    check_script = bool(p.get("check_script"))
+    check_script = bool(p.get("check_script") or p.get("helper_script"))
     method = Path(p["method_path"]).resolve()
     learning.still_applies(method, p)
     baseline = method.read_text(encoding="utf-8") if method.is_file() else ""

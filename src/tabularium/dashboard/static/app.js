@@ -224,4 +224,6 @@ $('refresh-subscriptions').onclick=()=>action('/api/subscriptions/refresh',{});
 window.addEventListener('hashchange',()=>show(location.hash.slice(1),false));
 window.addEventListener('DOMContentLoaded',()=>show(location.hash.slice(1)||'overview',false));
 refresh();
+setInterval(()=>{if(!document.hidden)refresh()},15000);
+if(typeof EventSource!=='undefined'){let es=null,connect=()=>{if(es)es.close();es=new EventSource('/api/stream');es.addEventListener('pulse',()=>{refresh();if(document.body.dataset.view==='messaging')window.dispatchEvent(new Event('messaging-open'))});es.onerror=()=>{es.close();setTimeout(connect,3000)}};connect()}
 {const zone=(z,s)=>new Date().toLocaleTimeString('en-GB',{timeZone:z,hour12:false,hour:'2-digit',minute:'2-digit',...(s?{second:'2-digit'}:{})});const tick=()=>{const d=new Date();$('clock').textContent=d.toLocaleDateString('en-GB',{timeZone:'UTC',day:'2-digit',month:'short',year:'numeric'}).toUpperCase()+'  LOCAL '+zone('UTC',true)+'  SHANGHAI '+zone('Asia/Shanghai')+'  NEW YORK '+zone('America/New_York')};tick();setInterval(tick,1000)}

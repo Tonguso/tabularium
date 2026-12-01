@@ -9,10 +9,18 @@ AnthropicMessages hold only what differs: the client, the request, the retry pol
 The Claude subscription route (subscription_runtime.run_claude) is not a provider here: the Claude Code SDK runs the
 tool loop inside its own process and hands tools back through MCP, so our loop never sees its steps.
 """
+from concurrent.futures import ThreadPoolExecutor
 from tabularium.core import roster
 from dataclasses import dataclass, field
 import json
+import threading
 import time
+
+PARALLEL_SAFE_TOOLS = frozenset({
+    "web_fetch", "web_search", "sec_filing", "read_file", "search_archived",
+    "read_memory", "list_research_reports", "read_research_reports",
+    "read_email", "consult_advisor", "code_outline", "code_references",
+})
 
 from tabularium.core import reply_envelope
 from tabularium.core.responses_context import ResponsesContext
@@ -121,13 +129,40 @@ def run(agent, messages, chat_id, provider):
                     'content': 'Not executed: the task stopped before this action.', 'is_error': True}
                    for ident, name, inputs in exchange.calls]
         save({'role': 'user', 'content': results})
-        for result, (ident, name, inputs) in zip(results, exchange.calls):
+        call_keys = [f"{n}\x00{json.dumps(inp, sort_keys=True, ensure_ascii=False, default=str)}" for _, n, inp in exchange.calls]
+        can_parallel = (len(exchange.calls) > 1
+                        and all(n in PARALLEL_SAFE_TOOLS for _, n, _ in exchange.calls)
+                        and len(set(call_keys)) == len(call_keys))
+        if can_parallel:
             agent._check_task_waiting(chat_id)
-            result['content'] = 'Outcome unknown: tool started; inspect action receipts before retrying.'
+            for r in results:
+                r['content'] = 'Outcome unknown: tool started; inspect action receipts before retrying.'
             agent.save_conversation(chat_id)
-            result['content'] = agent.execute_tool(name, inputs, chat_id)
-            result.pop('is_error', None)
+            inbox = getattr(agent, "_inbox", None)
+            inbox_local = getattr(inbox, "local", None)
+            parent_job = getattr(inbox_local, "job", None)
+
+            def _run_one(call_tuple):
+                c_id, c_name, c_inputs = call_tuple
+                if inbox_local is not None:
+                    inbox_local.job = parent_job
+                    inbox_local.tool_id = c_id
+                return agent.execute_tool(c_name, c_inputs, chat_id)
+
+            with ThreadPoolExecutor(max_workers=min(8, len(exchange.calls))) as pool:
+                outcomes = list(pool.map(_run_one, exchange.calls))
+            for r, out in zip(results, outcomes):
+                r['content'] = out
+                r.pop('is_error', None)
             agent.save_conversation(chat_id)
+        else:
+            for result, (ident, name, inputs) in zip(results, exchange.calls):
+                agent._check_task_waiting(chat_id)
+                result['content'] = 'Outcome unknown: tool started; inspect action receipts before retrying.'
+                agent.save_conversation(chat_id)
+                result['content'] = agent.execute_tool(name, inputs, chat_id)
+                result.pop('is_error', None)
+                agent.save_conversation(chat_id)
         if step + 1 == agent.TOOL_BUDGET_WARN_AT:
             # Once. Without it a long task simply hits the wall and the owner gets nothing after ten minutes.
             api_messages.append({"role": "user", "content": budget_warning(step + 1, agent.MAX_TOOL_ITERATIONS)})
@@ -143,7 +178,10 @@ class AnthropicMessages:
 
     def __init__(self, agent, chat_id):
         self.agent, self.chat_id = agent, chat_id
-        self.tools = agent.get_tools("anthropic")
+        raw_tools = list(agent.get_tools("anthropic") or [])
+        if raw_tools:
+            raw_tools[-1] = {**raw_tools[-1], "cache_control": dict(agent.CACHE_CONTROL)}
+        self.tools = raw_tools
         self.model = agent.get_anthropic_model(chat_id)
 
     def exchange(self, api_messages):
@@ -225,7 +263,14 @@ class OpenAIResponses:
     def __init__(self, agent, chat_id):
         self.agent, self.chat_id = agent, chat_id
         self.ready = False
-        self.continuation = ResponsesContext()
+        store = getattr(agent, "_openai_continuations", None)
+        if not isinstance(store, dict):
+            store = {}
+            try:
+                agent._openai_continuations = store
+            except Exception:
+                pass
+        self.continuation = store.setdefault(chat_id, ResponsesContext())
 
     def _setup(self):
         """The client, model and instructions. A str is an early reply that ends the turn."""
@@ -270,7 +315,9 @@ class OpenAIResponses:
         auth_retries = 0
         for attempt in range(6):
             try:
-                request_items = self.continuation.prepare(api_messages, agent._history_to_responses_items, self.model)
+                ns = agent.config.name if (self.plan_mode and getattr(agent, "config", None)) else ""
+                convert = (lambda h, _ns=ns: agent._history_to_responses_items(h, namespace=_ns)) if ns else agent._history_to_responses_items
+                request_items = self.continuation.prepare(api_messages, convert, self.model)
                 response, streamed_text, streamed_items, stream_events = agent._responses_call(
                     self.client, model=self.model, instructions=self.instructions,
                     input_items=request_items, tools=self.tools,

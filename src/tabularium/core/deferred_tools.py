@@ -43,6 +43,8 @@ DEFERRED = {
     "verify_artifact": "check that a saved file exists, its hash and that it opens",
     "capability_check": "before substantial work, check what this agent can actually reach (configuration, its mailbox, a website behind a login)",
     "sec_filing": "SEC EDGAR: a company's recent filings, or one section of its latest 10-K or 10-Q",
+    "code_outline": "AST/symbol map of a source file or directory, or jump directly to a class/function definition",
+    "code_references": "find definitions and call/reference sites of an identifier across a codebase",
     "list_research_reports": "scan dated research posts and their summaries across a date range",
     "read_research_reports": "deep-read selected research PDFs after {owner} has chosen them",
 }
@@ -56,12 +58,13 @@ def called(block):
     return name, inputs
 
 
-def fold(tools, shape=None):
+def fold(tools, shape=None, keep_active=()):
     """The tool list a request carries: every tool not named in DEFERRED in full, then use_tool listing the rest.
     `shape` turns use_tool into the provider's form when the list is not in the Anthropic one."""
+    active_set = set(keep_active or ())
     name_of = lambda t: (t.get("function") or t)["name"]
-    kept = [t for t in tools if name_of(t) not in DEFERRED]
-    names = [name_of(t) for t in tools if name_of(t) in DEFERRED]
+    kept = [t for t in tools if name_of(t) not in DEFERRED or name_of(t) in active_set]
+    names = [name_of(t) for t in tools if name_of(t) in DEFERRED and name_of(t) not in active_set]
     if not names:
         return kept
     return kept + [(shape or dict)({

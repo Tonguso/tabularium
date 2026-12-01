@@ -42,14 +42,17 @@ def pick_reviewer_provider(worker_providers, caller_provider, available):
 
 
 def parse_verdict(text: str):
-    """Extract (verdict, disproved_items) from a disprover review answer."""
+    """Extract (verdict, disproved_items) from a disprover review answer; fail closed when header is missing."""
     raw = str(text or "")
-    m = re.search(r"(?im)^VERDICT\s*:\s*(supported|disproved|changes[ _]needed|insufficient[ _]evidence)\b", raw)
-    verdict = m.group(1).lower().replace(" ", "_") if m else "supported"
+    m = re.search(
+        r"(?im)^[\s*#>-]*VERDICT[\s*]*:\s*[*`]*\s*(supported|disproved|changes[ _]needed|insufficient[ _]evidence)\b",
+        raw,
+    )
+    verdict = m.group(1).lower().replace(" ", "_") if m else "insufficient_evidence"
     if verdict == "changes_needed":
         verdict = "disproved"
     items = []
-    m_items = re.search(r"(?im)^DISPROVED_ITEMS\s*:\s*([^\n]+)", raw)
+    m_items = re.search(r"(?im)^[\s*#>-]*DISPROVED_ITEMS[\s*]*:\s*([^\n]+)", raw)
     if m_items and "none" not in m_items.group(1).lower():
         items = sorted({int(n) for n in re.findall(r"\b(\d+)\b", m_items.group(1))})
     return verdict, items

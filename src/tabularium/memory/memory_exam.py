@@ -88,12 +88,17 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
                           "ORDER BY id", (str(chat), since)).fetchall()
     good, last_assistant = [], ""
     for r in rows:
-        text = (r["text"] or "").strip()
+        raw_text = (r["text"] or "").strip()
         if r["speaker"] == "assistant":
-            if text:
-                last_assistant = text[:500]
+            if raw_text:
+                last_assistant = raw_text[:500]
             continue
         if r["speaker"] != "user" or r["source"] == "dashboard":
+            continue
+        # Strip runtime-appended local attachment cache paths (`\nSaved originals: D:\Agents\...\attachments\images\...`)
+        # so the examiner never asks for SHA256 cache filenames that the owner never wrote.
+        text = raw_text.split("\nSaved originals:", 1)[0].strip()
+        if "attachments\\images\\" in text or "attachments/images/" in text:
             continue
         if not MIN_CHARS <= len(text) <= MAX_CHARS or text.startswith("/"):
             continue

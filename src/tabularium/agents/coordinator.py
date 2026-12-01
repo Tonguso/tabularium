@@ -33,7 +33,7 @@ _validate_items = _contract.validate_items
 # the engineer's extra input, the handles the model may address).
 DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to {delegates} and track it to acceptance. Delegate when the work would bloat your own context (evidence gathering across many sources), can run in parallel with yours, needs a capability only they have, or needs an independent check; keep the judgment yourself. Before submit, load the work-delegation skill and read the delegate card (skills/work-delegation/references/delegates/<agent>.json). submit needs agent, brief, purpose, completion_items (numbered, checkable, critical first, item 1 the early judgment slice), completion_condition, budget_tokens (a target the delegate sizes by and reports against; never a stop), output_path inside the delegate's writable paths{engineer_paths}. result fetches the current delivery and shared agreement; accept reviews that exact delivery, with one verdict per item (delivery of your own task is blocked until every attached request is reviewed or cancelled; a review closes the request even with items not met, and rework reopens it). rework resumes the delegate on named items; rescope updates checks and adds obligations without removing existing items; extend sets a new target; status while it runs returns its latest checkpoint. Never poll in a loop: finish independent work, checkpoint, end the turn; the runtime resumes you when the result returns.",
      "input_schema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["submit", "status", "result", "accept", "rework", "rescope", "extend", "cancel", "answer"]},
+         "action": {"type": "string", "enum": ["submit", "status", "result", "accept", "rework", "rescope", "extend", "resume", "steer", "cancel", "answer"]},
          "agent": {"type": "string", "enum": []},
          "brief": {"type": "string", "description": "Self-contained brief: question, scope, inputs/paths."},
          "purpose": {"type": "string", "description": "Short label of what this request is for."},
@@ -176,8 +176,8 @@ class CoordinatorApp(AgentApp):
         if agent not in known:
             return "Use agent " + " or ".join(f"'{handle}'" for handle in known) + "."
         peer = known[agent]
-        if action not in ("submit", "status", "result", "accept", "rework", "rescope", "extend", "cancel", "answer"):
-            return "Use action submit, status, result, accept, rework, rescope, extend, cancel or answer."
+        if action not in ("submit", "status", "result", "accept", "rework", "rescope", "extend", "resume", "steer", "cancel", "answer"):
+            return "Use action submit, status, result, accept, rework, rescope, extend, resume, steer, cancel or answer."
         own = int(self.BACKGROUND_TASK_ID) if self.BACKGROUND_TASK_ID else 0
         if own and task_id and int(task_id) != own:
             return "A worker can only attach delegations to its own task."
@@ -407,6 +407,16 @@ class CoordinatorApp(AgentApp):
             temp.parent.mkdir(parents=True, exist_ok=True)
             temp.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
             args = ["--request-file", str(temp)]
+        elif action in ("resume", "steer"):
+            if not request_id:
+                return f"{action} needs request_id."
+            if action == "steer" and not note.strip():
+                return "steer needs note: the instruction to pass to the delegate."
+            request = {"request_id": request_id, "note": note, "message": note}
+            temp = self.RUNTIME_DIR / "scratch" / f"delegate_{action}_{request_id}.json"
+            temp.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+            args = ["--request-file", str(temp)]
         else:
             if not request_id:
                 return f"{action} needs request_id."
@@ -420,18 +430,30 @@ class CoordinatorApp(AgentApp):
                         f"why it cannot be used with a 'NOT DONE: {roster.owner()} decided <X>; not carried out because <Y>' line.")
             args = ["--request-id", request_id]
         try:
-            run = _runner or (lambda argv: subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
-                                                           timeout=58, env=child_env(PYTHONIOENCODING="utf-8")))
-            proc = run([*self.DELEGATE_ARGV, agent, action, *args])
+            from tabularium.delegation import delegate_local as _dl
+            use_inproc = (_runner is None and tuple(self.DELEGATE_ARGV) == tuple(CoordinatorApp.DELEGATE_ARGV)
+                          and self.AGENT_DIR.parent.resolve() == _dl._home().resolve())
+            if use_inproc:
+                req_payload = json.loads(temp.read_text(encoding="utf-8")) if temp else None
+                try:
+                    response, returncode = _dl.invoke_inprocess(agent, action, request=req_payload, request_id=request_id)
+                except ValueError as exc:
+                    response, returncode = {"status": "failed", "error": str(exc)}, 1
+                proc = type("_InProc", (), {"returncode": returncode, "stdout": json.dumps(response, ensure_ascii=False), "stderr": str(response.get("error", "")) if returncode else ""})()
+            else:
+                run = _runner or (lambda argv: subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace",
+                                                               timeout=58, env=child_env(PYTHONIOENCODING="utf-8"),
+                                                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)))
+                proc = run([*self.DELEGATE_ARGV, agent, action, *args])
+                try:
+                    response = json.loads(proc.stdout)
+                except ValueError:
+                    response = None
         except subprocess.TimeoutExpired:
             return f"delegate {action} timed out; remote outcome UNKNOWN. Check status for {request_id} before retrying."
         finally:
             if temp:
                 temp.unlink(missing_ok=True)
-        try:
-            response = json.loads(proc.stdout)
-        except ValueError:
-            response = None
         if proc.returncode != 0 or not isinstance(response, dict):
             tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
             return f"delegate {action} failed (exit {proc.returncode}); nothing registered. " + " | ".join(tail)
@@ -492,7 +514,7 @@ class CoordinatorApp(AgentApp):
         for ident in tasks:
             if action == "cancel" and remote in ("cancelled", "cancelling", "timed_out"):
                 self._background.mark_delegation(ident, request_id, "cancelled")
-            elif action in ("extend", "rework", "rescope", "answer") and remote in ("queued", "starting", "running"):
+            elif action in ("extend", "rework", "rescope", "answer", "resume", "steer") and remote in ("queued", "starting", "running"):
                 self._background.reopen_delegation(ident, request_id)
             elif remote in ("completed", "partial", "blocked", "timed_out", "cancelled", "capped", "infeasible"):
                 self._background.mark_delegation(ident, request_id, "returned")

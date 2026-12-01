@@ -46,6 +46,16 @@ class MediaTools:
 
     IMAGE_MODEL = "gpt-image-2"
 
+    def _record_dashboard_media(self, chat_id: int, label: str) -> None:
+        """Record outbound media notices in Outbox when serving a dashboard turn so media is visible in Dashboard chat."""
+        try:
+            inbox = getattr(self, "_inbox", None)
+            if inbox is not None and hasattr(inbox, "destination") and inbox.destination(chat_id) == "dashboard":
+                job = getattr(getattr(inbox, "local", None), "job", None)
+                self.outbox().put(chat_id, [label], channel="dashboard", original=label, job=job)
+        except Exception:
+            pass
+
     def tool_send_photo(self, chat_id: int, url: str = "", path: str = "", caption: str = "", marks=None, crop=None) -> str:
         try:
             if path:
@@ -64,6 +74,7 @@ class MediaTools:
             image_data = io.BytesIO(data)
             image_data.name = name
             self.bot.send_photo(chat_id, image_data, caption=caption if caption else None)
+            self._record_dashboard_media(chat_id, f"[Sent photo: {name}]" + (f" {caption}" if caption else ""))
             return "Photo sent." + (f" {len(marks)} mark(s) drawn." if marks else "")
         except requests.RequestException as e:
             return f"Failed to download image: {e}"

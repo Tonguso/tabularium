@@ -435,7 +435,7 @@ class DurableInbox:
         @functools.wraps(fn)
         def execute(name, inputs, chat_id=None):
             job = (getattr(self.local, 'job', None) or self.active_job)
-            path = self.directory / 'actions' / f'{time.time_ns()}.json'
+            path = self.directory / 'actions' / f'{time.time_ns()}_{uuid.uuid4().hex[:6]}.json'
             record = {'job': job, 'chat': chat_id, 'tool': name, 'inputs': inputs,
                       'tool_use_id': getattr(self.local, 'tool_id', None),
                       'status': 'started', 'warning': 'If no result exists, outcome is unknown. Check before repeating an external action.'}
@@ -509,7 +509,8 @@ class DurableInbox:
                                 batch.append(other)
                 self.local.message_id = message.message_id      # what this job answers; replies quote it when needed
                 self.local.turn_messages = [(m.message_id, m.text or m.caption or '') for m in batch]
-                if name == 'handle_message' and message.text:
+                # Dashboard and VoiceBridge submit complete turns atomically; skip Telegram multi-bubble 3s sleep.
+                if name == 'handle_message' and message.text and getattr(message, 'channel', '') != 'dashboard':
                     ids, message = self.gather(chat, ident, created, message)
                     # Execution is coalesced; each original message keeps its identity.
                 marks = ','.join('?' for _ in ids)
@@ -517,6 +518,32 @@ class DurableInbox:
                     # /stop may have cancelled the job during the album collection wait.
                     claimed = db.execute(f"UPDATE jobs SET status='running' WHERE id IN ({marks}) AND status='pending'", ids).rowcount
                 if claimed != len(ids):
+                    continue
+                if name == 'handle_video':
+                    # Offload multi-minute ffmpeg + Whisper video processing so incoming text chats are never blocked.
+                    def _run_video(v_fn=fn, v_msg=message, v_ids=list(ids), v_chat=chat, v_ident=ident, v_payload=payload):
+                        v_status = 'done'
+                        self.local.message_id = v_msg.message_id
+                        self.local.turn_messages = [(v_msg.message_id, v_msg.text or v_msg.caption or '')]
+                        self.local.job, self.local.failed, self.local.absorbed = v_ident, False, []
+                        try:
+                            v_fn(v_msg)
+                            if self.local.failed:
+                                v_status = 'failed'
+                        except FileTooBig as exc:
+                            self.tell(v_msg, str(exc))
+                        except Exception as exc:
+                            v_status = 'failed'
+                            print(f'[inbox] Video task #{v_ident} failed: {type(exc).__name__}: {exc}')
+                            sample = (getattr(v_msg, 'text', None) or getattr(v_msg, 'caption', None) or '') or _payload_text(v_payload)
+                            self.notify(v_chat, runtime_words('failed', sample))
+                        finally:
+                            self.local.job = None
+                            self.local.turn_messages = []
+                            with self.db() as db:
+                                db.executemany("UPDATE jobs SET status=? WHERE id=? AND status IN ('running','pending')",
+                                               [(v_status, i) for i in v_ids])
+                    threading.Thread(target=_run_video, daemon=True, name=f'video-job-{ident}').start()
                     continue
                 self.active_chat = chat
                 self.active_job = ident

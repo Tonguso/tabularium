@@ -10,7 +10,16 @@ import time
 
 from tabularium.core import roster
 
-ROOT = _home()/roster.role_of('engineer').name
+_IMPORT_ROOT = _home()/roster.role_of('engineer').name
+ROOT = _IMPORT_ROOT
+
+
+def _resolve_root(agent_name: str = "") -> Path:
+    if ROOT != _IMPORT_ROOT:
+        return ROOT
+    if agent_name:
+        return _home() / agent_name
+    return _home() / roster.role_of('engineer').name
 from tabularium.records.background_runtime import TaskStore, ACTIVE
 from tabularium.records import lifecycle
 import re
@@ -42,12 +51,13 @@ def contract_of(request):
     return {'completion_items': delegated_items(request.get('completion_items') or []), 'budget_effective_tokens': request.get('budget_effective_tokens'),
             'task_type': request.get('task_type'), 'allowed_paths': list(request.get('allowed_paths') or [])}
 
-def call(action, request=None, request_id=None):
-    me = roster.role_of('engineer')
+def call(action, request=None, request_id=None, agent_name: str = ""):
+    me = roster.current().role(agent_name) if agent_name else roster.role_of('engineer')
     if os.environ.get(me.env_var):
         raise ValueError(me.short+' workers cannot recursively delegate to themselves.')
     request_id = request_id or (request or {}).get('request_id')
-    store = TaskStore(ROOT)
+    root = _resolve_root(me.name)
+    store = TaskStore(root, me)
     with store.db() as db:
         db.execute('CREATE TABLE IF NOT EXISTS engineering_requests(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')
     if action == 'submit':
@@ -152,7 +162,12 @@ def call(action, request=None, request_id=None):
     elif action in ('cancel','resume','steer'):
         if action=='resume' and time.time()>row['deadline']:
             raise ValueError('Deadline expired. Inspect partial work and submit a new explicitly scoped request.')
-        store.control(OWNER_CHAT_ID,task['id'],action,(request or {}).get('message',''))
+        msg = (request or {}).get('message') or (request or {}).get('note') or ''
+        if action == 'resume' and msg and task['status'] not in ACTIVE:
+            store.control(OWNER_CHAT_ID, task['id'], 'steer', msg)
+            store.control(OWNER_CHAT_ID, task['id'], 'resume', '')
+        else:
+            store.control(OWNER_CHAT_ID, task['id'], action, msg)
         if action == 'cancel':
             from tabularium.records import worktree
             worktree.discard_task(store, task['id'])
@@ -165,7 +180,7 @@ def call(action, request=None, request_id=None):
         task=store.get(task['id'])
     states={'finished':'completed','needs_attention':'partial','interrupted':'blocked','starting':'queued','needs_answer':'question','waiting_on_delegate':'running'}
     result=store.directory(task['id'])/'result.txt'
-    health=ROOT/'task_state'/'transport.json'
+    health=root/'task_state'/'transport.json'
     try:
         h=json.loads(health.read_text(encoding='utf-8'))
         available=time.time()-h.get('time',0)<120 and h.get('poll_ok',False)

@@ -31,7 +31,7 @@ import re
 
 ACTIVE = ("queued", "starting", "running", "cancelling", "pausing")
 READ_ONLY_ACTIONS = frozenset({
-    "read_file", "search_archived", "read_memory", "skill", "task_checkpoint", "task_evidence",
+    "read_file", "code_outline", "code_references", "search_archived", "read_memory", "skill", "task_checkpoint", "task_evidence",
     "list_images", "search_conversations", "read_conversation_excerpt", "list_research_reports",
     "read_research_reports", "email_status", "verify_artifact", "view_image", "browser_screenshot", "browser_close",
 })
@@ -39,7 +39,7 @@ TERMINAL = ("finished", "cancelled", "superseded")       # cancel on these is a 
 # A worker whose delivery waits on an in-flight delegate request parks here. It holds no worker slot,
 # so queued tasks can run; the monitor polls delegate status (no model tokens) and requeues it.
 WAITING = "waiting_on_delegate"
-DELEGATE_POLL_SECONDS = 90
+DELEGATE_POLL_SECONDS = 15
 # Measured 2026-10-06 over 19 real delegate jobs (reports/task_cost_history_2026-10-06.md): median 4 min,
 # p90 7 min, longest 26 min. 2 x p90 (14 min) would cut off the longest real job, so 45 min covers every
 # observed job with margin while still flagging a stuck delegate the same evening, not three hours later.
@@ -776,13 +776,21 @@ class TaskStore:
 
     # ── Waiting on a long-running delegate: park, poll cheaply, resume ──
     def remote_delegate_status(self, agent, request_id):
-        """Remote status string via delegate_local.py (no model call); None if it cannot be read."""
+        """Remote status string via delegate_local (in-process SQLite read; no model or subprocess cost); None if unreadable."""
         try:
-            proc = subprocess.run([sys.executable, "-m", "tabularium.delegation.delegate_local", agent, "status",
-                                   "--request-id", request_id], capture_output=True, encoding="utf-8", errors="replace",
-                                  timeout=45, env=child_env(PYTHONIOENCODING="utf-8"),
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            data = json.loads(proc.stdout) if proc.returncode == 0 else {}
+            from tabularium.delegation import delegate_local as _dl
+            from tabularium.paths import home as _home
+            expected_coord = _home() / _dl.coordinator().name
+            if self.agent_dir.resolve() == expected_coord.resolve():
+                data, rc = _dl.invoke_inprocess(agent, "status", request_id=request_id)
+                if rc != 0 or not isinstance(data, dict):
+                    data = {}
+            else:
+                proc = subprocess.run([sys.executable, "-m", "tabularium.delegation.delegate_local", agent, "status",
+                                       "--request-id", request_id], capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=45, env=child_env(home_dir=self.agent_dir.parent, PYTHONIOENCODING="utf-8"),
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                data = json.loads(proc.stdout) if proc.returncode == 0 else {}
             if data.get("status") == "question":
                 return {"status": "question", "question": data.get("question", ""), "decision_id": data.get("decision_id", 0)}
             return data.get("status") or None
@@ -1431,7 +1439,20 @@ class TaskStore:
                        (int(task["id"]), task.get("note", ""), time.time()))
 
     def worker_limit(self):
-        return self.role.workers
+        toml_path = self.agent_dir / "agent.toml"
+        try:
+            st = toml_path.stat()
+            cached = getattr(self, "_worker_limit_cache", None)
+            if cached and cached[0] == st.st_mtime_ns:
+                return cached[1]
+            import tomllib
+            cfg = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+            val = cfg.get("workers")
+            limit = max(1, min(16, int(val))) if isinstance(val, int) and not isinstance(val, bool) and val > 0 else self.role.workers
+            self._worker_limit_cache = (st.st_mtime_ns, limit)
+            return limit
+        except (OSError, ValueError):
+            return self.role.workers
 
     def stop_stalled(self):
         """A worker past its own health deadline by more than STALL_GRACE seconds is hung (a model call that never
@@ -1518,7 +1539,8 @@ class TaskStore:
             real_busy = sum(1 for i in occupied if not is_meta(by_id[i]))
             meta_busy = len(occupied) - real_busy
             row = next((r for r in queued if not is_meta(r)), None) if real_busy < self.worker_limit() else None
-            if row is None and meta_busy < 1:
+            meta_cap = 2 if real_busy == 0 else 1
+            if row is None and meta_busy < meta_cap:
                 row = next((r for r in queued if is_meta(r)), None)
             if row is None:
                 return None

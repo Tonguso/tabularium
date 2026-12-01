@@ -41,22 +41,22 @@ class WebTools:
         },
         {
             "name": "browser_click",
-            "description": "Click an element on the current browser page. Returns the page text after the click. Useful for buttons, links, tabs.",
+            "description": "Click an element on the current browser page using an @eN ref returned by browser_navigate (e.g. '@e3') or any CSS/Playwright selector. Returns the updated page text and interactive @eN refs.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "selector": {"type": "string", "description": "CSS selector or Playwright text selector, e.g. 'button#submit', 'text=Accept', '.nav-link'."},
+                    "selector": {"type": "string", "description": "Interactive ref like '@e3' (recommended), CSS selector, or Playwright text selector ('text=Accept')."},
                 },
                 "required": ["selector"],
             },
         },
         {
             "name": "browser_type",
-            "description": "Type text into an input field on the current browser page. Clears any existing value first.",
+            "description": "Type text into an input field on the current browser page using an @eN ref (e.g. '@e2') or CSS selector. Clears any existing value first.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "selector": {"type": "string", "description": "CSS selector of the input field."},
+                    "selector": {"type": "string", "description": "Interactive ref like '@e2' (recommended) or CSS selector of the input field."},
                     "text":     {"type": "string", "description": "Text to type into the field."},
                 },
                 "required": ["selector", "text"],
@@ -249,6 +249,56 @@ class WebTools:
         self._browser_instance    = None
         self._page_instance       = None
 
+    _INTERACTIVE_SNAPSHOT_JS = """() => {
+        if (!document.body) return [];
+        const nodes = document.querySelectorAll(
+            'a[href], button, input:not([type="hidden"]), textarea, select, ' +
+            '[role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="combobox"]'
+        );
+        const out = [];
+        let idx = 0;
+        for (const el of nodes) {
+            const rect = el.getBoundingClientRect();
+            const style = window.getComputedStyle(el);
+            if (rect.width <= 0 || rect.height <= 0 || style.visibility === 'hidden' || style.display === 'none') continue;
+            idx += 1;
+            const ref = 'e' + idx;
+            el.setAttribute('data-tabularium-ref', ref);
+            const tag = el.tagName.toLowerCase();
+            const role = el.getAttribute('role') || (tag === 'a' ? 'link' : (tag === 'input' ? 'input:' + (el.type || 'text') : tag));
+            const rawLabel = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || el.name || '').replace(/\\s+/g, ' ').trim().slice(0, 90);
+            const href = tag === 'a' ? (el.href || '').slice(0, 140) : '';
+            out.push({ref, role, label: rawLabel, href});
+            if (out.length >= 60) break;
+        }
+        return out;
+    }"""
+
+    @staticmethod
+    def _resolve_browser_selector(selector: str) -> str:
+        import re
+        s = (selector or "").strip()
+        m = re.fullmatch(r"@?e(\d+)", s)
+        if m:
+            return f'[data-tabularium-ref="e{m.group(1)}"]'
+        return s
+
+    def _interactive_elements_block(self, page) -> str:
+        try:
+            items = page.evaluate(self._INTERACTIVE_SNAPSHOT_JS)
+        except Exception:
+            return ""
+        if not isinstance(items, list) or not items:
+            return ""
+        lines = ["\n\nInteractive elements (use '@eN' in browser_click / browser_type):"]
+        for it in items:
+            if not isinstance(it, dict) or not it.get("ref"):
+                continue
+            label = it.get("label") or "(unlabelled)"
+            href = f" -> {it['href']}" if it.get("href") else ""
+            lines.append(f"  [@{it['ref']} {it.get('role', 'element')}] {label}{href}")
+        return "\n".join(lines) if len(lines) > 1 else ""
+
     def tool_browser_navigate(self, url: str, wait_for: str = "load", authenticated: bool = False) -> str:
         try:
             with self._browser_lock:
@@ -258,10 +308,11 @@ class WebTools:
                 title   = page.title()
                 current = page.url
                 content = page.evaluate("() => document.body ? document.body.innerText : ''")
-                content = content.strip()
-                if len(content) > 16000:
-                    content = content[:16000] + "\n...[truncated at 16000 chars]"
-                return f"Title: {title}\nURL: {current}\n\n{content}"
+                content = (content or "").strip()
+                if len(content) > 14000:
+                    content = content[:14000] + "\n...[truncated at 14000 chars]"
+                refs_block = self._interactive_elements_block(page)
+                return f"Title: {title}\nURL: {current}\n\n{content}{refs_block}"
         except Exception as e:
             return f"Browser navigate error: {e}"
 
@@ -279,9 +330,10 @@ class WebTools:
 
     def tool_browser_click(self, selector: str) -> str:
         try:
+            resolved = self._resolve_browser_selector(selector)
             with self._browser_lock:
                 page = self._get_page()
-                page.click(selector, timeout=10000)
+                page.click(resolved, timeout=10000)
                 try:
                     page.wait_for_load_state("load", timeout=8000)
                 except Exception:
@@ -289,8 +341,9 @@ class WebTools:
                 title   = page.title()
                 current = page.url
                 content = page.evaluate("() => document.body ? document.body.innerText : ''")
-                content = content.strip()[:4000]
-                return f"Clicked '{selector}'.\nTitle: {title}\nURL: {current}\n\n{content}"
+                content = (content or "").strip()[:4000]
+                refs_block = self._interactive_elements_block(page)
+                return f"Clicked '{selector}'.\nTitle: {title}\nURL: {current}\n\n{content}{refs_block}"
         except Exception as e:
             return f"Click error: {e}"
 
@@ -306,9 +359,10 @@ class WebTools:
 
     def tool_browser_type(self, selector: str, text: str) -> str:
         try:
+            resolved = self._resolve_browser_selector(selector)
             with self._browser_lock:
                 page = self._get_page()
-                page.fill(selector, text, timeout=10000)
+                page.fill(resolved, text, timeout=10000)
                 return f"Typed into '{selector}'."
         except Exception as e:
             return f"Type error: {e}"

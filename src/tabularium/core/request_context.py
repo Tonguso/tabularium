@@ -160,6 +160,15 @@ class RequestContext:
         if not core:
             return window
         block = f"{self._CORE_MEMORY_NOTE}\n\n{core}\n\n[End of core memory. The message follows.]\n\n"
+        # Attach core memory to the opening seed message (`window[0]`) when present so earlier user turns (`window[2:-1]`)
+        # never mutate from turn to turn and provider prompt caches hold across the entire conversation window.
+        if len(window) >= 2 and window[1].get("content") in ("Core memory loaded. Ready.", "Memory loaded. Ready."):
+            first = window[0]
+            fc = first.get("content")
+            if isinstance(fc, str):
+                return [{**first, "content": fc + "\n\n" + block.rstrip()}] + window[1:]
+            if isinstance(fc, list):
+                return [{**first, "content": list(fc) + [{"type": "text", "text": block.rstrip()}]}] + window[1:]
         for i in range(len(window) - 1, -1, -1):
             message = window[i]
             if message.get("role") != "user":
@@ -323,7 +332,7 @@ class RequestContext:
             return f"data:{src.get('media_type', 'image/png')};base64,{src['data']}"
         return None
 
-    def _history_to_responses_items(self, msgs: list) -> list:
+    def _history_to_responses_items(self, msgs: list, namespace: str = "") -> list:
         """Anthropic-format history -> Responses API input items."""
         items = []
         for m in msgs:
@@ -338,8 +347,10 @@ class RequestContext:
                     items.append({"role": "assistant", "content": text})
                 for b in content:
                     if self._block_attr(b, "type") == "tool_use":
+                        raw_name = self._block_attr(b, "name") or ""
+                        call_name = f"{namespace}.{raw_name}" if namespace and raw_name and "." not in raw_name else raw_name
                         items.append({"type": "function_call", "call_id": self._block_attr(b, "id"),
-                                      "name": self._block_attr(b, "name"),
+                                      "name": call_name,
                                       "arguments": json.dumps(self._block_attr(b, "input") or {}, ensure_ascii=False)})
                 continue
             # user message: text / image parts become one user item; tool_results become

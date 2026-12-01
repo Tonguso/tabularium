@@ -24,6 +24,14 @@ def logs() -> Path:
     return home() / "logs"
 
 
+def _prepend_interpreter_path(env: dict) -> None:
+    exe_dir = Path(sys.executable).resolve().parent
+    prepend = [str(p) for p in (exe_dir, exe_dir / "Scripts") if p.is_dir()]
+    if prepend:
+        existing = [p for p in env.get("PATH", "").split(os.pathsep) if p and p.lower() not in {x.lower() for x in prepend}]
+        env["PATH"] = os.pathsep.join([*prepend, *existing])
+
+
 def tool_env() -> dict:
     """The environment for a process the model directs (a command, a test run, a script of the agent's own): this
     process's, without anything the home's settings file defines. Until 2026-11-23 every such process inherited
@@ -31,20 +39,22 @@ def tool_env() -> dict:
     program a command started could read them. The runtime's own children (workers, the dashboard) keep them."""
     from tabularium import config
     settings = {key.upper() for key in config.settings_keys(home())}
-    return {key: value for key, value in os.environ.items() if key.upper() not in settings}
+    env = {key: value for key, value in os.environ.items() if key.upper() not in settings}
+    _prepend_interpreter_path(env)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("PYTHONUTF8", "1")
+    return env
 
 
 def child_env(home_dir=None, **extra) -> dict:
     """The environment for a process this installation starts: the same home, the package importable whether or
-    not it is installed (its parent folder leads PYTHONPATH), the interpreter's own Scripts folder on PATH so the
-    tools installed in its environment can be run, plus whatever the caller adds. `home_dir` names another
+    not it is installed (its parent folder leads PYTHONPATH), the interpreter's own folder and Scripts folder on PATH
+    so bare `python` and installed tools run instead of OS stubs, plus whatever the caller adds. `home_dir` names another
     installation for a child that must not read this one (an isolated evaluation run)."""
     env = dict(os.environ, **{k: str(v) for k, v in extra.items()})
     env["TABULARIUM_HOME"] = str(Path(home_dir).resolve() if home_dir else home())
     src = str(PACKAGE.parent)
     current = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p != src]
     env["PYTHONPATH"] = os.pathsep.join([src, *current])
-    scripts = str(Path(sys.executable).resolve().parent / "Scripts")
-    if os.path.isdir(scripts) and scripts.lower() not in env.get("PATH", "").lower():
-        env["PATH"] = os.pathsep.join([scripts, env.get("PATH", "")])
+    _prepend_interpreter_path(env)
     return env

@@ -91,6 +91,7 @@ class Config:
     background_refusals: bool = False           # The coordinator: workers refuse polling other agents' task_state and delivering early
     work_roots: tuple = ()                      # folders outside its own the agent may read and write (agent.toml); never
                                                 # another agent's folder or the home's own files (tabularium.core.boundary)
+    workers: int = 0                            # optional worker pool size override in agent.toml (0 = role default)
     email_browser_tools: bool = True            # The private agent: neither
     tool_allow: frozenset = frozenset()         # The private agent: only these tools, remember last
     tools_after: tuple = ()                     # ((after_name, schema), ...) insertions into the base list
@@ -498,10 +499,13 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tool_env(),
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            job_handle = self._bind_kill_on_close_job(proc)
             try:
                 out, err = proc.communicate(timeout=self.COMMAND_TIMEOUT)
             except subprocess.TimeoutExpired:
                 self._kill_tree(proc.pid)
+                self._close_job_handle(job_handle)
+                job_handle = None
                 try:
                     out, err = proc.communicate(timeout=10)
                 except Exception:
@@ -509,6 +513,8 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
                 return command_result((out or b"").decode("utf-8", errors="replace"),
                                       (err or b"").decode("utf-8", errors="replace"), proc.returncode,
                                       self.RUNTIME_DIR / "context_archive" / "results", timed_out=True)
+            finally:
+                self._close_job_handle(job_handle)
             return command_result((out or b"").decode("utf-8", errors="replace"),
                                   (err or b"").decode("utf-8", errors="replace"), proc.returncode,
                                   self.RUNTIME_DIR / "context_archive" / "results")
@@ -671,7 +677,7 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         if name == "desktop":
             from tabularium.tools import desktop
             return desktop.execute(self, chat_id, inputs)        # may return content blocks, like view_image
-        if name == "read_file":
+        if name in ("read_file", "code_outline", "code_references"):
             path = Path(inputs.get("path", inputs.get("file_path", ""))).resolve()
             if path.name.lower() in ("config.bat", ".env", "auth.json", "openai_chatgpt.dat"):
                 return "Credential files are not model-readable. Use the configured runtime clients."
@@ -737,6 +743,12 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             return self.tool_log_activity(**inputs)
         elif name == "read_file":
             return self._cap_result(self.tool_read_file(**inputs), limit=40000)
+        elif name == "code_outline":
+            from tabularium.tools.code_intel import code_outline
+            return self._cap_result(code_outline(**inputs), limit=28000)
+        elif name == "code_references":
+            from tabularium.tools.code_intel import code_references
+            return self._cap_result(code_references(**inputs), limit=28000)
         elif name == "write_file":
             return self.tool_write_file(**inputs)
         elif name == "edit_file":
@@ -837,11 +849,12 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         a stale "#143 needs_attention" came back hours later through a copied brief (2026-10-12). The daily self-test
         runs this too, with nudge=False, so the composition the real handler uses is exercised every day."""
         chat_id = message.chat.id
-        text = message.text.strip() if message.text else ""
+        raw_text = message.text.strip() if message.text else ""
         reply_note, reply_image = self._reply_context(message)
         source = f"[Incoming message {message.message_id}]\n" if getattr(message, "message_id", None) else ""
-        words = f"{source}{self._ts(message)} {reply_note}{text}"
-        notes = self._language_hint(text)
+        from_voice_bridge = str((getattr(message, "json", None) or {}).get("client_id") or "").startswith("voice-")
+        words = f"{source}{self._ts(message)} {reply_note}{raw_text}"
+        notes = self._language_hint(raw_text) + (self.VOICE_REPLY_HINT if from_voice_bridge else "")
         if nudge:
             self._turns_since_activity[chat_id] = self._turns_since_activity.get(chat_id, 0) + 1
             if self._turns_since_activity[chat_id] >= self.ACTIVITY_CHECKPOINT_INTERVAL:

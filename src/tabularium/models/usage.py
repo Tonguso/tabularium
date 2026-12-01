@@ -22,8 +22,11 @@ def normalize(provider, usage):
     if provider == 'gemini':                                      # the API route hands counters already in this shape
         return {k: get(usage, k) for k in FIELDS}
     if provider == 'gemini-cli':
-        return dict(input_total=get(usage, 'input_tokens'), cache_read=get(usage, 'cache_read_tokens'),
-                    cache_write=None, input_uncached=None, output=get(usage, 'output_tokens'))
+        inp, cached = get(usage, 'input_tokens'), get(usage, 'cache_read_tokens')
+        total = (inp + cached) if (inp is not None and cached is not None and cached > inp) else inp
+        uncached = (total - cached) if (total is not None and cached is not None and total >= cached) else None
+        return dict(input_total=total, cache_read=cached, cache_write=None, input_uncached=uncached,
+                    output=get(usage, 'output_tokens'))
     total = get(usage, 'input_tokens', get(usage, 'prompt_tokens'))
     details = get(usage, 'input_tokens_details', get(usage, 'prompt_tokens_details'))
     cached, written = get(details, 'cached_tokens'), get(details, 'cache_write_tokens')
