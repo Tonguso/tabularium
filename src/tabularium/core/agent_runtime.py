@@ -117,7 +117,8 @@ class DurableInbox:
             payload['details'] = details
         db = None
         try:
-            db = sqlite3.connect(self.database, timeout=30)
+            from tabularium.records import sqlite_db
+            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
             if event_id is None:
                 saved_id = db.execute('INSERT INTO usage_events(job,created,kind,provider,model,billing,role,metrics) VALUES (?,?,?,?,?,?,?,?)',
                            ((getattr(self.local, 'job', None) or self.active_job), time.time(), kind, provider, model, billing, role, json.dumps(payload))).lastrowid
@@ -193,11 +194,12 @@ class DurableInbox:
         return {a.lower() for row in rows for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", row[0] or "")}
 
     def db(self):
-        # Connections are short-lived; FULL synchronous transactions survive process exit.
+        # Short-lived WAL connections with 30s busy_timeout so parallel workers and UI polls never collide.
         from contextlib import contextmanager
+        from tabularium.records import sqlite_db
         @contextmanager
         def connection():
-            db = sqlite3.connect(self.database, timeout=30)
+            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
             try:
                 with db:
                     yield db
@@ -271,7 +273,8 @@ class DurableInbox:
                           'kind': attachment_kind(attachment['name'])}
             if decision_id is not None or skill_edit is not None:
                 raise ValueError('Answer the question with text first, then send the attachment separately')
-        db = sqlite3.connect(self.database, timeout=30)
+        from tabularium.records import sqlite_db
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute("SELECT id,message,payload FROM jobs WHERE chat=? AND json_extract(payload,'$.channel')='dashboard' AND json_extract(payload,'$.client_id')=?", (OWNER_CHAT_ID, client_id)).fetchone()
@@ -314,7 +317,8 @@ class DurableInbox:
 
     def destination(self, chat, message_id=None):
         message_id = message_id or self.answering()
-        db = sqlite3.connect(self.database, timeout=3)
+        from tabularium.records import sqlite_db
+        db = sqlite_db.connect(self.database, readonly=True, timeout=30, row_factory=None)
         try:
             row = db.execute('SELECT payload FROM jobs WHERE chat=? AND message=?', (chat, message_id)).fetchone()
             return json.loads(row[0]).get('channel', 'telegram') if row else 'telegram'

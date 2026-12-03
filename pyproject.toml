@@ -1,6 +1,6 @@
 [project]
 name = "tabularium"
-version = "0.6.0"
+version = "0.7.0"
 description = "An owner-judged agent framework: the records decide, not anyone's word."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -8,10 +8,13 @@ requires-python = ">=3.12"
 authors = [{ name = "Hogan Tong" }]
 keywords = ["agents", "llm", "telegram", "framework", "verification"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -58,7 +61,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tabularium = ["templates/*", "tools/search_order.json", "learning/benchmark_cases.json",
+tabularium = ["templates/*", "tools/search_order.json", "learning/benchmark_cases.json", "learning/tabularium_bench.json",
               "dashboard/static/*", "dashboard/static/assets/*", "dashboard/android/**"]
 
 [tool.pytest.ini_options]

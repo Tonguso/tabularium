@@ -171,84 +171,9 @@ class CommandGuard:
                     return True
         return False
 
-    def _bind_kill_on_close_job(self, proc):
-        """Attach a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so timed-out shells never leak orphan children."""
-        try:
-            import sys
-            pid = getattr(proc, "pid", None)
-            if sys.platform != "win32" or type(pid) is not int or pid <= 0:
-                return None
-            import ctypes
-            from ctypes import wintypes
-
-            class BASIC_LIMIT_INFO(ctypes.Structure):
-                _fields_ = [
-                    ("PerProcessUserTimeLimit", ctypes.c_int64),
-                    ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD),
-                ]
-
-            class IO_COUNTERS(ctypes.Structure):
-                _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOp", "WriteOp", "OtherOp", "ReadBytes", "WriteBytes", "OtherBytes")]
-
-            class EXTENDED_LIMIT_INFO(ctypes.Structure):
-                _fields_ = [
-                    ("BasicLimitInformation", BASIC_LIMIT_INFO),
-                    ("IoInfo", IO_COUNTERS),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t),
-                ]
-
-            k32 = ctypes.windll.kernel32
-            k32.CreateJobObjectW.restype = wintypes.HANDLE
-            job = k32.CreateJobObjectW(None, None)
-            if not job:
-                return None
-            info = EXTENDED_LIMIT_INFO()
-            # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (0x2000) | JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x0800)
-            info.BasicLimitInformation.LimitFlags = 0x2800
-            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-                k32.CloseHandle(job)
-                return None
-            # PROCESS_SET_QUOTA (0x0100) | PROCESS_TERMINATE (0x0001)
-            ph = k32.OpenProcess(0x0101, False, int(proc.pid))
-            if not ph:
-                k32.CloseHandle(job)
-                return None
-            try:
-                if not k32.AssignProcessToJobObject(job, ph):
-                    k32.CloseHandle(job)
-                    return None
-            finally:
-                k32.CloseHandle(ph)
-            return int(job)
-        except Exception:
-            return None
-
-    def _close_job_handle(self, job_handle) -> None:
-        if not job_handle:
-            return
-        try:
-            import ctypes
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(int(job_handle)))
-        except Exception:
-            pass
-
     def _kill_tree(self, pid: int) -> None:
-        """taskkill /T takes the children and grandchildren too; a plain kill leaves them alive
-        and still holding our pipes."""
-        try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except Exception:
-            pass
+        from tabularium.core import execution_host
+        execution_host.kill_tree(pid)
 
     def _with_deadline(self, fn, seconds: int, on_timeout=None, label: str = "tool"):
         """Run fn() on a worker thread and give up after `seconds`. The tool functions do their

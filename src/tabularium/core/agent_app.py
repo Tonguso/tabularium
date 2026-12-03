@@ -98,7 +98,6 @@ class Config:
     tools_remove: frozenset = frozenset()
     sanitise: str = "classic"                   # 'classic' (the coordinator, the private agent) | 'code_safe' (the librarian, the engineer)
     plan_signin_aware: bool = False             # The private agent: the startup label says when no plan sign-in exists
-    expire_module: str = ""                     # main(): module whose expire_requests() runs first
     name: str = ""                              # the agent's key in the roster: its folder, log and environment prefix
     role: Role = None                           # its roster entry: identity, and the role's delegation, budget and worker rights
     display: str = ""                           # the name shown to the owner
@@ -336,9 +335,6 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
 
     def on_main(self) -> None:
         """Runs first in main(), before the inbox starts."""
-        if self.config.expire_module:
-            import importlib
-            importlib.import_module(self.config.expire_module).expire_requests()
 
     def prompt_tail(self) -> str:
         """The text after the skills catalogue: character lines plus the shared operational block."""
@@ -384,16 +380,31 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             self._tool_scope = previous
 
     @contextmanager
-    def rehearsal(self, names):
-        """A turn run to be read, never delivered (the memory exam, the replay of a correction): only these tools
-        exist, and run_turn records nothing from the reply. Without this a rehearsed reply that asked a question
-        became a pending decision in the owner's chat, and one that named a correction started a diagnosis."""
-        with self.tool_scope(names):
+    def rehearsal(self, names, *, receipts: list[dict] | None = None):
+        """A turn run to be read, never delivered (the memory exam, the replay of a correction): only `names` exist,
+        `self._inbox` and `self._outbox` bind to an ephemeral temporary store so zero bounce or usage rows pollute
+        production databases, and optional historical `receipts` answer tool calls deterministically without side effects."""
+        import tempfile as _tempfile
+        from tabularium.core.agent_runtime import DurableInbox
+        from tabularium.records.outbox import Outbox
+        prev_inbox = getattr(self, "_inbox", None)
+        prev_outbox = getattr(self, "_outbox", None)
+        prev_receipts = getattr(self, "_rehearsal_receipts", None)
+        with _tempfile.TemporaryDirectory() as tmp_dir, self.tool_scope(names):
+            eph_inbox = DurableInbox(tmp_dir, lambda *a: None)
+            eph_outbox = Outbox(tmp_dir, lambda: None)
+            self._inbox = eph_inbox
+            self._outbox = eph_outbox
             self._rehearsing = True
+            self._rehearsal_receipts = list(receipts) if receipts else None
             try:
                 yield
             finally:
                 self._rehearsing = False
+                self._rehearsal_receipts = prev_receipts
+                self._inbox = prev_inbox
+                self._outbox = prev_outbox
+                eph_inbox.close()
 
 
     # ── Formatting ───────────────────────────────────────────────────────────────
@@ -491,33 +502,22 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             # Popen + explicit tree kill, not subprocess.run(timeout=): run() kills only the shell, and any grandchild
             # still holding the stdout pipe keeps communicate() blocked. On 2026-09-29 a runaway multiprocessing sweep
             # held the coordinator inside one "60-second" call for sixteen minutes while the machine swapped itself to death.
+            from tabularium.core import boundary, execution_host
             from tabularium.records import worktree
             cmd_to_run, wt_cwd = worktree.remap_command(command)
-            proc = subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd_to_run],   # never the user's profile script
+            sb_roots = boundary.writable_roots(self, wt_cwd) if self.BACKGROUND_TASK_ID else None
+            out, err, rc, timed_out = execution_host.run_shell(
+                cmd_to_run,
                 cwd=wt_cwd,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=tool_env(),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                env=tool_env(),
+                timeout=self.COMMAND_TIMEOUT,
+                popen_fn=subprocess.Popen,
+                sandbox_roots=sb_roots,
             )
-            job_handle = self._bind_kill_on_close_job(proc)
-            try:
-                out, err = proc.communicate(timeout=self.COMMAND_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                self._kill_tree(proc.pid)
-                self._close_job_handle(job_handle)
-                job_handle = None
-                try:
-                    out, err = proc.communicate(timeout=10)
-                except Exception:
-                    out, err = b"", b""
-                return command_result((out or b"").decode("utf-8", errors="replace"),
-                                      (err or b"").decode("utf-8", errors="replace"), proc.returncode,
-                                      self.RUNTIME_DIR / "context_archive" / "results", timed_out=True)
-            finally:
-                self._close_job_handle(job_handle)
-            return command_result((out or b"").decode("utf-8", errors="replace"),
-                                  (err or b"").decode("utf-8", errors="replace"), proc.returncode,
-                                  self.RUNTIME_DIR / "context_archive" / "results")
+            return command_result(out.decode("utf-8", errors="replace"),
+                                  err.decode("utf-8", errors="replace"), rc,
+                                  self.RUNTIME_DIR / "context_archive" / "results",
+                                  timed_out=timed_out)
         except Exception as e:
             return Failed(f"Error: {e}")
 
@@ -565,6 +565,17 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         canned = scripted(self, name, inputs)                  # a trial fixture answers instead of the live tool
         if canned is not None:
             return canned
+        reh_receipts = getattr(self, "_rehearsal_receipts", None)
+        if reh_receipts and name not in ("read_memory", "skill"):
+            for idx, rec in enumerate(reh_receipts):
+                if rec.get("tool") == name and rec.get("inputs") == inputs:
+                    reh_receipts.pop(idx)
+                    return rec.get("result", "")
+            for idx, rec in enumerate(reh_receipts):
+                if rec.get("tool") == name:
+                    reh_receipts.pop(idx)
+                    return rec.get("result", "")
+            return f"[Rehearsal: no recorded receipt for {name} with these inputs]"
         if name in ("verify_requirement", "task_checkpoint") and self._preset_verification():
             if name == "verify_requirement" or "completion_items" in inputs:
                 return Refused("Worker-defined verification is not available here; the runtime owns the acceptance checks.")
@@ -582,7 +593,7 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
 
         if self._abort_requested.pop(chat_id, False):
             raise RuntimeError('Stopped at the next tool boundary; no further tool was run.')
-        if chat_id is not None:
+        if chat_id is not None and not getattr(self, "_rehearsing", False):
             self.save_conversation(chat_id)
         # Research scans are always background jobs, even if the model forgets to delegate.
         if not self.BACKGROUND_TASK_ID and name in ("list_research_reports", "read_research_reports"):

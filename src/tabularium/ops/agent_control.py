@@ -123,12 +123,16 @@ def open_dashboard():
         import webbrowser
         webbrowser.open(url)
         return "pywebview is not installed; opened " + url + " in the default browser"
-    import ctypes
     APP_ID, TITLE = "Tabularium.Agents", "Tabularium"          # the app is Tabularium (the owner, 2026-11-14); the dashboard page inside it is Tabularium
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)   # groups with the pinned shortcut
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)   # groups with the pinned shortcut
     icon = Path(__file__).resolve().parents[1] / "dashboard" / "static" / "assets" / "tabularium.ico"
 
     def set_icon():
+        if sys.platform != "win32":
+            return
+        import ctypes
         user32 = ctypes.windll.user32
         for _ in range(50):
             hwnd = user32.FindWindowW(None, TITLE)
@@ -197,8 +201,13 @@ def main(args):
         interactive = "--interactions" in args
         if interactive and ("--collect" in args or "--signal" in args):
             sys.exit("Choose one evaluation profile: interactions, collect or signal.")
+        if "--ablate" in args:
+            from tabularium.core import policy as _policy
+            ablate_arg = args[args.index("--ablate") + 1] if len(args) > args.index("--ablate") + 1 else ""
+            _policy.from_ablations(ablate_arg)   # validate upfront before launching work
+            os.environ["TABULARIUM_ABLATE"] = ablate_arg
         store = None if interactive else TaskStore(agent_root, roster.role(name))
-        cases = regression.load_cases(agent_root)
+        cases = regression.load_bench_cases(agent_root) if "--bench" in args else regression.load_cases(agent_root)
         if "--collect" in args:
             import json
             path = regression.cases_path(agent_root)

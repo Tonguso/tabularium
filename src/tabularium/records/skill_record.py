@@ -26,9 +26,10 @@ SCRIPT = re.compile(r"[\w\-]+\.(?:py|js|mjs|ps1)\b")
 
 
 def _db(agent_dir):
+    from tabularium.records import sqlite_db
     path = Path(agent_dir) / "task_state" / "skill_uses.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=10)
+    con = sqlite_db.connect(path, timeout=30, row_factory=None)
     con.execute("CREATE TABLE IF NOT EXISTS uses(skill TEXT, scope TEXT, ref INTEGER, chat INTEGER, at REAL, "
                 "UNIQUE(skill, scope, ref))")
     return con

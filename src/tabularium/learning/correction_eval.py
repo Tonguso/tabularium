@@ -126,6 +126,29 @@ def corrected_ids(agent_dir):
     return out
 
 
+def _turn_receipts(agent_dir, job_id) -> list[dict]:
+    """Recorded side-effect-free tool receipts from the historical job so rehearsals can replay real reads."""
+    if not agent_dir or not job_id:
+        return []
+    actions_dir = Path(agent_dir) / "task_state" / "actions"
+    if not actions_dir.is_dir():
+        return []
+    found = []
+    for p in sorted(actions_dir.glob("*.json")):
+        try:
+            rec = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if rec.get("job") == job_id and rec.get("status") == "finished" and rec.get("tool"):
+            res = rec.get("result", "")
+            found.append({
+                "tool": rec["tool"],
+                "inputs": rec.get("inputs") or {},
+                "result": (res if isinstance(res, str) else json.dumps(res, ensure_ascii=False))[:12000],
+            })
+    return found
+
+
 def build_cases(agent_dir, chat, now=None, limit=CASES):
     """The newest `limit` corrections older than AGE_DAYS that the records can rebuild, newest first. Corrections of
     the same reply are one case with all his words."""
@@ -155,11 +178,15 @@ def build_cases(agent_dir, chat, now=None, limit=CASES):
             continue
         if len(cases) >= limit:
             break
-        cases[key] = {"id": ident, "said_at": datetime.fromtimestamp(correction["t"]).strftime("%Y-%m-%d %H:%M"),
-                      "corrections": [correction["text"][:MESSAGE_CHARS]], "reply": said[reply_at]["text"][:MESSAGE_CHARS * 2],
-                      "prompt": [{"t": e["t"], "text": e["text"][:MESSAGE_CHARS]} for e in prompt],
-                      "context": [{"role": e["role"], "t": e["t"], "text": e["text"][:MESSAGE_CHARS]}
-                                  for e in said[max(0, start - CONTEXT_MESSAGES):start]]}
+        receipts = _turn_receipts(agent_dir, said[reply_at].get("job"))
+        entry = {"id": ident, "said_at": datetime.fromtimestamp(correction["t"]).strftime("%Y-%m-%d %H:%M"),
+                 "corrections": [correction["text"][:MESSAGE_CHARS]], "reply": said[reply_at]["text"][:MESSAGE_CHARS * 2],
+                 "prompt": [{"t": e["t"], "text": e["text"][:MESSAGE_CHARS]} for e in prompt],
+                 "context": [{"role": e["role"], "t": e["t"], "text": e["text"][:MESSAGE_CHARS]}
+                             for e in said[max(0, start - CONTEXT_MESSAGES):start]]}
+        if receipts:
+            entry["receipts"] = receipts
+        cases[key] = entry
     return list(cases.values())
 
 
@@ -188,7 +215,9 @@ def answer(runtime, chat, case):
     """Today's reply to the case's prompt, under the chat lock for this one turn so the owner never waits behind a
     whole run."""
     messages = replay_messages(runtime, case)
-    with runtime.get_chat_lock(chat), runtime.rehearsal(REPLAY_TOOLS):
+    receipts = case.get("receipts") or []
+    tools = tuple(dict.fromkeys([*REPLAY_TOOLS, *(r["tool"] for r in receipts if r.get("tool"))]))
+    with runtime.get_chat_lock(chat), runtime.rehearsal(tools, receipts=receipts or None):
         return str(runtime.run_turn(messages, chat) or "")
 
 

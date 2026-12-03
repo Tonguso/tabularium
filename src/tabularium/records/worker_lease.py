@@ -1,7 +1,6 @@
-"""One Windows lease implementation for workers, launchers and recovery."""
-import errno
-import msvcrt
+"""Cross-platform OS file lease for workers, launchers and recovery."""
 import os
+from tabularium.core import execution_host
 
 
 class WorkerLease:
@@ -11,23 +10,18 @@ class WorkerLease:
 
     def acquire(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_BINARY)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0))
         self.handle = os.fdopen(fd, "r+b")
-        try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
+        if not execution_host.try_lock_fd(fd):
             self.handle.close()
             self.handle = None
-            if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                return False
-            raise
+            return False
         return True
 
     def close(self):
         if self.handle is not None:
             try:
-                self.handle.seek(0)
-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+                execution_host.unlock_fd(self.handle.fileno())
             finally:
                 self.handle.close()
                 self.handle = None

@@ -31,6 +31,7 @@ from pathlib import Path
 
 VERSION = 1
 FILE = "roster.json"
+SINGLETON_ROLES = ("coordinator", "private")
 # What each role may do. The flags are the framework's and are not settable per installation.
 BEHAVIOUR = {
     "coordinator": dict(),
@@ -151,7 +152,7 @@ def parse(data, file) -> Roster:
         agents.append(Role(key, entry=role, display=entry["display_name"].strip(), short=entry["short_name"].strip(),
                            title=entry["title"].strip(), avatar=avatar.strip(), handle=handle, **BEHAVIOUR[role]))
     for what, values in (("key", [a.name for a in agents]),
-                         ("role", [a.entry for a in agents if a.entry in ("coordinator", "private")]),
+                         ("role", [a.entry for a in agents if a.entry in SINGLETON_ROLES]),
                          ("handle", [a.handle for a in agents])):
         repeated = sorted({v for v in values if values.count(v) > 1})
         if repeated:

@@ -41,20 +41,8 @@ def command(name):
 
 
 def process_created(pid):
-    import pywintypes, win32api, win32process
-    handle = None
-    try:
-        handle = win32api.OpenProcess(0x1000, False, int(pid))
-        if win32process.GetExitCodeProcess(handle) != 259:
-            return 0
-        return win32process.GetProcessTimes(handle)['CreationTime'].timestamp()
-    except pywintypes.error as exc:
-        return 0 if exc.winerror == 87 else None  # No such PID versus unable to observe it.
-    except (TypeError, ValueError):
-        return 0
-    finally:
-        if handle is not None:
-            handle.Close()
+    from tabularium.core import execution_host
+    return execution_host.process_created(pid)
 
 
 def alive(pid):
@@ -101,14 +89,27 @@ def adopt_existing(children):
     # Every process of this installation names its home on the command line (`--home <path>`), so another
     # installation's agents on the same machine are never adopted.
     pattern = str(ROOT).replace("\\", "\\\\")
-    query = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '" + pattern + "' } | "
-             "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress")
-    try:
-        out = sp.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
-                     timeout=60, encoding="utf-8", errors="replace", creationflags=getattr(sp, "CREATE_NO_WINDOW", 0)).stdout
-        rows = json.loads(out or "[]")
-    except (sp.SubprocessError, ValueError, OSError):
-        return []
+    if sys.platform != "win32":
+        import re as _re
+        rows = []
+        try:
+            ps_out = sp.run(["ps", "-eo", "pid=,ppid=,comm=,args="], capture_output=True, timeout=30, encoding="utf-8", errors="replace").stdout
+            rx = _re.compile(pattern, _re.IGNORECASE)
+            for line in (ps_out or "").splitlines():
+                parts = line.strip().split(None, 3)
+                if len(parts) == 4 and rx.search(parts[3]):
+                    rows.append({"ProcessId": int(parts[0]), "ParentProcessId": int(parts[1]), "Name": Path(parts[2]).name, "CommandLine": parts[3]})
+        except (sp.SubprocessError, ValueError, OSError):
+            return []
+    else:
+        query = ("Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '" + pattern + "' } | "
+                 "Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress")
+        try:
+            out = sp.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", query], capture_output=True,
+                         timeout=60, encoding="utf-8", errors="replace", creationflags=getattr(sp, "CREATE_NO_WINDOW", 0)).stdout
+            rows = json.loads(out or "[]")
+        except (sp.SubprocessError, ValueError, OSError):
+            return []
     rows = [rows] if isinstance(rows, dict) else rows
     adopted = []
     previous = read_json(STATE).get("children", {})
@@ -125,9 +126,10 @@ def adopt_existing(children):
             else:
                 hit = name.startswith("python") and "-m tabularium" in cmd and cmd.rstrip().endswith(" run " + child.name)
             if hit and alive(r["ProcessId"]):
-                import win32api
                 child.adopted = int(r["ProcessId"])
-                child.handle = win32api.OpenProcess(0x1000, False, child.adopted)
+                if sys.platform == "win32":
+                    import win32api
+                    child.handle = win32api.OpenProcess(0x1000, False, child.adopted)
                 child.created = process_created(child.adopted)
                 prior = previous.get(child.name, {})
                 if prior.get('pid') == child.adopted and prior.get('created') == child.created:
@@ -274,7 +276,8 @@ def start(child):
 
 
 def kill_tree(pid):
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    from tabularium.core import execution_host
+    execution_host.kill_tree(pid)
 
 
 def notify_owner(text):

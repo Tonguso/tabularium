@@ -98,7 +98,8 @@ def delegate(store, task, request):
     """Resolve the request to its authoritative worker task; no copied agreement."""
     import sqlite3
     from tabularium.records.background_runtime import TaskStore
-    db = sqlite3.connect(store.database, timeout=30)
+    from tabularium.records import sqlite_db
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         card = db.execute("SELECT task,agent FROM scorecard WHERE request_id=?", (request,)).fetchone()
     finally:
@@ -314,7 +315,8 @@ def transfer_proof(store, task, request, item, remote, child):
     old_path = store.directory(task) / 'verification' / hashlib.sha256(request.encode()).hexdigest()[:24] / f'{item}.json'
     if not old_path.exists():
         return
-    db = sqlite3.connect(store.database, timeout=30)
+    from tabularium.records import sqlite_db
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         row = db.execute('SELECT items FROM requirements WHERE task=? AND request=?', (task, request)).fetchone()
     finally:
@@ -351,7 +353,8 @@ def saved_items(store, task, request=""):
         resolved = delegate(store, task, request)
         if resolved:
             return saved_items(*resolved)
-    db = sqlite3.connect(store.database, timeout=30)
+    from tabularium.records import sqlite_db
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         row = db.execute("SELECT items FROM requirements WHERE task=? AND request=?", (task, request)).fetchone()
         if row is not None:
@@ -383,7 +386,8 @@ def declare(store, task, updates, request=""):
         if resolved:
             return declare(*resolved, updates)
     saved_items(store, task, request)
-    db = sqlite3.connect(store.database, timeout=30)
+    from tabularium.records import sqlite_db
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         db.execute("BEGIN IMMEDIATE")
         owner = db.execute("SELECT attempt FROM tasks WHERE id=?", (task,)).fetchone()
@@ -548,10 +552,15 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
         actual_paths = [worktree.resolve_for_task(store, task, p) for p in spec["paths"]]
         record["hashes"] = hashes(spec["paths"], store, task)
         if tool == "execute_command":
+            import shlex
+            import sys
             argv = [str(Path(spec["paths"][0]).resolve()) if arg == "{artifact}" else arg for arg in spec["argv"]]
-            quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
-            inputs = {"command": "$ErrorActionPreference='Stop'; $global:LASTEXITCODE=0; & " + quoted +
-                      "; if (-not $?) { exit 1 }; exit $LASTEXITCODE"}
+            if sys.platform == "win32":
+                quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
+                inputs = {"command": "$ErrorActionPreference='Stop'; $global:LASTEXITCODE=0; & " + quoted +
+                          "; if (-not $?) { exit 1 }; exit $LASTEXITCODE"}
+            else:
+                inputs = {"command": shlex.join(argv)}
         else:
             inputs = {"path": spec["paths"][0], "limit": 36000}
         with worktree.activate_env(wt_info):
@@ -561,9 +570,12 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
         record["output"] = str(result)
         if not isinstance(result, (Failed, Refused)):
             if tool == "execute_command":
+                from tabularium.core import policy as _policy
                 outcome = json.loads(result)
                 passed = outcome.get("exit") == 0 and outcome.get("passed") is True and outcome.get("timed_out") is False
-                if passed and record["hashes"] == hashes(spec["paths"], store, task) and _vacuous_command_probe(spec, actual_paths[0], store.directory(task) / "scratch"):
+                if (_policy.current(agent).verify_shadow_file and passed
+                        and record["hashes"] == hashes(spec["paths"], store, task)
+                        and _vacuous_command_probe(spec, actual_paths[0], store.directory(task) / "scratch")):
                     passed = False
                     record["vacuous_check"] = True
                     record["reason"] = "Vacuous check: command exited 0 even on an empty shadow file; assert actual contents of {artifact}."

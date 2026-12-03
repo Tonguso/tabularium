@@ -100,9 +100,11 @@ def trial(runtime, chat, run=memory_exam.run_exam):
         raise ValueError("No candidate: propose at least one edit first.")
     seed = "memory-candidate-" + str(int(status(agent_dir).get("created") or 0))
     sources = memory_exam.pick_sources(runtime._recall, chat, seed=seed)
-    before = run(runtime, chat, sources=sources)
+    import inspect
+    kw = {"mode": "consolidation"} if "mode" in inspect.signature(run).parameters else {}
+    before = run(runtime, chat, sources=sources, **kw)
     with trials.local_override(agent_dir / "memory.md", cand):
-        after = run(runtime, chat, sources=sources)
+        after = run(runtime, chat, sources=sources, **kw)
     record = status(agent_dir)
     record["trial"] = {"time": time.time(), "before": _score(before), "after": _score(after),
                        "items": [{"question": x["question"], "before": y["score"], "after": x["score"]}

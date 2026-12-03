@@ -13,8 +13,8 @@ waiting for. The framework's one rule: no part of the system believes what anoth
 claim of work started, a question asked, a file delivered or a check passed is a record the runtime wrote and can
 read back, or it did not happen.
 
-It is the code behind a working system: four agents, six weeks of daily use, nearly 1,000 offline tests. The design and the
-failures that produced it are in the white paper: [docs/WHITEPAPER.md](docs/WHITEPAPER.md).
+It is the code behind a working system: four agents, six weeks of daily use, over 1,000 offline and stateful invariant
+tests. The design and the failures that produced it are in the white paper: [docs/WHITEPAPER.md](docs/WHITEPAPER.md).
 
 ![One agent process and what surrounds it](docs/figures/fig1-machine.svg)
 
@@ -24,7 +24,7 @@ failures that produced it are in the white paper: [docs/WHITEPAPER.md](docs/WHIT
 
 ## Quickstart
 
-One agent, talking to you on Telegram, in about ten minutes. Windows, Python 3.12 or newer.
+One agent, talking to you on Telegram, in about ten minutes. Windows, Linux or macOS, Python 3.12 or newer.
 
 ```bat
 git clone https://github.com/Tonguso/tabularium.git
@@ -68,16 +68,18 @@ agent is in [examples/minimal](examples/minimal/README.md).
 
 ## What you get
 
-- **One turn, one record.** Every message becomes a turn whose reply is a declared envelope, and its claims
-  ("I started the job", "I answered your three messages") are checked against the task and inbox records before
-  anything is sent. A promise with no job behind it goes back to the model.
+- **One turn, one record, proof-carrying citations.** Every message becomes a turn whose reply is a declared envelope,
+  and its claims ("I started the job", "I answered your three messages", `citations: [{claim, tool, quote}]`) are checked
+  in Python against the task, inbox and `actions/*.json` tool receipts before anything is sent. A promise with no job
+  behind it or a novel source figure with an unbacked quote goes back to the model with zero extra LLM judge calls.
 - **Durable everything.** Questions to you, confirmations of risky actions, outgoing messages, task state, tool
-  receipts and requirements live in SQLite and files. A crash, a restart or an answer that arrives hours later loses
-  nothing.
-- **Background work with proof.** Long jobs run in isolated worker pools (including detached Git worktrees for
-  engineering edits) with checkpoints, numbered requirements and declared checks that run on the delivered bytes and
-  reject vacuous `exit 0` scripts against a zero-byte shadow file. "Finished" is derived from the records, never
-  declared.
+  receipts and requirements live in SQLite (`WAL` + `BEGIN IMMEDIATE` write transactions) and files. A crash, a restart
+  or an answer that arrives hours later loses nothing.
+- **Background work with proof and OS sandboxing.** Long jobs run in isolated worker pools (bounded by OS leases and
+  heartbeats rather than arbitrary wall-clock deadlines, with detached Git worktrees for engineering edits and Linux
+  `bwrap` / macOS `sandbox-exec` kernel write sandboxing when available), checkpoints, numbered requirements and declared
+  checks that run on the delivered bytes and reject vacuous `exit 0` scripts against a zero-byte shadow file. "Finished"
+  is derived from the records, never declared.
 - **Delegation by contract.** A coordinator briefs another agent in-process with numbered obligations, steers or stages
   multi-step pipelines (`steer`, `resume`, `inputs_from`) without rework penalties, and accepts delivery from the checks
   rather than the report (with a cross-provider adversarial disprover check when reviewing work from its own model
@@ -89,14 +91,17 @@ agent is in [examples/minimal](examples/minimal/README.md).
   for the same rule in the agent's other skills; it never lengthens a method. Your verdict from the dashboard settles at
   once, and an approved edit is counted helped or hurt on later tasks.
 - **Memory that is tested.** One readable memory file per agent (pinned to the conversation seed so multi-turn prompt
-  caches stay warm), writes that must quote you, hybrid `FTS5` BM25 + bilingual concept + `float32` vector RRF search,
-  bi-temporal shared work facts across non-private roles, a weekly exam, a weekly review that reads every sourced fact
-  against what you said later, and tidy-ups applied only after the exam passes on both versions.
-- **Operations like software.** A supervisor, isolated self-tests, per-task traces, a regression benchmark, live SSE
-  dashboard updates (`/api/stream`), and a weekly scorecard of the numbers a change is judged by: how often you
-  corrected an agent, tokens per turn, how often you were asked, and what delegation cost. Releases go only onto tested,
-  committed code on which each agent has answered one real turn; a release pauses running workers at their next safe
-  point and resumes them on the new build. The dashboard switches an agent's model in one click.
+  caches stay warm), writes that must quote you (`preference`, `decision`, `domain_fact`) and reject credentials, hybrid
+  `FTS5` BM25 + bilingual concept + `float32` vector RRF search, bi-temporal shared work facts across non-private roles,
+  `consolidation` (`read_memory` only) and `recall` memory exams, a weekly review that reads every sourced fact against
+  what you said later, and tidy-ups applied only after the consolidation exam passes on both versions.
+- **Operations like software.** A supervisor, isolated self-tests, per-task traces, `Tabularium-Bench` (`--bench`) with
+  per-rail causal ablation (`--ablate <rail>`) and paired bootstrap 95% confidence intervals, isolated correction
+  replays over historical `actions/*.json` receipts, live SSE dashboard updates (`/api/stream`), and a weekly scorecard
+  of the numbers a change is judged by: how often you corrected an agent, tokens per turn, how often you were asked, and
+  what delegation cost. Releases go only onto tested, committed code on which each agent has answered one real turn; a
+  release pauses running workers at their next safe point and resumes them on the new build. The dashboard switches an
+  agent's model in one click.
 
 - **A request carries what it needs.** Tools used often are sent in full and run concurrently when side-effect-free; the
   rest are one line each and arrive with their full instructions the first time an agent reaches for one, alongside AST
@@ -181,8 +186,8 @@ The code is one package, `src/tabularium/`; an installation's agents and records
 
 | Path | What it is |
 |---|---|
-| `core/` | The runtime: engine (concurrent turn loop), `agent_app` (tools and handlers), reply envelope, `@eN` browser tools, roster, logging |
-| `records/` | The task store (`background_runtime`), lifecycle table, decisions, requirements and proof, isolated worktrees, outbox, receipts |
+| `core/` | The runtime: engine, `agent_app`, proof-carrying reply envelope, cross-platform `execution_host`, causal ablation `policy`, `@eN` browser tools, roster |
+| `records/` | The task store (`background_runtime`), unified WAL `sqlite_db`, lifecycle table, decisions, requirements and proof, isolated worktrees, outbox, receipts |
 | `channels/` | Telegram with the owner gate; the dashboard's message channel; the local wake-word voice bridge |
 | `models/` | Provider routing, prompt-cached Anthropic/OpenAI/Gemini API & subscription routes, usage accounting |
 | `tools/` | Web search, page reading, AST `code_intel` (`code_outline`, `code_references`), SEC filings, desktop, spreadsheets, video, knowledge archive |
@@ -205,18 +210,22 @@ under `dashboard/`.
 
 ## Reproducing the evaluation
 
-The benchmark is the versioned case set in `src/tabularium/learning/benchmark_cases.json` (each case carries its
-version and the provenance of its expected values; see `docs/evaluation.md`). To run it:
+The baseline benchmark is the versioned case set in `src/tabularium/learning/benchmark_cases.json`, and
+`Tabularium-Bench` is the twelve-case multi-category suite in `src/tabularium/learning/tabularium_bench.json` (each case
+carries its version and the provenance of its expected values; see `docs/evaluation.md`). To run them:
 
 ```
-tabularium eval coordinator --k 1          # one pass, a first baseline
-tabularium eval coordinator --k 3          # three passes, for reliability
+tabularium eval coordinator --k 1                                  # one pass on baseline cases
+tabularium eval coordinator --k 3                                  # three passes, for reliability
+tabularium eval coordinator --bench --k 3                          # 12-case Tabularium-Bench suite
+tabularium eval coordinator --bench --k 3 --ablate no-citation-gate # controlled causal ablation arm
 ```
 
 Results are written to `<home>/<agent>/evals/<timestamp>.json`, one file per run, with every requirement's verdict,
-the artifact bytes checked (path and SHA-256), the release the agent ran, the model routes and the token accounting.
-Two runs are comparable only when they share the case set, the oracle, the evaluator version and `--k`; the
-comparison code refuses anything else.
+the artifact bytes checked (path and SHA-256), the active `RuntimePolicy` ablation flags, the release the agent ran,
+the model routes and the token accounting. `regression.compare()` reports paired bootstrap 95% confidence intervals
+(`paired_bootstrap_ci`) across matched cases. Two runs are comparable only when they share the case set, the oracle, the
+evaluator version and `--k`; the comparison code refuses anything else.
 
 `requirements.lock` is the exact environment of the runs reported in `docs/`, frozen with `pip freeze`
 (`pyproject.toml` states minimums; the lock reproduces a run). Model outputs are not deterministic and the
@@ -228,10 +237,12 @@ To cite the software, see `CITATION.cff`.
 
 ## Status
 
-Version 0.6. It runs daily, and it is not yet a drop-in product:
+Version 0.7. It runs daily, and it is not yet a drop-in product:
 
-- Windows first. The supervisor's process adoption, Job Object subprocess containment and the desktop tool assume
-  Windows; the engine, Telegram, SQLite and the command-line entry point do not. Cross-platform support is open work.
+- Cross-platform core, Windows desktop optional. The engine, supervisor, SQLite WAL stores, OS file leases and
+  `ExecutionHost` run across Windows, Linux and macOS (with Linux `bwrap` and macOS `sandbox-exec` worker write
+  sandboxing when installed); GUI desktop automation (`tools/desktop.py`) and Windows DPAPI ChatGPT cookie reading
+  remain Windows-specific optional features.
 - Subscription model routes (Claude Code, the ChatGPT desktop app, Gemini CLI) depend on those clients being installed
   and signed in; the paid APIs are the fallback.
 - The package names nobody: `roster.json` and `agent.toml` define your owner name, agent names, personas and specialist

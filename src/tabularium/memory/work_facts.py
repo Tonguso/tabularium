@@ -32,8 +32,8 @@ def store_path(workspace_root) -> Path:
 def _connect(workspace_root):
     path = store_path(workspace_root)
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=20)
-    db.row_factory = sqlite3.Row
+    from tabularium.records import sqlite_db
+    db = sqlite_db.connect(path, timeout=30)
     with db:
         db.execute(
             """CREATE TABLE IF NOT EXISTS work_facts(

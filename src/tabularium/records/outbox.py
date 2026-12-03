@@ -90,9 +90,8 @@ class Outbox:
             db.close()
 
     def _db(self):
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
-        return db
+        from tabularium.records import sqlite_db
+        return sqlite_db.connect(self.path, timeout=30)
 
     def put(self, chat, chunks, reply_to=None, decision=0, channel='telegram', original=None, job=None, buttons=False):
         """Queue the chunks of one message, then try to deliver this chat's queue now. Returns the Telegram ids of

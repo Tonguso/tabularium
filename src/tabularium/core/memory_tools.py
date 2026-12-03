@@ -146,13 +146,13 @@ class MemoryTools:
             if not content.strip():
                 return "A note needs content."
             return append_unique(self.MEMORY_FILE, f"- {datetime.now().strftime('%Y-%m-%d')} (unsourced note): {content.strip()}")
-        if kind in ("user_preference", "user_decision", "assistant_proposal", "observation", "inference"):
+        if kind in ("user_preference", "user_decision", "domain_fact", "assistant_proposal", "observation", "inference"):
             try:
                 self._recall.ingest_saved(chat_id)
                 return record_fact(self.MEMORY_FILE, self._recall, chat_id, content, kind, source, quote, valid_from, valid_to, supersedes)
             except (ValueError, OSError) as exc:
                 return "Fact not saved: " + str(exc)
-        return ("remember needs kind: user_decision, user_preference, assistant_proposal, observation, inference (sourced), "
+        return ("remember needs kind: user_decision, user_preference, domain_fact, assistant_proposal, observation, inference (sourced), "
                 "note (unsourced), or thread; or old+new for a correction.")
 
     def tool_work_thread(self, name: str, state: str = "", done: bool = False,

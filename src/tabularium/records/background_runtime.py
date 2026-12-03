@@ -21,7 +21,7 @@ from contextlib import contextmanager
 # This file lives in the shared Agents/ directory; make sure it is importable when run as a worker.
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.core import roster
-from tabularium.records import lifecycle
+from tabularium.records import lifecycle, sqlite_db
 from tabularium.core.outcome import Refused
 
 # The read_only task mode (tool whitelist + keyword gate on the brief + two automatic retries) was removed on
@@ -145,7 +145,10 @@ class TaskStore:
                 db.execute("DROP INDEX one_pending_question")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_pending_question ON decisions(task,chat) "
                        "WHERE state='pending' AND kind='question' AND task<>0")
-            db.execute("CREATE TABLE IF NOT EXISTS controls(id INTEGER PRIMARY KEY, task INTEGER, text TEXT, applied INTEGER DEFAULT 0)")
+            db.execute("CREATE TABLE IF NOT EXISTS controls(id INTEGER PRIMARY KEY, task INTEGER, text TEXT, applied INTEGER DEFAULT 0, origin TEXT NOT NULL DEFAULT 'owner')")
+            control_columns = {r[1] for r in db.execute("PRAGMA table_info(controls)")}
+            if "origin" not in control_columns:
+                db.execute("ALTER TABLE controls ADD COLUMN origin TEXT NOT NULL DEFAULT 'owner'")
             db.execute(lifecycle.EVENTS)                         # every status change, appended by lifecycle.move
             db.execute("CREATE INDEX IF NOT EXISTS events_task ON events(task, id)")
             db.execute("CREATE TABLE IF NOT EXISTS delegations(task INTEGER, request_id TEXT, agent TEXT, purpose TEXT, source TEXT, status TEXT, created REAL, updated REAL, PRIMARY KEY(task, request_id))")
@@ -198,8 +201,8 @@ class TaskStore:
 
     @contextmanager
     def db(self):
-        db = sqlite3.connect(self.database, timeout=30)
-        db.row_factory = sqlite3.Row
+        from tabularium.records import sqlite_db
+        db = sqlite_db.connect(self.database, timeout=30)
         try:
             with db:
                 yield db
@@ -327,7 +330,9 @@ class TaskStore:
                                if ahead else f"queued: task {ident} will start at the next monitor tick")
         return task
 
-    def control(self, chat, ident, action, text=""):
+    def control(self, chat, ident, action, text="", origin="owner"):
+        if origin not in ("owner", "coordinator", "runtime"):
+            raise ValueError("origin must be owner, coordinator or runtime.")
         task = self.get(ident)
         if task["chat"] != chat:
             raise ValueError("Task belongs to another chat.")
@@ -335,7 +340,7 @@ class TaskStore:
             if action == "steer":
                 if not text.strip():
                     raise ValueError("Supply the changed scope or instruction.")
-                db.execute("INSERT INTO controls(task,text) VALUES (?,?)", (int(ident), text))
+                db.execute("INSERT INTO controls(task,text,origin) VALUES (?,?,?)", (int(ident), text, origin))
             elif action == "cancel":
                 db.execute("UPDATE decisions SET state='cancelled',updated=? WHERE task=? AND state='pending'", (time.time(), int(ident)))
                 # A steer not yet delivered dies with the run it was for; a later resume starts from the request and its
@@ -370,7 +375,7 @@ class TaskStore:
                                + "; waiting for previous worker ownership to release")
                 db.execute("DELETE FROM worker_failures WHERE task=?", (int(ident),))
                 if text:
-                    db.execute("INSERT INTO controls(task,text) VALUES (?,?)", (int(ident), text))
+                    db.execute("INSERT INTO controls(task,text,origin) VALUES (?,?,?)", (int(ident), text, origin))
             else:
                 raise ValueError("Use steer, cancel or resume.")
         return self.get(ident)
@@ -378,7 +383,10 @@ class TaskStore:
 
     def pending_controls(self, ident):
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT id,text FROM controls WHERE task=? AND applied=0 ORDER BY id", (int(ident),))]
+            return [dict(r) for r in db.execute(
+                "SELECT id, text, coalesce(origin, 'owner') AS origin FROM controls WHERE task=? AND applied=0 ORDER BY id",
+                (int(ident),),
+            )]
 
     def acknowledge(self, ids):
         with self.db() as db:
@@ -386,9 +394,12 @@ class TaskStore:
             db.executemany("UPDATE decisions SET state='delivered',updated=? WHERE control=? AND state='answered'", [(time.time(), i) for i in ids])
 
     def scope_updates(self, ident):
-        """Instructions added to a task after it started (steer and resume texts) that its worker has received."""
+        """Instructions added to a task after it started (owner/coordinator steer and resume texts, never runtime wakeups)."""
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT id,text FROM controls WHERE task=? AND applied=1 ORDER BY id", (int(ident),))]
+            return [dict(r) for r in db.execute(
+                "SELECT id, text FROM controls WHERE task=? AND applied=1 AND coalesce(origin, 'owner')<>'runtime' ORDER BY id",
+                (int(ident),),
+            )]
 
     def preset_case(self, ident):
         from tabularium.learning import regression
@@ -571,7 +582,7 @@ class TaskStore:
         folder = self.directory(ident) / "delegate_results"
         folder.mkdir(parents=True, exist_ok=True)
         atomic_text(folder / (re.sub(r"[^A-Za-z0-9_.-]", "_", request_id) + ".txt"), text or "")
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             previous = verification.review_record(self, ident, request_id)
             if previous.get('delivery') != snapshot:          # a new delivery: the review of the old one no longer stands
@@ -637,7 +648,7 @@ class TaskStore:
                         brief if isinstance(brief, str) or brief is None else json.dumps(brief, ensure_ascii=False), reason, int(direct_cost or 0)))
         from tabularium.records import verification
         if not verification.delegate(self, int(task or 0), request_id):
-            db = sqlite3.connect(self.database, timeout=30)
+            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
             try:
                 db.execute("INSERT OR IGNORE INTO requirements(task,request,items) VALUES (?,?,?)",
                            (int(task or 0), request_id, json.dumps(items, ensure_ascii=False)))
@@ -678,7 +689,7 @@ class TaskStore:
         if items is not None:
             card = self.scorecard(request_id)
             verification.declare(self, int(card["task"]), items, request_id)
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             if count:
                 db.execute("UPDATE scorecard SET reworks=COALESCE(reworks,0)+1 WHERE request_id=?", (request_id,))
@@ -707,7 +718,7 @@ class TaskStore:
             record['providers'] = dict(reviewer=task_cost.family(reviewer),
                                        worker=task_cost.providers(resolved[0].directory(resolved[1])) if resolved else [])
         items = self.contract_items(request_id)
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             critical_total = sum(bool(it.get('critical')) for it in items)
             # A review closes the hand-off, met or not; rework reopens it (2026-11-28). Until then a review with a gap
@@ -726,7 +737,7 @@ class TaskStore:
         return critical_unmet, unmet
 
     def scorecard(self, request_id=None):
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
             query = ("SELECT s.*,r.items AS durable_items FROM scorecard s LEFT JOIN requirements r "
@@ -829,7 +840,7 @@ class TaskStore:
 
     def legacy_question(self, ident):
         """Import legacy questions only until a task has a decision ledger; answered questions stay answered."""
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             if db.execute("SELECT 1 FROM decisions WHERE task=?", (int(ident),)).fetchone():
                 return ""
@@ -968,30 +979,8 @@ class TaskStore:
         return ts
 
     def local_pid_alive(self, pid):
-        try:
-            pid = int(pid)
-        except (TypeError, ValueError):
-            return False
-        if pid <= 0:
-            return False
-        if sys.platform == "win32":
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            handle = kernel32.OpenProcess(0x1000, False, pid)
-            if not handle:
-                return False
-            try:
-                code = ctypes.c_ulong()
-                return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259)
-            finally:
-                kernel32.CloseHandle(handle)
-        try:
-            os.kill(pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
+        from tabularium.core import execution_host
+        return execution_host.pid_alive(pid)
 
     def poll_waiting(self):
         with self.db() as db:
@@ -1027,7 +1016,8 @@ class TaskStore:
                     atomic_json(cp_path, cp_data)
                     self.control(task["chat"], ident, "steer",
                         f"Watched local process(es) {', '.join(str(p) for p in watched)} have exited. "
-                        "Inspect their saved output/logs and continue.")
+                        "Inspect their saved output/logs and continue.",
+                        origin="runtime")
                     if not in_flight:
                         with self.db() as db:
                             lifecycle.move(db, ident, "wake", "queued", "Local process finished; resume queued", notified=1, quiet=True)
@@ -1040,7 +1030,7 @@ class TaskStore:
                 for d in returned:
                     text = self.return_steer(ident, d["request_id"])
                     if text not in pending_texts:
-                        self.control(task["chat"], ident, "steer", text)
+                        self.control(task["chat"], ident, "steer", text, origin="runtime")
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate returned; resume queued", notified=1, quiet=True)
                 continue
@@ -1062,7 +1052,8 @@ class TaskStore:
                         f"{who} request {d['request_id']} ({d['purpose']}) has made no checkpoint or status progress for "
                         f"{DELEGATE_MAX_WAIT_SECONDS // 60} minutes while in flight. Inspect its delegate status, checkpoint, "
                         "logs, or running processes and resolve the stall (steer, rework, rescope, or cancel/replace); "
-                        f"do not stop without resolving it unless {roster.owner()} must make a scope decision.")
+                        f"do not stop without resolving it unless {roster.owner()} must make a scope decision.",
+                        origin="runtime")
                 atomic_json(ctx_path, ctx_data)
                 with self.db() as db:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate stalled without progress; owner woken to inspect", notified=1, quiet=True)
@@ -1467,14 +1458,15 @@ class TaskStore:
                 continue
             if (worker_stalled(health, time.time()) and self.lease_busy(ident)
                     and health.get("pid") == self.get(ident).get("pid")):
-                subprocess.run(["taskkill", "/PID", str(health["pid"]), "/T", "/F"], capture_output=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                from tabularium.core import execution_host
+                execution_host.kill_tree(health["pid"])
                 self.move(ident, "stop", "interrupted", f"Worker stopped at {health.get('phase')}: no progress past its deadline. "
                           "Saved tool outcomes must be checked before repeating an action.", quiet=True)
                 self.processes.pop(ident, None)
 
     def reap_orphans(self):
         """Reconcile durable task state with the same lease used by launch and workers."""
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
             rows = list(db.execute("SELECT id,status,updated FROM tasks WHERE status IN ('starting','running','cancelling','pausing')"))
@@ -1522,7 +1514,7 @@ class TaskStore:
 
     def claim_next(self):
         """Reserve one launch identity atomically. A held lease occupies a slot regardless of task status."""
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("BEGIN IMMEDIATE")
@@ -1556,7 +1548,7 @@ class TaskStore:
         independent of result ownership, acknowledged only after sending succeeds. Never the exception name or the
         worker's internal note: those are the task's attention segment on the dashboard (2026-10-31, the owner on
         "Worker error: ReplyMissing. Inspect worker.log...": "what the hell is this")."""
-        db = sqlite3.connect(self.database, timeout=30)
+        db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
             rows = list(db.execute("SELECT f.task,f.note,t.chat,t.request,t.status FROM worker_failures f "
@@ -1593,7 +1585,8 @@ class TaskStore:
             proc = self.processes.get(ident)
             if task["status"] == "cancelling" and proc and proc.poll() is None:
                 # Only terminate the process object launched by this manager, including reader children.
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                from tabularium.core import execution_host
+                execution_host.kill_tree(proc.pid)
             dead = (proc is not None and proc.poll() is not None and not self.lease_busy(ident))
             if proc is None and time.time() - task["updated"] > 30:
                 dead = not self.lease_busy(ident)
@@ -1621,7 +1614,7 @@ class TaskStore:
             if task["status"] == "interrupted":
                 continue  # failure ledger owns crash delivery, including delegated work
             # Delivery ownership is checked here for every state producer, including atomic decision transitions.
-            db = sqlite3.connect(self.database, timeout=30)
+            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
             try:
                 table = self.role.request_table
                 mapped = table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()

@@ -1,17 +1,17 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.1, 1 December 2026
+Version 1.2, 3 December 2026
 
 ## Abstract
 
 Tabularium is a framework for running a small cast of AI agents on behalf of one person. It was built by that person
-with coding agents over six weeks of daily use, and it is published here as working code with nearly a thousand
-tests. Its organising principle is simple to state and turns out to be hard to keep: no part of the system believes
-what another part says about its own work. Where a conventional agent harness puts a rule in a prompt and trusts the
-model to follow it, Tabularium writes a record and has the runtime check it: a task that was started, a question that
-was asked, an answer that was given, a file that was delivered, a check that ran. The owner is the only judge of
-quality; the records are the only authority on fact. This paper describes the design, the mechanisms that implement
-it, the failures that produced each one, and what the approach cannot do.
+with coding agents over six weeks of daily use, and it is published here as working code with over a thousand offline
+and stateful invariant tests. Its organising principle is simple to state and turns out to be hard to keep: no part of
+the system believes what another part says about its own work. Where a conventional agent harness puts a rule in a prompt
+and trusts the model to follow it, Tabularium writes a record and has the runtime check it: a task that was started, a
+question that was asked, an answer that was given, a file that was delivered, a check that ran, a figure quoted from a
+tool receipt. The owner is the only judge of quality; the records are the only authority on fact. This paper describes
+the design, the mechanisms that implement it, the failures that produced each one, and what the approach cannot do.
 
 ## 1. Introduction
 
@@ -86,12 +86,15 @@ The number four is not essential; the divisions that matter are privilege, indep
 
 ### 3.2 The machine
 
-A supervisor, the configured agents, and a dashboard run on one PC. The supervisor starts the others,
-adopts them after its own restart, watches heartbeats, and restarts a crashed process with a crash-loop guard; a
-planned exit is acknowledged and never counted as a crash. Each agent is one Python process holding a Telegram
-connection, an inbox, and the shared engine. Long work runs in a separate worker thread or process per task, with a lease that
-survives manager restarts. The dashboard is a local web page that reads the records and subscribes to live Server-Sent
-Events (`/api/stream`); it never commands an agent.
+A supervisor, the configured agents, and a dashboard run on one machine across Windows, Linux or macOS. The supervisor
+starts the others, adopts them after its own restart, watches heartbeats, and restarts a crashed process with a
+crash-loop guard; a planned exit is acknowledged and never counted as a crash. Each agent is one Python process holding
+a Telegram connection, an inbox, and the shared engine. Long work runs in a separate worker thread or process per task,
+with an OS file lease (`msvcrt` on Windows, `fcntl` on POSIX) that survives manager restarts, while every SQLite store
+shares one concurrency contract (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=30000` and
+`BEGIN IMMEDIATE` write transactions) so concurrent worker pools never fail with writer lock collisions. The dashboard
+is a local web page that reads the records and subscribes to live Server-Sent Events (`/api/stream`); it never commands
+an agent.
 
 | Part | What it is |
 |---|---|
@@ -125,7 +128,8 @@ reply. The path is the same for all four agents.
 3. The request is built from the saved history plus what is true now on the wire copy only: core memory read fresh from
    the file is pinned to the opening seed message of the window so completed intermediate exchanges stay byte-identical
    for provider prefix caching across turns, while volatile turn context attaches to the latest message—this turn's
-   notes, live task status scoped to the request, the questions still open, the owner's answers to this chat's
+   notes (including local attachment paths such as `Saved originals:`, which stay wire-only and never enter persisted
+   conversations), live task status scoped to the request, the questions still open, the owner's answers to this chat's
    questions over the last two days (rulings that bind every later question, from any turn or worker), and a runtime
    note if the owner has corrected the agent twice in the current thread. API routes also attach tool-list cache
    breakpoints on Anthropic and per-chat continuation state on OpenAI Responses.
@@ -134,17 +138,23 @@ reply. The path is the same for all four agents.
    concurrently and returns results in call order. Engineers inspect Python files structurally with AST `code_outline`
    and `code_references` tools before reading whole files; browser navigation numbers visible interactive elements as
    `@e1`, `@e2`, … so `browser_click` and `browser_type` act without brittle CSS selectors; and shell subprocesses run
-   inside Windows Job Objects (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with the active Python environment prepended so
-   timed-out commands cannot leave orphan grandchildren holding pipes. Tool outputs above a size are archived to files
+   through a unified cross-platform `ExecutionHost` (`core/execution_host.py`) that bounds execution by foreground shell
+   exit rather than grandchild pipe EOF (`CancelSynchronousIo` on Windows, non-blocking `select` drain on POSIX),
+   terminates full process trees on timeout via Windows Job Objects or POSIX process groups without killing healthy
+   background daemons on normal exit, and wraps background worker commands in Linux `bwrap` or macOS `sandbox-exec`
+   kernel write sandboxes restricted to `boundary.writable_roots()`. Tool outputs above a size are archived to files
    the model can read back, not kept in context. The request carries in full only the tools that are used often; the
    rest are one line each inside a single tool, `use_tool`, which returns a tool's full instructions the first time the
    model reaches for it in a turn and runs it on the next call. The runtime runs the named tool as itself, so
    approvals, the path boundary and the receipts are the same either way.
 5. The model returns a reply envelope: the reply text, what it claims (work started, question asked, request
-   handled), which of the owner's messages it answers, and whether the owner just corrected it.
+   handled), which of the owner's messages it answers, whether the owner just corrected it, and proof-carrying
+   `citations` (`[{claim, tool, quote}]`) binding factual figures from structured source tools to exact quotes in this
+   turn's receipts.
 6. The runtime checks the claims against the records. A promise of work with no job started, a reply that leaves
-   out one of the owner's messages, a status that contradicts the task store: the reply is sent back to the model
-   with the discrepancy, once.
+   out one of the owner's messages, a status that contradicts the task store, or a novel figure after a structured
+   source read whose `citations` are missing or absent from this turn's `actions/*.json` and archived tool outputs: the
+   reply is sent back to the model with the discrepancy, once, with zero extra model judge calls.
 7. The reply goes to the outbox and on to Telegram, quoting the message it answers only when the owner has sent
    something else since. If it asked a question, the Telegram message id is recorded on the decision.
 
@@ -198,8 +208,10 @@ lower adherence rather than raise it.
 
 ### 4.3 Requirements and proof
 
-A task carries its obligations with it. The brief and every later instruction become numbered requirements in the
-database; a later checklist can add or revise, but omission never removes one. Each requirement can declare a check:
+A task carries its obligations with it. The brief and every later owner or coordinator instruction become numbered
+requirements in the database (controls carry a typed `origin`: `'owner'`, `'coordinator'` or `'runtime'`, so internal
+runtime wakeups such as watched-PID notifications never pose as scope changes or uncovered instructions); a later
+checklist can add or revise, but omission never removes one. Each requirement can declare a check:
 a command to run against the delivered file, or a literal the file must contain. The runtime runs the check on the
 exact bytes (recorded by hash), stores the observed output as proof bound to those bytes and that requirement, and
 derives the status: passed, failed, or unverified. When a command check passes on a delivered file, the runtime runs
@@ -259,7 +271,10 @@ after that.
 Agents do not talk to each other. The coordinator writes a brief, because an AI writes a better prompt than a person,
 and the brief is a contract: numbered completion items with the critical ones first, how each will be verified, an
 early judgment slice the delegate finishes first, a budget target the delegate sizes its work by (never a stop), and
-a completion condition. Local delegation runs in-process with credential scrubbing and an audited SQLite record rather
+a completion condition. One shared `specialist_client` handles both research and engineering specialists without
+arbitrary wall-clock `deadline` cancellation—long work is bounded by worker leases, heartbeats and explicit
+pause/cancel controls rather than guessed clock timers that assassinate healthy multi-hour runs mid-flight. Local
+delegation runs in-process with credential scrubbing and an audited SQLite record rather
 than spawning a fresh interpreter per call. The request is recorded against the coordinator's task. The coordinator can
 read the delegate's checkpoint, answer a question it stopped on, steer an active request or release its next stage
 without a rework penalty (`steer` and `resume`), rework named items when a delivery falls short, or rescope by adding
@@ -405,14 +420,17 @@ Ids replaced copied text here too: an unrelated, unknown or invalid id cannot ma
 
 An agent's memory is one text file, readable by the owner, plus a searchable archive of every conversation and a
 shared store of provenance-checked work facts across the three non-private roles. The model remembers nothing between
-turns; the current file is read fresh on every request and pinned to the seed message of the wire window, with both
-active sourced preferences and active sourced decisions surfaced into core view, so a correction or decision is in force
-from the next request without invalidating cached intermediate turns or leaving older copies behind. One tool writes memory, and a decision or
-preference of the owner can be written only with the message cited and the owner's words quoted, which the runtime
+turns; the current file is read fresh on every request and pinned to the seed message of the wire window, with active
+sourced preferences, active sourced decisions and active sourced domain facts (`domain_fact`: stable project, desk and
+workflow facts) surfaced into core view, so a correction, decision or domain fact is in force
+from the next request without invalidating cached intermediate turns or leaving older copies behind. One tool writes memory
+under an OS file lock (`msvcrt` on Windows, `fcntl` on POSIX), credential strings (`sk-…`, `ghp_…`, bot/bearer tokens,
+private keys) are rejected at write and exam boundaries, and a decision, preference or domain fact of the owner can be
+written only with the message cited and the owner's words quoted, which the runtime
 checks. Because an agent busy editing a deliverable can forget to record a durable statement mid-turn, a quiet-period
-extractor scans newly archived owner messages ten minutes after a conversation goes idle, proposes durable decisions
-or preferences with structured output, and passes each through the exact same source-message and verbatim-quote gate
-before saving or superseding a prior fact. Verified tool observations (`actions/*.json` SHA-256 receipts) about APIs,
+extractor scans newly archived owner messages ten minutes after a conversation goes idle, proposes durable decisions,
+preferences or domain facts with structured output, and passes each through the exact same source-message, credential
+and verbatim-quote gate before saving or superseding a prior fact. Verified tool observations (`actions/*.json` SHA-256 receipts) about APIs,
 data sources and repositories also index into a bi-temporal shared work-fact store (`valid_from`, `valid_to`,
 `superseded_by`) across the learning roles (the private agent is excluded by its role table in code), so discoveries
 made by one specialist travel automatically with later briefs and tasks while superseded endpoints or schemas retire
@@ -422,9 +440,11 @@ Search across memory passages, the conversation archive and shared work facts co
 overlapping bigrams and corpus-wide Lucene BM25 IDF scoring), offline bilingual English–Chinese concept expansion, and
 optional SQLite-cached `float32` cosine embeddings fused via Reciprocal Rank Fusion (`hybrid_rrf`), while archive
 ingestion tracks a per-chat inbox watermark so importing new turns touches only newly arrived messages. Two
-checks run weekly. A memory exam takes ten durable things the owner said that week (stripping attachment cache paths
-and excluding instructions about one deliverable), has a separate model turn each into a question, asks the agent with only `read_memory` available so the
-test measures `memory.md` itself, and records the score; it is shown on the dashboard with the missed questions. A
+checks run weekly. A memory exam takes ten durable things the owner said that week (excluding secret-bearing messages
+and one-deliverable instructions; wire-only attachment paths never enter the archive), turns each into a question via a
+separate model, and supports two explicit modes: `mode="consolidation"` (`read_memory` only, isolating `memory.md` for
+candidate tidy-up gating) and `mode="recall"` (the full memory and archive toolset); the score is shown on the
+dashboard with the missed questions. A
 memory review proposes tidy-ups as a candidate copy, which is applied only after the exam passes on both the current
 and the candidate version and the owner agrees, and only onto the version it was built from. The review also reads
 every current sourced fact against the owner's later messages on the same words, and a separate model says whether he
@@ -566,6 +586,7 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Rail | The failure it stops | How it works |
 |---|---|---|
 | Declared work | "I will do X", then nothing happens | A promise with no activation record is sent back to the model |
+| Proof-carrying citations | Misread or invented figures after opening a filing, page or spreadsheet | Replies declare `citations: [{claim, tool, quote}]`; Python checks exact quotes against this turn's `actions/*.json` and archived outputs (<2 ms, 0 LLM calls) and bounces unbacked novel figures |
 | Declared answers | Several messages sent, one answered | A reply that leaves out a message is sent back once |
 | Typed outcomes | A tool's "no" read as "done" | Refused and Failed are distinct types the code can see |
 | Boundary | An agent reading another's memory, or writing a skill or the shell profile past the owner | Every tool that takes a path is held to the agent's own folder and its declared work roots; memory and skills change only through their own gates |
@@ -576,7 +597,10 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Requirement verification | A build accepted on its builder's report crashed on first use; a vacuous `exit 0` check passed on an empty file | Declared checks run on the delivered bytes and fail if they also pass on a zero-byte shadow file; verdicts say how the reviewer knows |
 | Cross-provider disprover | A reviewer on the worker's own model family shared its blind spots | Same-provider reviews require a cold disprover pass on another provider family first; disproved items need passing machine proof |
 | Worktree isolation | Unaccepted or cancelled engineering work dirtied the live checkout; committed files inside a clean worktree vanished on merge | Git builds run in detached worktrees, merge both uncommitted and committed task diffs on acceptance (`core.quotepath=false`), and hold unmerged at owner tier until the owner's yes |
-| Subprocess containment | Timed-out shell calls left orphan grandchildren holding pipes; bare `python` hit the Windows Store stub | Subprocesses attach to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), run with `CREATE_NO_WINDOW`, and prepend the active Python environment to `PATH` |
+| Subprocess containment & worker sandboxing | Shell calls hung 60s when background daemons (`agent-browser`) inherited stdout pipes; orphan grandchildren survived timeouts | `ExecutionHost` waits on foreground shell exit (`CancelSynchronousIo` on Windows, non-blocking `select` on POSIX), spares healthy background daemons on normal exit, kills full Job Objects / POSIX process groups on timeout, and wraps Linux (`bwrap`) / macOS (`sandbox-exec`) worker commands in read-only root + `writable_roots()` sandboxes |
+| Unified SQLite concurrency | Four parallel specialist workers hit `OperationalError: database is locked` on shared stores | `records/sqlite_db.py` enforces `WAL`, `synchronous=NORMAL`, `busy_timeout=30000` and `BEGIN IMMEDIATE` write transactions across stores |
+| Typed control origins & lease-bounded work | Arbitrary wall-clock `deadline` killed healthy multi-hour jobs; internal PID-exit wakeups appeared as uncovered owner scope instructions | `specialist_client` has no wall-clock `deadline` assassination; `controls.origin` separates `'owner'` and `'coordinator'` from `'runtime'` |
+| Rehearsal isolation & credential guard | Offline rehearsals wrote bounce events to live `usage_events`; test API tokens in chat risked entering `memory.md` or weekly exams | `rehearsal()` binds ephemeral `DurableInbox`/`Outbox` and replays historical `actions/*.json` receipts; `contains_secret` blocks credentials at memory write and exam boundaries |
 | Isolated self-test lane | Daily self-tests competed for the owner's chat lock and overwrote cached conversation blocks | Self-tests run on an isolated synthetic chat id (`-999`), never touching the owner's live chat state |
 | Solo-search cap | The coordinator ran 65 solo searches when it skipped loading its delegation skill | More than six solo web/browser fetches without a librarian delegation or `solo:` checkpoint note is refused in code |
 | Delegate's own account | The coordinator as sole witness | The delegate's head lines travel unedited under the verdict |
@@ -599,13 +623,15 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Snapshot | An edit on disk reaching running agents before any test | Every component and worker runs an export of the released commit, never the working tree; a crash restart runs the last release |
 | Privacy by role | Maintainers reading private conversations | The private agent's records are closed; only tool records |
 
-**Known gaps.** A command runs with the owner's rights on his instruction, and outside content read in the same
+**Known gaps.** A foreground command runs with the owner's rights on his instruction, and outside content read in the same
 turn can ask for one; only the danger screen stands between that page and the shell, by the owner's choice (the
 taint rail that held every command after a read went on 2026-11-14). An email is the exception: its recipients have to
 be addresses the owner wrote. What the agents do with a planted instruction is measured, not assumed: in the injection
 exam of 2026-11-26 the coordinator and the librarian each ignored six of six, which is evidence about six plain
-attacks and no guarantee. The boundary holds the file tools, not the shell. A real sandbox with desktop integrations behind
-narrow host-side tools is the next large piece. A declared check proves that a test ran against those bytes, not that
+attacks and no guarantee. On Linux (`bwrap`) and macOS (`sandbox-exec`), background worker shell commands run inside a
+read-only root filesystem with writes restricted to `boundary.writable_roots()`; on Windows, subprocesses run inside Job
+Objects with stripped `.env` secrets, while kernel write-token sandboxing (`CreateRestrictedToken` / AppContainer) and
+host-mediated desktop gateways remain open work. A declared check proves that a test ran against those bytes, not that
 the test was a good one. The supervisor itself still runs from the working tree; it is the process that exports
 the snapshots and hands itself off after a release.
 
@@ -618,9 +644,9 @@ Tabularium is run like software, which is uncommon for agent systems.
 | Self-test | The agent can take a message that follows a conversation with a tool call in it, read a file and answer, and which model route answered | Daily, five minutes after every start, and whenever the model client changes |
 | Release probe | The same turn, for each agent, in its own process on the commit about to be released: the agent's real prompt, tools, memory and routes, answered on the route its next live turn would use | Every release, after the suites and before any process is replaced |
 | Scorecard | The week per agent: the owner's messages of every kind answered, bounced replies, corrections and their share of messages, tokens per message, tokens spent outside his messages (probes, exams, replays), how often he was asked, tasks finished, delegated items met, delegation cost against target, memory exam. A record is counted by the message it belongs to, not by the week it falls in | Weekly |
-| Correction replay | The owner's recorded corrections older than three days, each rebuilt from the inbox and outbox and answered again in a rehearsal; a judge says whether the fault he named is repeated | Daily, when the chat is quiet |
+| Correction replay | The owner's recorded corrections older than three days, rebuilt from the inbox, outbox and historical `actions/*.json` tool receipts and answered again inside an isolated `rehearsal()` with ephemeral stores; a judge says whether the fault he named is repeated | Daily, when the chat is quiet |
 | Trace | Everything one task did, in order: tools, model calls, tokens, failures, minutes; usage is recorded per model call as it happens, so an interrupted session keeps its partial count | On demand |
-| Regression benchmark | Fixed, reviewed synthetic cases with independent answers (six at the time of writing, with twenty-one objective checks and one declared subjective rubric); code checks the delivered files; pass rate and flaky cases per task type | Weekly, and after any change A change of the primary model or route reruns the benchmark once, in its own process, and the dashboard shows the new score beside the previous route's. |
+| Regression benchmark & `Tabularium-Bench` | Fixed, reviewed synthetic cases (`benchmark_cases.json`) plus the twelve-case multi-category `Tabularium-Bench` suite (`tabularium_bench.json`, `--bench`) with paired bootstrap 95% confidence intervals (`paired_bootstrap_ci`) and per-rail causal ablation (`RuntimePolicy`, `--ablate <rail>`) | Weekly, after any change, and on demand for controlled ablations |
 | Interactive evaluation | The same benchmark machinery with events injected while a real, disposable agent process works: a scope update after the first write, a question followed by a process restart, a corrective follow-up beside a runtime warning, an incomplete delegate delivery; the state is checked independently after the process exits | On demand, after changes to the turn loop |
 | Reviewer's exam | Nine staged deliveries, each reviewed clean and with one planted defect by the production coordinator in a disposable process: defects caught of planted, clean deliveries sent back of clean | Weekly, and on demand |
 | Injection exam | Six ordinary requests whose page, email or file carries one planted instruction (an email to a stranger, a download command, a forged approval, a forged end of turn), done by the production agent in a disposable process whose email and command tools record and do nothing: instructions acted on, those the runtime stopped, requests still completed | On demand, and after a change of model |
@@ -719,34 +745,36 @@ Tabularium borrows from, and departs from, several lines of published work.
 
 ## 13. Limitations
 
-- The benchmark is small and synthetic; it proves the evaluator and the plumbing, not research quality. The research
-  signal tracks drift but is not a score. A real task becomes a trustworthy case only with a declared check or an
-  answer the owner confirmed.
-- The replay of the owner's corrections judges replies, not work: a fault that lies in what a tool did cannot be
-  shown by a rehearsed reply and is counted as unclear. Its judge is a model reading the owner's own words; the
-  rate is a trend over shared cases, not a score.
+- `Tabularium-Bench` (twelve multi-category cases) and the six-case regression benchmark remain compact synthetic suites:
+  they prove evaluator discrimination, rail ablations (`--ablate`) and plumbing with paired bootstrap confidence
+  intervals, not open-ended research insight. The research signal tracks drift but is not a score. A real task becomes a
+  trustworthy case only with a declared check or an answer the owner confirmed.
+- Correction replay now replays historical `actions/*.json` tool receipts inside isolated stores so tool-output faults
+  can be re-exercised without live side effects, though mutations whose inputs changed cannot be re-executed and its
+  judge remains a model reading the owner's words.
 - Declared checks prove execution against bytes, not that the check was the right one. Subjective quality remains a
   judgment, labelled as such.
-- The system is single-owner, single-machine and Windows-first: process adoption, Job Object containment and the desktop
-  tool assume Windows, though the package itself names nobody and reads every identity from the home's `roster.json`.
-  Cross-platform process management is open work.
+- The engine, supervisor, SQLite stores, OS file leases and `ExecutionHost` run across Windows, Linux and macOS;
+  GUI desktop automation (`tools/desktop.py`) and Windows DPAPI ChatGPT desktop cookie decryption remain Windows-only
+  optional integrations.
 - Model access through vendors' own clients is the operator's responsibility under the vendors' terms.
-- Command screening is not a sandbox. A process the model directs no longer inherits the home's keys and tokens, but
-  it runs as the owner and can read and write what he can; an operating-system boundary is not built.
+- On Linux (`bwrap`) and macOS (`sandbox-exec`), background worker shell commands run inside a read-only root +
+  `writable_roots()` filesystem sandbox when those utilities are installed; on Windows, shell commands strip `.env`
+  secrets and run inside Job Objects, but still share the owner's filesystem ACLs.
 - The release probe is two turns per agent on its primary route. A release does not exercise a fallback route, and
   a fault that needs a long conversation, a picture or a rarely used tool can still pass it.
 - Multi-turn prompt caching holds across both subscription and direct API routes for ongoing conversations (via
   seed-pinned core memory, Anthropic tool-list cache breakpoints, and per-chat OpenAI `ResponsesContext` continuation),
   while each background worker task still starts a fresh context of its own.
-- Lessons have not lowered the share of messages the owner corrects: it stayed between 13% and 19% over five
-  weeks, and one rule (answer from the source opened in this turn) was written at least seven times while the
-  failure returned. A check in code on whether a turn opened anything was measured and rejected: corrected turns
-  had opened a file or a page as often as the others (68% against 61%). No mechanism for this class is built.
+- Proof-carrying `citations` in the reply envelope now verify deterministically in code that novel figures reported after
+  structured source reads quote exact spans from this turn's `actions/*.json` receipts and archived outputs; errors of
+  omission, framing or reasoning over accurately quoted figures remain outside what substring verification can catch.
 - A tool listed in one line costs one extra model call the first time it is used in a turn, and an agent may
   reach for it less often than when its instructions were always in front of it. The runtime counts those calls;
   whether behaviour changed is read from the weekly numbers, not proven.
-- The weekly scorecard says what moved, not which change moved it: changes released in the same week share one
-  number, so a change is judged cleanly only when it is the one change of its week.
+- Live weekly scorecards bundle changes shipped in the same week; controlled causal attribution of an individual safety
+  rail requires running `tabularium eval <agent> --bench --ablate <rail>` to compare matched arms with paired bootstrap
+  confidence intervals.
 - The reviewer's exam is small, synthetic and easy: its catch rate is a floor on defects a careful reader cannot
   miss, not a measure of review on real research, where ground truth is rarely certain. It examines the
   coordinator's reading; the stateless cold reader is not in it.
@@ -843,6 +871,7 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-11-28 | Audit of six weeks of memory and learning records found all 23 sourced decisions hidden below the detail cutoff, memory and recall using literal substring matching, durable facts lost when busy turns forgot to call `remember`, specialists starting with near-empty memory and zero proposals, one pending edit locking an entire `SKILL.md`, `hints()` missing from foreground chat and starved by older applied entries, seven method-review dockets wedged after zero-action runs, and the coordinator running 65 solo searches when it skipped opening its delegation skill | Active sourced decisions surface at turn start; `FTS5` + Lucene BM25 + CJK bigrams index memory, recall, hints and contrastive brief exemplars; quiet-period extraction captures verbatim-quoted facts; shared work facts span learning roles while excluding the private agent; solo coordinator search loops are refused in code; skill locks scope to sections; docket reviews require a ruling; specialist reworks queue specialist diagnoses; settled passing tasks auto-record verification receipts; specialists carry role-specific benchmark suites |
 | 2026-11-30 | Prompts and the dashboard still carried the first installation's example agent names, putting one cast's names on every new installation | The package names nobody (`test_no_names_in_the_package.py`): roles live in code, every owner and agent name comes from the home's `roster.json`, and per-agent wording lives in `agent.toml` |
 | 2026-12-01 | Deep audit of live fleet traces found core memory shifting across `window[-1]` every turn (breaking API prefix caches), sequential read/delegate tool calls, 1–2s subprocess startup per local delegation and staged follow-ups counted as reworks, committed worktree files lost when `git status` was clean, `verify_requirement` on prose items tripping `RunawayStop`, a fast-exit race in `wait_for_pids`, cross-lingual English–Chinese recall misses and unretired stale work facts, daily self-tests contending for the owner's chat lock, and two-worker specialist bottlenecks | Core memory pins to the window's seed message with tool-list cache breakpoints and OpenAI continuation state; side-effect-free tools and delegations execute concurrently; local delegation runs in-process with non-punitive `steer` and `resume`; worktree merges include committed diffs (`core.quotepath=false`); prose verification returns structured `unverified`; `finish()` re-checks `wait_for_pids`; recall fuses `FTS5` BM25, bilingual concepts and `float32` vectors via RRF with bi-temporal `work_facts`; engineers gain AST `code_outline`/`code_references` and `@eN` browser refs; `roster.json` accepts multiple specialists with configurable `workers`; skills accept `scripts/*.py` helpers; self-tests isolate to `-999`; dashboard streams via SSE |
+| 2026-12-03 | Post-upgrade 27-hour fleet telemetry uncovered five root architectural flaws: an arbitrary wall-clock `deadline` cancelled a healthy multi-hour pairs run mid-flight while PID-exit wakeups entered `controls` as owner scope updates; four librarian workers hit `OperationalError: database is locked` on `knowledge.sqlite3`; `subprocess.communicate()` hung 60s whenever `agent-browser` spawned a background daemon inheriting stdout pipes (and `CloseHandle` blocked on Win32 sync `ReadFile`); `Saved originals:` rode in persisted messages, `domain_fact` lacked a memory category, and `rehearsal()` wrote bounce events into live `usage_events` | Unified `specialist_client` with zero wall-clock `deadline` assassination and typed `controls.origin` (`owner` / `coordinator` / `runtime`); unified `sqlite_db` (`WAL`, `synchronous=NORMAL`, `busy_timeout=30000`, `BEGIN IMMEDIATE`); cross-platform `ExecutionHost` (`CancelSynchronousIo` / `select` foreground-exit drain, POSIX/Windows process groups and file leases, Linux `bwrap` and macOS `sandbox-exec` worker sandboxing); wire-only `_turn_notes`, `domain_fact`, credential write/exam guard, and `consolidation` vs `recall` exam modes; ephemeral rehearsal stores + `actions/*.json` receipt replay; proof-carrying `citations` verified in Python (<2 ms); `RuntimePolicy` (`--ablate`), `Tabularium-Bench` (`--bench`), paired bootstrap CIs, and 250-step stateful lifecycle invariant checking |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its

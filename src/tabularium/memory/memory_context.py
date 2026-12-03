@@ -47,7 +47,8 @@ class WorkingMemory:
     @contextmanager
     def transaction(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(self.path, timeout=30)
+        from tabularium.records import sqlite_db
+        db = sqlite_db.connect(self.path, timeout=30, row_factory=None)
         try:
             with db:
                 db.execute('CREATE TABLE IF NOT EXISTS memory_state(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
@@ -170,7 +171,7 @@ def current_context(root, include_working=True):
     prefix=text.split(MARKER)[0] if MARKER in text else text.split('## Detail')[0]
     core=without_state(prefix,policy=True).strip()
     # Sourced facts below the detail marker are otherwise invisible at session start.
-    prefs, decisions = [], []
+    prefs, decisions, domain = [], [], []
     today=datetime.now().strftime('%Y-%m-%d')
     current=current_facts(text)
     for match in re.finditer(r'(?ms)^### Fact ([0-9a-f]+)\n```json\n(.*?)\n```',current):
@@ -184,8 +185,11 @@ def current_context(root, include_working=True):
             prefs.append(line)
         elif record.get('kind') == 'user_decision':
             decisions.append(line)
+        elif record.get('kind') == 'domain_fact':
+            domain.append(line)
     if prefs: core+='\n\n## Sourced preferences\n'+'\n'.join(prefs)
     if decisions: core+='\n\n## Sourced decisions\n'+'\n'.join(decisions)
+    if domain: core+='\n\n## Sourced domain facts\n'+'\n'.join(domain)
     return core + ('\n\n' + WorkingMemory(root).render() if include_working else '')
 
 def read_view(root):
@@ -206,7 +210,7 @@ def _memory_tool_schema():
      'description': 'Your one memory writer. Memory is for what you would want to know next time: what {owner} '
                     'decided and prefers, where a matter stands, what worked and what did not. You judge what is '
                     'worth keeping; the rules here are about how a record is made, not what to record. '
-                    'kind=user_decision|user_preference|assistant_proposal|observation|inference saves '
+                    'kind=user_decision|user_preference|domain_fact|assistant_proposal|observation|inference saves '
                     'a SOURCED fact: content + source (message:<archive id> from search_conversations, '
                     'or a saved task_state actions JSON path) + exact quote; the speaker and the quote '
                     'are checked, the truth is not; supersedes=<fact id> replaces a prior sourced fact '
@@ -232,6 +236,7 @@ def _memory_tool_schema():
                       'properties': {'kind': {'type': 'string',
                                               'enum': ['user_preference',
                                                        'user_decision',
+                                                       'domain_fact',
                                                        'assistant_proposal',
                                                        'observation',
                                                        'inference',

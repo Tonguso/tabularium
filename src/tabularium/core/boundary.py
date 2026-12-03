@@ -41,6 +41,28 @@ def refusal(agent, value, write=False):
                    f"never another agent's folder or the home's own files. Ask {roster.owner()} to add a work root in agent.toml if the work needs it.")
 
 
+def writable_roots(agent, extra_cwd=None) -> list[Path]:
+    """Resolved directories a worker process may write to under OS sandboxing (`execution_host.shell_argv`)."""
+    own = Path(agent.AGENT_DIR).resolve()
+    home = own.parent
+    roots = [own / sub for sub in ("task_state", "scratch", "reports", "attachments") if (own / sub).exists()]
+    if not roots:
+        roots = [own]
+    for raw in getattr(agent.config, "work_roots", ()):
+        try:
+            rp = Path(raw).resolve()
+            if rp != home and not rp.is_relative_to(home):
+                roots.append(rp)
+        except (OSError, ValueError):
+            continue
+    if extra_cwd:
+        try:
+            roots.append(Path(extra_cwd).resolve())
+        except (OSError, ValueError):
+            pass
+    return list(dict.fromkeys(roots))
+
+
 def check(agent, name, inputs):
     """The guard execute_tool runs for every tool: each path input checked, write tools checked as writes. A write by
     a coordinator's own background worker outside its folder is allowed and marked on the task (2026-11-15)."""

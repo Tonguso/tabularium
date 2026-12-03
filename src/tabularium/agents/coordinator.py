@@ -209,12 +209,14 @@ class CoordinatorApp(AgentApp):
             reviewer_family = self._task_cost.family(self.get_provider(chat_id))
             available = {"anthropic": bool(self.ANTHROPIC_API_KEY), "openai": bool(self.OPENAI_API_KEY), "gemini": bool(self.GEMINI_API_KEY)}
             alt_available = any(ok and fam not in worker_providers for fam, ok in available.items())
-            if worker_providers and reviewer_family in worker_providers and alt_available:
+            from tabularium.core import policy as _policy
+            pol = _policy.current(self)
+            if pol.verify_cross_provider and worker_providers and reviewer_family in worker_providers and alt_available:
                 if not rev_rec or (rev_rec.get("provider") and rev_rec.get("provider") in worker_providers):
                     return (f"This delivery was produced on {worker_providers}, the same provider family you are reviewing on ({reviewer_family}). "
                             f"Run a different provider disprover check first: specialist_review(role='delivery', delivery_id='{delivery_id}', "
                             "question=<the completion condition>, evidence=<the result text and numbered completion items>), then accept.")
-            if rev_rec and rev_rec.get("verdict") == "disproved":
+            if pol.verify_cross_provider and rev_rec and rev_rec.get("verdict") == "disproved":
                 flagged = set(rev_rec.get("disproved_items") or [])
                 overruled = [v.get("item") for v in (verdicts or []) if isinstance(v, dict) and v.get("verdict") == "met"
                              and v.get("item") in flagged

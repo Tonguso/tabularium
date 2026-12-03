@@ -57,9 +57,10 @@ def clean_input(text):
     return value
 
 def connection(path=None):
+    from tabularium.records import sqlite_db
     path=audit_db() if path is None else path
     path.parent.mkdir(parents=True,exist_ok=True)
-    db=sqlite3.connect(path,timeout=30)
+    db=sqlite_db.connect(path,timeout=30,row_factory=None)
     db.execute('CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, timestamp TEXT, agent TEXT, request_id TEXT, payload TEXT)')
     return db
 

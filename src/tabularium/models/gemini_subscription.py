@@ -106,33 +106,27 @@ class GeminiStartLock:
         self.timeout, self.handle, self.held = timeout, None, False
 
     def acquire(self):
-        import msvcrt
+        from tabularium.core import execution_host
         self.PATH.parent.mkdir(parents=True, exist_ok=True)
         self.handle = open(self.PATH, 'a+b')
         deadline = time.time() + self.timeout
         while True:
-            try:
-                self.handle.seek(0)
-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+            if execution_host.try_lock_fd(self.handle.fileno()):
                 self.held = True
                 return self
-            except OSError:
-                if time.time() > deadline:
-                    self.handle.close()
-                    self.handle = None
-                    return self
-                time.sleep(0.25)
+            if time.time() > deadline:
+                self.handle.close()
+                self.handle = None
+                return self
+            time.sleep(0.25)
 
     def release(self):
         if self.handle is None:
             return
         try:
             if self.held:
-                import msvcrt
-                self.handle.seek(0)
-                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
+                from tabularium.core import execution_host
+                execution_host.unlock_fd(self.handle.fileno())
         finally:
             self.held = False
             self.handle.close()

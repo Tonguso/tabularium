@@ -16,9 +16,8 @@ class ProjectStore:
             db.execute("CREATE TABLE IF NOT EXISTS history(chat INTEGER,kind TEXT,key TEXT,version INTEGER,data TEXT,updated REAL)")
             db.execute("CREATE TABLE IF NOT EXISTS alerts(key TEXT PRIMARY KEY,sent REAL)")
     def connect(self):
-        db=sqlite3.connect(self.path, timeout=15)
-        db.row_factory=sqlite3.Row
-        return db
+        from tabularium.records import sqlite_db
+        return sqlite_db.connect(self.path, timeout=30)
     def manage(self, chat, action, kind="project", key="", data=None, version=0):
         if kind not in ("project","thesis","lesson","workflow"):
             raise ValueError("Use project, thesis, workflow or lesson.")

@@ -14,14 +14,34 @@ _mutex = threading.RLock()
 
 @contextmanager
 def memory_lock(path):
-    # Re-entrant in this process; the file lock also covers background workers.
+    # Re-entrant in this process; the file lock also covers background workers across Windows and POSIX.
     with _mutex:
         if getattr(_local, "held", False):
             yield
             return
-        import msvcrt
+        import sys
         lock = Path(str(path) + ".lock")
         lock.parent.mkdir(parents=True, exist_ok=True)
+        if sys.platform != "win32":
+            import fcntl
+            with lock.open("a+b") as f:
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except OSError:
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Memory busy; no change made.")
+                        time.sleep(.05)
+                _local.held = True
+                try:
+                    yield
+                finally:
+                    _local.held = False
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            return
+        import msvcrt
         with lock.open("a+b") as f:
             if f.tell() == 0:
                 f.write(b"0"); f.flush()
@@ -139,15 +159,27 @@ def append_unique(path, content):
         return "New memory appended. For changes to existing facts, use reconcile_memory."
 
 
+_SECRET_LIKE = re.compile(
+    r"(?:sk-[A-Za-z0-9_-]{20,}|tvly-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}"
+    r"|\b\d{7,12}:[A-Za-z0-9_-]{25,}|-----BEGIN [A-Z ]*PRIVATE KEY|\b[0-9a-f]{14}\.\d{6,10}\b)"
+)
+
+
+def contains_secret(text: str) -> bool:
+    return bool(_SECRET_LIKE.search(text or ""))
+
+
 def record_fact(path, recall, chat, content, kind, source, quote, valid_from="", valid_to="", supersedes=""):
     """Store provenance in the existing memory file; validate source identity and verbatim quote."""
     import json
     import hashlib
     from contextlib import closing
     from datetime import datetime, timezone
-    kinds = {"user_preference", "user_decision", "assistant_proposal", "observation", "inference"}
+    kinds = {"user_preference", "user_decision", "domain_fact", "assistant_proposal", "observation", "inference"}
     if kind not in kinds or not content.strip() or not quote.strip():
         raise ValueError("Supply a supported kind, content and exact source quote.")
+    if contains_secret(content) or contains_secret(quote):
+        raise ValueError("Credentials and API keys belong in .env, never in memory.md.")
     if len(content) > 2000 or len(quote) > 3000:
         raise ValueError("Keep a fact and its supporting quote compact.")
     for value in (valid_from, valid_to):
@@ -161,8 +193,8 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
             row = db.execute("SELECT * FROM messages WHERE id=? AND chat=?", (ident, str(chat))).fetchone()
         if row is None or quote not in row["text"]:
             raise ValueError("Source message or exact quote not found for this chat.")
-        if kind.startswith("user_") and row["speaker"] != "user":
-            raise ValueError(f"Assistant text cannot establish {roster.owner()}'s decision or preference.")
+        if (kind.startswith("user_") or kind == "domain_fact") and row["speaker"] != "user":
+            raise ValueError(f"Assistant text cannot establish {roster.owner()}'s decision, preference or domain fact.")
         if kind == "assistant_proposal" and row["speaker"] != "assistant":
             raise ValueError("An assistant proposal requires an assistant source.")
         if kind == "observation":

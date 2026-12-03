@@ -43,7 +43,8 @@ class LoopingWorker(unittest.TestCase):
                 deadline = time.monotonic() + 15
                 while time.monotonic() < deadline:
                     store.tick(lambda chat, text: notices.append(text))
-                    if store.get(task["id"])["status"] not in ("queued", "starting", "running") and notices:
+                    if (store.get(task["id"])["status"] not in ("queued", "starting", "running")
+                            and notices and not store.owner_alive(task["id"])):
                         break
                     time.sleep(0.05)
                 log = (store.directory(task["id"]) / "worker.log")

@@ -27,6 +27,7 @@ GRADE_SCHEMA = {"type": "object", "properties": {
     "required": ["items"], "additionalProperties": False}
 EVALUATOR_VERSION = 4
 BENCHMARK = Path(__file__).with_name("benchmark_cases.json")
+TABULARIUM_BENCH = Path(__file__).with_name("tabularium_bench.json")
 
 
 def validate_case(case):
@@ -207,11 +208,23 @@ def load_cases(agent_root):
     return cases
 
 
+def load_bench_cases(agent_root=None):
+    """Extended `Tabularium-Bench` suite combining the core benchmark with fixture-backed real-incident classes."""
+    base = load_cases(agent_root) if agent_root is not None else json.loads(BENCHMARK.read_text(encoding="utf-8"))
+    extra = json.loads(TABULARIUM_BENCH.read_text(encoding="utf-8")) if TABULARIUM_BENCH.is_file() else []
+    seen = {c["id"] for c in base}
+    combined = base + [c for c in extra if c.get("id") not in seen]
+    for case in combined:
+        validate_case(case)
+    return combined
+
+
 def bound_case(agent_root, context):
     benchmark = (context.get("eval") or {}).get("benchmark")
     if not benchmark:
         return None
-    case = next((c for c in load_cases(agent_root) if c["id"] == context["eval"].get("case")), None)
+    pool = load_bench_cases(agent_root)
+    case = next((c for c in pool if c["id"] == context["eval"].get("case")), None)
     if case is None or fingerprint([case]) != benchmark:
         raise ValueError("The benchmark contract is missing or changed.")
     return case
@@ -337,9 +350,11 @@ def run(agent_root, store, chat, cases, judge, k=1, sample=0, starter=start_reru
         validate_case(case)
     record = {"started": time.time(), "agent": Path(agent_root).name, "k": k, "cases": [],
               "benchmark": fingerprint(chosen), "evaluator_version": EVALUATOR_VERSION}
+    from tabularium.core import policy as _policy
     from tabularium.ops.release import LOADED
     record["evaluator_release"] = dict(LOADED)
     record["route"] = primary_route(agent_root)
+    record["policy"] = _policy.to_dict(_policy.current())
     if execution is not None:
         record["execution"] = execution
     for case in chosen:
@@ -453,13 +468,18 @@ def previous_runs(agent_root, limit=5):
     return runs
 
 
-def compare(before, after):
-    if before.get("execution") != after.get("execution"):
+def compare(before, after, *, allow_policy_diff: bool = False):
+    if not allow_policy_diff and before.get("execution") != after.get("execution"):
         return dict(comparable=False, reason="Different execution profile, model route or effort limit.")
     if not before.get("benchmark") or before.get("benchmark") != after.get("benchmark") or before.get("k") != after.get("k"):
         return dict(comparable=False, reason="Different cases, oracle, evaluator version or repetition count.")
+    from tabularium.core.policy import paired_bootstrap_ci
+    b_map = {c["id"]: sum(a["passed"] for a in c["attempts"]) / len(c["attempts"]) for c in before.get("cases", []) if c.get("attempts")}
+    a_map = {c["id"]: sum(a["passed"] for a in c["attempts"]) / len(c["attempts"]) for c in after.get("cases", []) if c.get("attempts")}
+    shared_ids = [cid for cid in b_map if cid in a_map]
+    ci = paired_bootstrap_ci([b_map[cid] for cid in shared_ids], [a_map[cid] for cid in shared_ids]) if shared_ids else None
     result = dict(comparable=True, quality_delta=after["quality"] - before["quality"],
-                  pass_1_delta=after["pass_1"] - before["pass_1"])
+                  pass_1_delta=after["pass_1"] - before["pass_1"], pass_1_bootstrap_ci95=ci)
     for category, fields in (("generation_usage", ("input_total", "cache_read", "output", "estimated_effective_tokens")),
                              ("judge_usage", ("input_tokens", "output_tokens"))):
         a, b = before.get(category, {}), after.get(category, {})

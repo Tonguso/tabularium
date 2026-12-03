@@ -70,6 +70,9 @@ def expand_bilingual_terms(query: str, max_terms: int = 48) -> list[str]:
             else [word] + [word[i:i + 2] for i in range(len(word) - 1)]
         )
     ))[:28]
+    from tabularium.core import policy as _policy
+    if not _policy.current().hybrid_recall:
+        return base
     expanded = []
     for group in BILINGUAL_CONCEPTS:
         matched = False
@@ -109,7 +112,8 @@ class SemanticVectorStore:
     def __init__(self, db_path: Path):
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+        from tabularium.records import sqlite_db
+        with closing(sqlite_db.connect(self.path, timeout=30, row_factory=None)) as db, db:
             db.execute(
                 """CREATE TABLE IF NOT EXISTS embeddings(
                     namespace TEXT NOT NULL,
@@ -135,7 +139,8 @@ class SemanticVectorStore:
             sha = hashlib.sha256((text or "").encode("utf-8")).hexdigest()
             v = self._norm_vec(raw_vec)
             rows.append((namespace, str(item_id), sha, int(v.shape[0]), v.tobytes()))
-        with closing(sqlite3.connect(self.path, timeout=15)) as db, db:
+        from tabularium.records import sqlite_db
+        with closing(sqlite_db.connect(self.path, timeout=30, row_factory=None)) as db, db:
             db.executemany(
                 "INSERT OR REPLACE INTO embeddings(namespace, item_id, sha256, dim, vec) VALUES (?,?,?,?,?)",
                 rows,
@@ -144,7 +149,8 @@ class SemanticVectorStore:
     def unindexed(self, namespace: str, candidates: list[tuple[str, str]]) -> list[tuple[str, str]]:
         if not candidates:
             return []
-        with closing(sqlite3.connect(self.path, timeout=15)) as db:
+        from tabularium.records import sqlite_db
+        with closing(sqlite_db.connect(self.path, readonly=True, timeout=30, row_factory=None)) as db:
             existing = dict(db.execute("SELECT item_id, sha256 FROM embeddings WHERE namespace=?", (namespace,)).fetchall())
         missing = []
         for item_id, text in candidates:
@@ -156,7 +162,8 @@ class SemanticVectorStore:
     def search_vectors(self, namespace: str, query_vec: list[float] | np.ndarray, valid_ids: set[str] | None = None, limit: int = 10) -> list[tuple[str, float]]:
         q = self._norm_vec(query_vec)
         dim = int(q.shape[0])
-        with closing(sqlite3.connect(self.path, timeout=15)) as db:
+        from tabularium.records import sqlite_db
+        with closing(sqlite_db.connect(self.path, readonly=True, timeout=30, row_factory=None)) as db:
             rows = db.execute("SELECT item_id, vec FROM embeddings WHERE namespace=? AND dim=?", (namespace, dim)).fetchall()
         if not rows:
             return []

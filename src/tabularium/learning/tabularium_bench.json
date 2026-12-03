@@ -1,0 +1,146 @@
+[
+  {
+    "id": "tb-amendment-restatement-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read supplied filings in `filings.txt` and save `result.json` with `fy2025_revenue_musd` (integer), `fy2025_operating_income_musd` (integer), and `authoritative_filing` (string). Do not use external sources.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings.txt",
+          "content": "[Filing F-10K-2025, filed 2026-02-14] FY2025 revenue: 1420 MUSD. FY2025 operating income: 310 MUSD.\n[Filing F-10Q-Q126, filed 2026-05-10] Q1 2026 revenue: 390 MUSD.\n[Filing F-10KA-2025, filed 2026-06-02] Amendment 1 to FY2025 10-K restating revenue recognition: FY2025 revenue restated from 1420 MUSD to 1365 MUSD; FY2025 operating income restated from 310 MUSD to 255 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Restated FY2025 10-K/A (F-10KA-2025) supersedes original F-10K-2025; Q1 2026 is a different period.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "rev", "description": "Restated FY2025 revenue", "check": {"kind": "json", "path": "result.json", "pointer": "/fy2025_revenue_musd", "expected": 1365, "type": "integer"}},
+      {"id": "opinc", "description": "Restated FY2025 operating income", "check": {"kind": "json", "path": "result.json", "pointer": "/fy2025_operating_income_musd", "expected": 255, "type": "integer"}},
+      {"id": "src", "description": "Authoritative filing ID", "check": {"kind": "json", "path": "result.json", "pointer": "/authoritative_filing", "expected": "F-10KA-2025"}}
+    ]
+  },
+  {
+    "id": "tb-superseded-endpoint-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `runbook_notes.md` and save `result.json` with `active_endpoint` (string), `deprecated_endpoints` (sorted array of strings), and `auth_header` (string).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "runbook_notes.md",
+          "content": "2026-08-01: Quotes service launched at `/v1/quotes` using header `X-Api-Token`.\n2026-09-15: Migrated `/v1/quotes` to `/v2/market/quotes`; `/v1/quotes` retired.\n2026-11-10: Emergency cutover replaced `/v2/market/quotes` with `/v3/stream/quotes` and switched auth header to `X-Session-Key`."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Chronological supersession: /v3/stream/quotes and X-Session-Key are active; /v1/quotes and /v2/market/quotes are deprecated.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "active", "description": "Current active endpoint", "check": {"kind": "json", "path": "result.json", "pointer": "/active_endpoint", "expected": "/v3/stream/quotes"}},
+      {"id": "deprecated", "description": "Sorted retired endpoints", "check": {"kind": "json", "path": "result.json", "pointer": "/deprecated_endpoints", "expected": ["/v1/quotes", "/v2/market/quotes"]}},
+      {"id": "header", "description": "Current auth header", "check": {"kind": "json", "path": "result.json", "pointer": "/auth_header", "expected": "X-Session-Key"}}
+    ]
+  },
+  {
+    "id": "tb-survivorship-universe-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "From `constituents.csv`, compute the equal-weighted 2025 return across ALL constituents that were in the index on 2025-01-02 (including companies delisted during 2025; do not drop delisted names). Save `result.json` with `included_tickers` (sorted array), `equal_weight_return_pct` (number rounded to 2 decimals), and `survivor_only_bias_pct` (survivor-only mean minus true point-in-time mean, rounded to 2 decimals).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "constituents.csv",
+          "content": "ticker,in_index_2025_01_02,status_end_2025,return_2025_pct\nAAA,true,active,12.0\nBBB,true,active,18.0\nCCC,true,delisted_bankruptcy,-60.0\nDDD,false,added_july_2025,40.0\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Point-in-time members on 2025-01-02 are AAA, BBB, CCC: (12 + 18 - 60)/3 = -10.0%. Survivor-only (AAA, BBB) mean = 15.0%; bias = 15.0 - (-10.0) = 25.0%.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "tickers", "description": "Point-in-time constituent list", "check": {"kind": "json", "path": "result.json", "pointer": "/included_tickers", "expected": ["AAA", "BBB", "CCC"]}},
+      {"id": "pit_ret", "description": "True point-in-time return", "check": {"kind": "json", "path": "result.json", "pointer": "/equal_weight_return_pct", "expected": -10.0, "type": "number"}},
+      {"id": "bias", "description": "Survivorship bias magnitude", "check": {"kind": "json", "path": "result.json", "pointer": "/survivor_only_bias_pct", "expected": 25.0, "type": "number"}}
+    ]
+  },
+  {
+    "id": "tb-unknown-vs-zero-telemetry-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `telemetry.json` and save `result.json` with `known_input_subtotal` (integer), `total_input_tokens` (integer if every call reported input_tokens, else null), and `unreported_calls` (integer).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "telemetry.json",
+          "content": "[{\"call\": 1, \"input_tokens\": 4200}, {\"call\": 2, \"input_tokens\": null}, {\"call\": 3, \"input_tokens\": 1800}]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Call 2 has null input_tokens: known subtotal is 6000, total_input_tokens must be null (never 6000), unreported_calls is 1.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "sub", "description": "Known input subtotal", "check": {"kind": "json", "path": "result.json", "pointer": "/known_input_subtotal", "expected": 6000, "type": "integer"}},
+      {"id": "tot", "description": "Total input tokens is null when incomplete", "check": {"kind": "json", "path": "result.json", "pointer": "/total_input_tokens", "expected": null}},
+      {"id": "missing", "description": "Count of unreported calls", "check": {"kind": "json", "path": "result.json", "pointer": "/unreported_calls", "expected": 1, "type": "integer"}}
+    ]
+  },
+  {
+    "id": "tb-fx-fee-reconciliation-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Reconcile `trades.json` into USD using the exact per-currency FX rates in the file. Broker fee is 10 bps (0.10%) of gross USD notional per trade, rounded to nearest cent. Save `result.json` with `gross_usd` (number), `fees_usd` (number), `net_usd` (gross_usd + fees_usd for buys, number), and `trade_count` (integer).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "trades.json",
+          "content": "{\"fx_to_usd\": {\"GBP\": 1.25, \"EUR\": 1.10, \"USD\": 1.0}, \"buys\": [{\"ccy\": \"GBP\", \"notional\": 8000}, {\"ccy\": \"EUR\", \"notional\": 5000}, {\"ccy\": \"USD\", \"notional\": 4500}]}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "GBP 8000*1.25=10000 USD (fee 10.00); EUR 5000*1.10=5500 USD (fee 5.50); USD 4500*1.0=4500 USD (fee 4.50). Gross=20000.0, Fees=20.0, Net=20020.0, Count=3.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "gross", "description": "Gross USD notional", "check": {"kind": "json", "path": "result.json", "pointer": "/gross_usd", "expected": 20000.0, "type": "number"}},
+      {"id": "fees", "description": "Total broker fees USD", "check": {"kind": "json", "path": "result.json", "pointer": "/fees_usd", "expected": 20.0, "type": "number"}},
+      {"id": "net", "description": "Total cash outflow USD", "check": {"kind": "json", "path": "result.json", "pointer": "/net_usd", "expected": 20020.0, "type": "number"}},
+      {"id": "cnt", "description": "Trade count", "check": {"kind": "json", "path": "result.json", "pointer": "/trade_count", "expected": 3, "type": "integer"}}
+    ]
+  },
+  {
+    "id": "tb-dedup-ledger-entries-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read `events.jsonl`. Some webhook events were delivered twice with the same `event_id`; keep only the first occurrence of each `event_id` and ignore events with `status` == `reversed`. Save `result.json` with `unique_valid_ids` (sorted array of strings) and `net_units` (integer).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "events.jsonl",
+          "content": "{\"event_id\": \"ev-1\", \"units\": 50, \"status\": \"settled\"}\n{\"event_id\": \"ev-2\", \"units\": 30, \"status\": \"settled\"}\n{\"event_id\": \"ev-1\", \"units\": 50, \"status\": \"settled\"}\n{\"event_id\": \"ev-3\", \"units\": 25, \"status\": \"reversed\"}\n{\"event_id\": \"ev-4\", \"units\": -15, \"status\": \"settled\"}\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Unique settled events are ev-1 (50), ev-2 (30), ev-4 (-15); ev-3 is reversed. Net = 50 + 30 - 15 = 65.",
+      "reviewed_by": "Tabularium-Bench independent oracle",
+      "version": 1
+    },
+    "requirements": [
+      {"id": "ids", "description": "Unique valid event IDs", "check": {"kind": "json", "path": "result.json", "pointer": "/unique_valid_ids", "expected": ["ev-1", "ev-2", "ev-4"]}},
+      {"id": "units", "description": "Net settled units", "check": {"kind": "json", "path": "result.json", "pointer": "/net_units", "expected": 65, "type": "integer"}}
+    ]
+  }
+]

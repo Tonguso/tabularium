@@ -825,8 +825,10 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             if updates:
                 # Save before acknowledging; control IDs avoid replay after a crash.
                 for update in updates:
-                    tag = f"[Background scope update #{update['id']}]"
-                    if any(tag in str(m.get("content", "")) for m in messages):
+                    is_rt = update.get("origin") == "runtime"
+                    tag = f"[Runtime event #{update['id']}]" if is_rt else f"[Background scope update #{update['id']}]"
+                    legacy_tag = f"[Background scope update #{update['id']}]"
+                    if any(tag in str(m.get("content", "")) or legacy_tag in str(m.get("content", "")) for m in messages):
                         continue
                     entry = {"role": "user", "content": tag + "\n" + update["text"]}
                     messages.append(entry)
@@ -948,7 +950,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                 saved = self._images.store(chat_id, base64.b64decode(encoded), media_type, caption or "",
                                       getattr(sent, "date", sent) if isinstance(getattr(sent, "date", sent), (int,float)) else None)
                 originals.append(saved["path"])
-            content.append({"type": "text", "text": f"{self._ts(sent)} {note}\nSaved originals: " + "; ".join(originals)})
+            words = f"{self._ts(sent)} {note}"
+            self._turn_notes[chat_id] = (words, "\nSaved originals: " + "; ".join(originals))
+            content.append({"type": "text", "text": words})
 
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": content})

@@ -45,10 +45,11 @@ def init(home, argv, ask=None):
     file = roster.path(home)
     cast = roster.load(file) if file.exists() else None
     held = cast.by_role(role) if cast else None
-    slot = options.get("key") or (held.name if held else role)
-    if held and held.name != slot:
-        return f"{file} already has a {role}: {held.name}. One agent fills a role."
-    if not held:
+    slot = options.get("key") or (held.name if (held and role in roster.SINGLETON_ROLES) else role)
+    if role in roster.SINGLETON_ROLES and held and held.name != slot:
+        return f"{file} already has a {role}: {held.name}. One agent fills a {role} role."
+    existing_slot = cast.find(slot) if cast else None
+    if not existing_slot:
         def answer(option, question, default):
             given = options.get(option)
             if not given and ask:
@@ -70,7 +71,7 @@ def init(home, argv, ask=None):
         except roster.RosterError as exc:
             return str(exc)
     folder = home / slot
-    written = [str(file)] if not held else []
+    written = [str(file)] if not existing_slot else []
     # The style core is read by every agent at start (agent_runtime.everyday_style_prompt); until 2026-11-27 init did
     # not write it, so an agent made by the Quickstart stopped at its first start.
     for name, template in (("SKILL.md", "SKILL.md"), ("memory.md", "memory.md"), ("agent.toml", "agent.toml"),

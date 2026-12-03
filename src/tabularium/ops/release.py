@@ -265,9 +265,8 @@ def prove(root, target, agents):
         try:
             output = process.communicate(timeout=PROBE_SECONDS)[0] or ''
         except subprocess.TimeoutExpired:
-            if sys.platform == 'win32':                 # the turn's own children (a provider CLI) go with it
-                subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'], capture_output=True, timeout=30,
-                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            from tabularium.core import execution_host
+            execution_host.kill_tree(process.pid)
             process.kill()
             output = (process.communicate()[0] or '') + f'\nPROBE {{"ok": false, "error": "no answer in {PROBE_SECONDS} seconds"}}'
         lines = [line for line in output.splitlines() if line.startswith('PROBE ')]

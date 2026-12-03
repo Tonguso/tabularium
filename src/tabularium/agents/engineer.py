@@ -42,7 +42,6 @@ CONFIG = Config(
     tools_after=(("read_research_reports", RUN_CHECKS_TOOL),),
     tools_remove=frozenset({"sec_filing"}),        # filings research is the coordinator's and the librarian's
     sanitise="code_safe",
-    expire_module="tabularium.delegation.work_client",
     telegram_prompt="""
 
 ## Telegram Formatting

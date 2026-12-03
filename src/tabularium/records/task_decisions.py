@@ -7,7 +7,7 @@ from datetime import datetime
 from tabularium.core.outcome import Failed
 from tabularium.core import roster
 from tabularium.records.worker_lease import busy
-from tabularium.records import lifecycle
+from tabularium.records import lifecycle, sqlite_db
 TOOL = {
     "name": "task_decision",
     "description": "Persist a task's question BEFORE asking it; list unanswered decisions; answer using an exact user quote. When {owner}'s current message is the answer, give decision_id and the quote and leave source_id out; otherwise give source_id from search_conversations. A Telegram reply identifies a candidate question only. Record an answer only when his words actually resolve it; clarification and unrelated instructions leave it pending. Answer queues continuation atomically. Never substitute an assistant suggestion for the user's decision. For an exact action answering a worker's pending question, prepare with its decision_id, tool and inputs: this reuses that decision and requests exact approval. Prepare does not execute or approve anything, and it is never a way to ask approval for your own action: run that action; the runtime parks it by itself if it needs {owner}'s word. Parked actions are approved only by his own yes.",
@@ -27,7 +27,7 @@ LAPSED_SECONDS = 7 * 24 * 3600
 
 
 def pending(store, chat, task=None, kind=None):
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         query = "SELECT decisions.*, (SELECT status FROM tasks WHERE tasks.id=decisions.task) AS task_state FROM decisions WHERE chat=? AND state='pending'"
@@ -51,7 +51,7 @@ def lapse(store, chat, before, keep=()):
     never lapses; the task waits on it. (2026-11-11: 99 pending conversation questions, 60 older than three days,
     rode every turn as 36,000 characters of evidence, most of them answered in the conversation long before.)"""
     keep = [int(k) for k in keep if k]
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         db.execute("BEGIN IMMEDIATE")
         sql = ("UPDATE decisions SET state='lapsed',updated=? WHERE chat=? AND task=0 AND kind='question' "
@@ -69,7 +69,7 @@ def lapse(store, chat, before, keep=()):
 
 def lapsed(store, chat, since=None):
     """Conversation questions the owner has moved past without answering, newest last; `since` limits by creation."""
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         return [dict(r) for r in db.execute(
@@ -83,7 +83,7 @@ def ask(store, chat, ident, question):
     question = question.strip()
     if not question or len(question) > 6000:
         raise ValueError("A decision needs a nonempty question, at most 6000 characters.")
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -134,7 +134,7 @@ def verdict(text):
 def park_action(store, chat, tool, inputs, question, decision_id=None, task=0):
     """Attach the exact action to its existing question; never guess the relationship."""
     now = time.time()
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     action = json.dumps({"tool": tool, "inputs": inputs}, ensure_ascii=False)
     try:
@@ -174,7 +174,7 @@ def park_action(store, chat, tool, inputs, question, decision_id=None, task=0):
 
 def bind_messages(store, decision, message_ids):
     """Record the Telegram messages that asked decision `decision`; a reply to any of them identifies it as a candidate."""
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         row = db.execute("SELECT message_ids FROM decisions WHERE id=?", (int(decision),)).fetchone()
         if row is None:
@@ -197,7 +197,7 @@ def by_message(store, chat, message_id):
 def approved_recipients(store, chat):
     """The recipients of the exact emails the owner approved in this chat: his yes to one is his word for its address."""
     from tabularium.tools.agentmail import addresses
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         rows = db.execute("SELECT action FROM decisions WHERE chat=? AND kind='action' AND state='answered' "
                           "AND json_extract(action,'$.tool')='send_email'", (chat,)).fetchall()
@@ -209,7 +209,7 @@ def approved_recipients(store, chat):
 
 def settle_action(store, chat, decision, approved, source, outcome=""):
     """Claim approval once before execution. An interrupted claim has an unknown outcome, never an automatic retry."""
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT task FROM decisions WHERE id=? AND chat=? AND state='pending' AND kind='action'",
@@ -238,7 +238,7 @@ def settle_action(store, chat, decision, approved, source, outcome=""):
 
 def finish_action(store, chat, decision, outcome):
     """Save the tool outcome and queue the original task in the same transaction."""
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -253,7 +253,7 @@ def finish_action(store, chat, decision, outcome):
                    (str(outcome), json.dumps(action, ensure_ascii=False), time.time(), decision))
         task = db.execute("SELECT status FROM tasks WHERE id=?", (row['task'],)).fetchone()
         if task and task[0] not in ('cancelled', 'cancelling', 'superseded', 'finished'):
-            control = db.execute("INSERT INTO controls(task,text) VALUES (?,?)", (row['task'],
+            control = db.execute("INSERT INTO controls(task,text,origin) VALUES (?,?,'runtime')", (row['task'],
                 f"Decision #{decision}: {row['question']}\nRecorded action outcome: {outcome}\n"
                 "Use this result; do not repeat the action. Continue the original task from its saved evidence.")).lastrowid
             db.execute("UPDATE decisions SET control=? WHERE id=?", (control, decision))
@@ -325,7 +325,7 @@ def answer_record(store, chat, decision, answer, source):
     """One commit: resolution + durable control + runnable state. Caller verifies authority."""
     if not answer.strip():
         raise ValueError("Supply the answer.")
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("BEGIN IMMEDIATE")
@@ -512,7 +512,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
             verification.saved_items(store, ident, dependency["request_id"])
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         errors.append("Requirement contract unavailable: " + str(exc))
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         db.execute("BEGIN IMMEDIATE" if commit else "BEGIN")
@@ -570,7 +570,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
                 atomic_json(cp_path, cp_copy)
                 steer_msg = (f"Watched local process(es) {', '.join(str(p) for p in raw_wait_pids)} have exited. "
                              "Inspect their saved output/logs and continue.")
-                db.execute("INSERT INTO controls(task,text) VALUES (?,?)", (ident, steer_msg))
+                db.execute("INSERT INTO controls(task,text,origin) VALUES (?,?,'runtime')", (ident, steer_msg))
             state = "queued"
             evidence["reasons"].append("Watched local process(es) already exited; immediate resume queued.")
         elif pending:
@@ -578,7 +578,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
             steers = [text for text in (store.return_steer(ident, d["request_id"]) for d in pending)
                       if not db.execute("SELECT 1 FROM controls WHERE task=? AND text=?", (ident, text)).fetchone()]
             if commit and steers:
-                db.executemany("INSERT INTO controls(task,text) VALUES (?,?)", [(ident, text) for text in steers])
+                db.executemany("INSERT INTO controls(task,text,origin) VALUES (?,?,'runtime')", [(ident, text) for text in steers])
                 state = "queued"
             else:
                 state = "needs_attention"
@@ -670,7 +670,7 @@ def live(store, chat, ident):
 
 
 def context(store, chat, task=None):
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
         # a worker sees its own task whatever its state; the foreground sees what is in motion, waits on the owner,
@@ -895,7 +895,7 @@ def _lapse_conversation_questions(agent, chat, declared):
 
 def migrate_questions(store):
     """Existing explicit waiting states predate the ledger; import once, without guessing from prose."""
-    db = sqlite3.connect(store.database, timeout=30)
+    db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         rows = list(db.execute("SELECT id,chat FROM tasks WHERE status='needs_answer'"))
     finally:

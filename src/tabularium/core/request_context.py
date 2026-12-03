@@ -261,6 +261,9 @@ class RequestContext:
         """A background worker's brief and added instructions ride on the first seed message of every trimmed request
         (a wire copy; the saved history is unchanged), so they never scroll out of view (2026-10-12, task 144). The seed
         is the cached prefix, and the contract changes only when an instruction arrives, so caching still holds."""
+        from tabularium.core import policy as _policy
+        if not _policy.current(self).pin_contract:
+            return seeds
         if getattr(self, "_task_reply_audit", False) or not self.BACKGROUND_TASK_ID or not seeds:
             return seeds
         contract = self._background.contract(int(self.BACKGROUND_TASK_ID))

@@ -267,10 +267,10 @@ class NoPollGaps(unittest.TestCase):
         self.assertEqual(self.store.open_question(12), "")
         src = (ROOT / "src" / "tabularium" / "records" / "background_runtime.py").read_text(encoding="utf-8")
         self.assertIn("store.finish(ident, result, notes=", src)                           # a delegate stops to wait, not finish
-        for client in (ROOT / "src" / "tabularium" / "delegation" / "research_client.py", ROOT / "src" / "tabularium" / "delegation" / "work_client.py"):
+        for client in (ROOT / "src" / "tabularium" / "delegation" / "specialist_client.py",):
             text = client.read_text(encoding="utf-8")
             self.assertIn("action=='answer'", text, client)
-            self.assertIn("'needs_answer':'question'", text, client)
+            self.assertIn("'needs_answer': 'question'", text, client)
             self.assertIn("output['checkpoint']=checkpoint.read_text", text, client)
             self.assertIn("DONE: <item numbers met>", text, client)
 

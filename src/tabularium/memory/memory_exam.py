@@ -23,7 +23,9 @@ EXAM_ITEMS = 10           # questions asked
 EXAM_POOL = 30            # candidate messages sampled; the examiner skips the ones with nothing to remember
 MIN_CHARS, MAX_CHARS = 40, 600
 EXAMINER_ALIAS = "haiku"
-EXAM_TOOLS = ("read_memory",)   # the only tool that exists during the exam, so consolidation trials measure memory.md itself
+CONSOLIDATION_TOOLS = ("read_memory",)   # isolates `memory.md` when A/B testing a consolidation candidate
+RECALL_TOOLS = ("read_memory", "search_conversations", "read_conversation_excerpt")
+EXAM_TOOLS = CONSOLIDATION_TOOLS         # retained alias for callers inspecting consolidation tool scope
 
 EXAMINER_SYSTEM = ("You write and grade short memory tests for a personal assistant. {owner} is the assistant's owner. "
                    "Answer only with the JSON asked for, nothing else.")
@@ -40,7 +42,7 @@ message, without quoting the message. The question must stand on its own: name t
 person, a project, a date), never "this", "these", "it" or "the two files" (the first run asked "what are these two
 files for" with no file named). Give the expected answer in a few words.
 Durable means it should still be true next month: a standing preference, a rule for how work is done, a fact about
-{owner} or his projects, a decision. Skip instructions about the content or wording of one deliverable (what a slide,
+{owner} or his projects, a decision. Skip credentials, passwords, API keys, tokens, instructions about the content or wording of one deliverable (what a slide,
 section or document should say), one-off requests, and anything only meaningful inside that task: those live in the
 task record, not in memory (the 2026-10-19 exam asked about a PPT's section structure and graded "not in memory" wrong).
 If the message is a question, a command, chit-chat, or contains nothing worth remembering, answer {{"skip": true}}.
@@ -95,10 +97,9 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
             continue
         if r["speaker"] != "user" or r["source"] == "dashboard":
             continue
-        # Strip runtime-appended local attachment cache paths (`\nSaved originals: D:\Agents\...\attachments\images\...`)
-        # so the examiner never asks for SHA256 cache filenames that the owner never wrote.
-        text = raw_text.split("\nSaved originals:", 1)[0].strip()
-        if "attachments\\images\\" in text or "attachments/images/" in text:
+        from tabularium.memory.memory_store import contains_secret
+        text = raw_text
+        if contains_secret(text):
             continue
         if not MIN_CHARS <= len(text) <= MAX_CHARS or text.startswith("/"):
             continue
@@ -124,24 +125,29 @@ def examiner_call(runtime, prompt, schema):
     return text
 
 
-def ask_agent(runtime, chat, question):
+def ask_agent(runtime, chat, question, mode: str = "consolidation"):
     """One turn under the conditions of a real conversation: the fixed seed, a timestamped message, and the current core
-    memory attached by the request builder, as every turn gets it. Only EXAM_TOOLS exist, enforced by rehearsal.
-    A fresh message list, so the live conversation is untouched. Returns (answer, tools_used)."""
-    messages = runtime.load_memory_context() + [{"role": "user", "content": f"{runtime._ts()} {roster.fill(ASK_PREFIX)}Question: {question}"}]
-    with runtime.rehearsal(EXAM_TOOLS):
+    memory attached by the request builder. `mode='consolidation'` isolates `memory.md` (`CONSOLIDATION_TOOLS`);
+    `mode='recall'` enables the agent's full memory toolset (`RECALL_TOOLS`). Returns (answer, tools_used)."""
+    tools = CONSOLIDATION_TOOLS if mode == "consolidation" else RECALL_TOOLS
+    prefix = ASK_PREFIX if mode == "consolidation" else (
+        "[Memory exam: a weekly check run by the runtime, not a message from {owner}. Answer from your memory and "
+        "archived records (`read_memory`, `search_conversations`, `read_conversation_excerpt`). If not on record, say so plainly.]\n"
+    )
+    messages = runtime.load_memory_context() + [{"role": "user", "content": f"{runtime._ts()} {roster.fill(prefix)}Question: {question}"}]
+    with runtime.rehearsal(tools):
         answer = runtime.run_turn(messages, chat) or ""
     used = [b.get("name") for m in messages if m.get("role") == "assistant" and isinstance(m.get("content"), list)
             for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_use"]
     return answer, used
 
 
-def run_exam(runtime, chat, examiner=None, ask=None, sources=None, now=None):
-    """The whole exam under the chat lock. examiner/ask/sources are injectable for tests."""
+def run_exam(runtime, chat, examiner=None, ask=None, sources=None, now=None, mode: str = "consolidation"):
+    """The whole exam under the chat lock. `mode='consolidation'` tests `memory.md` alone; `mode='recall'` tests full agent recall."""
     examiner = examiner or (lambda prompt, schema: examiner_call(runtime, prompt, schema))
-    ask = ask or (lambda question: ask_agent(runtime, chat, question))
+    ask = ask or (lambda question: ask_agent(runtime, chat, question, mode=mode))
     started = time.time()
-    record = {"time": started, "items": [], "correct": 0, "partial": 0, "wrong": 0, "skipped": 0, "ok": True, "error": ""}
+    record = {"time": started, "mode": mode, "items": [], "correct": 0, "partial": 0, "wrong": 0, "skipped": 0, "ok": True, "error": ""}
     try:
         picked = sources if sources is not None else pick_sources(runtime._recall, chat, now=now)
         for src in picked:

@@ -36,18 +36,15 @@ def allowed_path(value):
 
 @contextmanager
 def database():
+    from tabularium.records import sqlite_db
     archive().mkdir(exist_ok=True)
-    db = sqlite3.connect(archive() / 'knowledge.sqlite3', timeout=30)
-    db.row_factory = sqlite3.Row
-    try:
+    db_file = archive() / 'knowledge.sqlite3'
+    with sqlite_db.write_tx(db_file, timeout=30) as db:
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, kind TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, text TEXT NOT NULL DEFAULT "")')
         db.execute('CREATE TABLE IF NOT EXISTS revisions(id TEXT, revision INTEGER, data TEXT, text TEXT, changed TEXT, reason TEXT, PRIMARY KEY(id,revision))')
         db.execute('CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(id UNINDEXED, title, text, tokenize="unicode61")')
-        with db:
-            yield db
-    finally:
-        db.close()
+        yield db
 
 def get_record(db, ident):
     row = db.execute('SELECT * FROM records WHERE id=?', (ident,)).fetchone()

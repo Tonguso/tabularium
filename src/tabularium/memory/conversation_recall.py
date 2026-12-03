@@ -69,20 +69,20 @@ class ConversationRecall:
             )
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
-        return db
+        from tabularium.records import sqlite_db
+        return sqlite_db.connect(self.path, timeout=30)
 
     @staticmethod
     def plain(content):
         if isinstance(content, str):
-            return content
+            return content.split("\nSaved originals:", 1)[0]
         if isinstance(content, list):
             if any(b.get("type") == "tool_result" for b in content if isinstance(b, dict)):
                 return ""
-            return "\n".join(b.get("text", "") for b in content
-                             if isinstance(b, dict) and b.get("type") == "text"
-                             and not b.get("text", "").startswith("[Available images (local originals)"))
+            joined = "\n".join(b.get("text", "") for b in content
+                               if isinstance(b, dict) and b.get("type") == "text"
+                               and not b.get("text", "").startswith("[Available images (local originals)"))
+            return joined.split("\nSaved originals:", 1)[0]
         return ""
 
     def record(self, chat, messages, source):

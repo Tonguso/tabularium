@@ -46,7 +46,7 @@ _SCHEMA = {
         },
     },
     "required": ["reply", "modality", "work", "task_outcome", "question", "decision_task_id", "decision_id", "status_claims", "correction",
-                 "answers", "request", "not_correction"],
+                 "answers", "request", "not_correction", "citations"],
     "additionalProperties": False,
 }
 
@@ -78,6 +78,25 @@ _SCHEMA["properties"].update({
                                 "the reply asks it. blocked: not done, nothing running, nothing asked, for example a "
                                 "tool refused; say so honestly, and the runtime gives you one more try to take another "
                                 "route or ask him. none: he made no request (conversation, opinion).")},
+    "citations": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string"},
+                "tool": {"type": "string"},
+                "quote": {"type": "string"},
+            },
+            "required": ["claim", "tool", "quote"],
+            "additionalProperties": False,
+        },
+        "description": (
+            "Proof-carrying source spans for figures, dates, or source facts stated in `reply` that were read from "
+            "files, filings, spreadsheets, or web pages in this turn (`claim`, `tool` name, and an exact verbatim "
+            "`quote` substring from that tool's output in this turn). Empty `[]` when no source facts from this turn's "
+            "reads are cited."
+        ),
+    },
 })
 
 # Provider-specific request parameters, all built from the one schema.
@@ -116,7 +135,7 @@ class Reply(str):
     answers = ()             # exact current-turn message IDs covered by this reply
     request = "none"         # where his request stands: done, started, asking, blocked, none (2026-10-21)
 
-    def __new__(cls, text, modality="text", complete=True, work="none", task_outcome="none", question="", decision_task_id=0, status_claims=None, correction=(), answers=(), request="none", decision_id=0, not_correction=()):
+    def __new__(cls, text, modality="text", complete=True, work="none", task_outcome="none", question="", decision_task_id=0, status_claims=None, correction=(), answers=(), request="none", decision_id=0, not_correction=(), citations=()):
         self = super().__new__(cls, text)
         self.not_correction = tuple(not_correction) if isinstance(not_correction, (list, tuple)) and all(type(i) is int for i in not_correction) else ()
         self.answers = tuple(a for a in answers if type(a) is int and a > 0) if isinstance(answers, (list, tuple)) else ()
@@ -130,6 +149,7 @@ class Reply(str):
         self.decision_task_id = decision_task_id
         self.question = question
         self.status_claims = status_claims or []
+        self.citations = tuple(c for c in (citations or ()) if isinstance(c, dict))
         return self
 
 
@@ -217,22 +237,131 @@ def unbacked(reply, started) -> bool:
     return getattr(reply, "work", "none") == "started" and not started
 
 
+SOURCE_READER_TOOLS = frozenset({"web_fetch", "sec_filing", "read_spreadsheet"})
+
+
+def _norm_ws(text: str) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _turn_tool_outputs(agent, turn_started: float) -> list[tuple[str, str]]:
+    """Return `(tool_name, full_output_text)` for finished tool receipts recorded during this turn."""
+    from pathlib import Path
+    import re
+    roots = []
+    for attr in ("RUNTIME_DIR", "AGENT_DIR"):
+        val = getattr(agent, attr, None)
+        if val and Path(val) not in roots:
+            roots.append(Path(val))
+    if not roots:
+        return []
+    outputs = []
+    cutoff = float(turn_started or 0) - 0.5
+    archive_re = re.compile(r"\[Full output saved to ([^\]]+)\]")
+    seen_files = set()
+    for rdir in roots:
+        actions_dir = rdir / "task_state" / "actions"
+        if not actions_dir.is_dir():
+            continue
+        for p in sorted(actions_dir.glob("*.json")):
+            rp = p.resolve()
+            if rp in seen_files:
+                continue
+            seen_files.add(rp)
+            try:
+                if p.stat().st_mtime < cutoff:
+                    continue
+                rec = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if rec.get("status") != "finished" or float(rec.get("started", rec.get("created", p.stat().st_mtime))) < cutoff:
+                continue
+            tool = str(rec.get("tool") or "")
+            raw = rec.get("result", "")
+            body = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+            for m in archive_re.finditer(body):
+                ap = Path(m.group(1).strip())
+                if ap.is_file():
+                    try:
+                        body += "\n" + ap.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        pass
+            if tool:
+                outputs.append((tool, body))
+    return outputs
+
+
+def citation_mismatch(agent, final, turn_started: float, turn_messages) -> str:
+    """Deterministic byte/whitespace check of declared `citations` against this turn's saved tool receipts."""
+    import re
+    cited = list(getattr(final, "citations", ()) or ())
+    outputs = _turn_tool_outputs(agent, turn_started)
+    if cited:
+        norm_by_tool: dict[str, list[str]] = {}
+        all_norm: list[str] = []
+        for tool_name, body in outputs:
+            nb = _norm_ws(body)
+            norm_by_tool.setdefault(tool_name, []).append(nb)
+            all_norm.append(nb)
+        bad = []
+        for idx, c in enumerate(cited, 1):
+            quote = _norm_ws(c.get("quote", ""))
+            tool_name = str(c.get("tool") or "").strip()
+            claim = str(c.get("claim") or "").strip()[:100]
+            if len(quote) < 2:
+                bad.append(f"citation #{idx} ({claim or 'unnamed'}): empty quote")
+                continue
+            pool = norm_by_tool.get(tool_name) or all_norm
+            if not any(quote in doc for doc in pool):
+                bad.append(f"citation #{idx} ({claim or tool_name}): quote {quote[:120]!r} not found in this turn's {tool_name or 'tool'} output")
+        if bad:
+            return ("[System: one or more declared `citations` did not match the actual bytes read in this turn:\n- "
+                    + "\n- ".join(bad)
+                    + "\nCorrect the figure/claim from the opened source and supply the exact verbatim `quote` substring, "
+                    "or state plainly that the value is not in the source. Nothing has been sent yet.]")
+        return ""
+    # When a structured/external source reader ran in this turn and the reply delivers concrete figures not present
+    # in the owner's prompt, require at least one verbatim citation span from that turn's tool output.
+    if getattr(final, "request", "none") != "done":
+        return ""
+    source_outputs = [t for t, _ in outputs if t in SOURCE_READER_TOOLS]
+    if not source_outputs:
+        return ""
+    prompt_text = " ".join(str(txt or "") for _, txt in (turn_messages or ()))
+    figs = [m.group(0) for m in re.finditer(r"(?:\b\d+(?:\.\d+)?%|[£$€¥]\s?\d[\d,.]*|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b)", str(final))]
+    novel_figs = [f for f in figs if f not in prompt_text]
+    if novel_figs:
+        return ("[System: your reply states source figures (" + ", ".join(novel_figs[:4]) + ") after calling "
+                + ", ".join(sorted(set(source_outputs)))
+                + " in this turn, with `citations=[]`. Populate `citations` with `{claim, tool, quote}` copying the exact "
+                "supporting span from this turn's tool output, or remove any figure not present in the opened source. "
+                "Nothing has been sent yet.]")
+    return ""
+
+
 def foreground_bounce(agent, final, chat_id, turn_started, turn_messages, seen: set):
     """One foreground verification chain across API and subscription routes (2026-11-27). Each check fires at most once
     per turn (`seen` records the bounce kinds already sent); returns the wire retry note or None."""
-    if getattr(agent, "BACKGROUND_TASK_ID", ""):
+    if getattr(agent, "BACKGROUND_TASK_ID", "") or getattr(agent, "_rehearsing", False):
         return None
-    if "unbacked_promise" not in seen and unbacked(final, agent._background.activated_since(chat_id, turn_started)):
+    from tabularium.core import policy as _policy
+    pol = _policy.current(agent)
+    if pol.verify_promises and "unbacked_promise" not in seen and unbacked(final, agent._background.activated_since(chat_id, turn_started)):
         seen.add("unbacked_promise")
         return retry_note(agent, "unbacked_promise", final, roster.fill(_NOTES["UNBACKED_PROMISE"]))
-    if "dead_end" not in seen and dead_end(final):
+    if pol.verify_dead_end and "dead_end" not in seen and dead_end(final):
         seen.add("dead_end")
         return retry_note(agent, "dead_end", final, roster.fill(_NOTES["DEAD_END"]))
-    if "unanswered_message" not in seen:
+    if pol.verify_coverage and "unanswered_message" not in seen:
         missing = unanswered(final, turn_messages)
         if missing:
             seen.add("unanswered_message")
             return retry_note(agent, "unanswered_message", final, unanswered_note(missing))
+    if pol.verify_citations and "citation_mismatch" not in seen:
+        cite_err = citation_mismatch(agent, final, turn_started, turn_messages)
+        if cite_err:
+            seen.add("citation_mismatch")
+            return retry_note(agent, "citation_mismatch", final, cite_err)
     if "strong_language_undecided" not in seen:
         undecided = unconsidered(final, turn_messages)
         if undecided:
@@ -261,7 +390,8 @@ def reply(value) -> Reply:
                  task_outcome=value.get("task_outcome", "none"), question=value.get("question", ""),
                  decision_id=value.get("decision_id", 0), decision_task_id=value.get("decision_task_id", 0), status_claims=value.get("status_claims", []),
                  correction=value.get("correction", []), answers=value.get("answers") or (),
-                 request=value.get("request", "none"), not_correction=value.get("not_correction", []))
+                 request=value.get("request", "none"), not_correction=value.get("not_correction", []),
+                 citations=value.get("citations") or ())
 
 
 def readable(text: str) -> str:
