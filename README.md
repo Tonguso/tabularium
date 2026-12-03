@@ -35,6 +35,8 @@ mkdir %USERPROFILE%\agents && cd %USERPROFILE%\agents
 tabularium init coordinator --name Portia --owner Sam
 ```
 
+*(On Linux or macOS, activate with `source .venv/bin/activate` and create `~/agents` with `mkdir -p ~/agents && cd ~/agents`.)*
+
 `init` asks for anything you leave out. It adds the agent to the home's `roster.json` (who your agents are: each one's
 key, role, name, title and picture, and what they call you), writes the agent's folder (`coordinator\SKILL.md`,
 `memory.md`, `agent.toml`, `routing.json`; `--key portia` names the folder) and the installation's `.env` and

@@ -103,3 +103,20 @@ the message. Declared checks are unchanged: they must pass on the current bytes.
 (verification.summary) is silent when nothing failed and otherwise says "Check failed: ..." or "Not checked on
 the delivered file: ..."; a real block is prepended as "Not complete: ...". Changed by Claude Code at the owner's
 request ("Fix it"); this note supersedes the paragraph above that keeps subjective items blocking.
+
+
+## Explicit next-actor endings, PID-wait re-checks, and runtime wakeup exclusion (2026-11-28 to 2026-12-03)
+
+1. **Every task ending names who acts next.** `task_decisions.finish` resolves races deterministically: a delegate that
+   returned just as its parent paused wakes the worker once with that delivery; a checkpointed `wait_for_pids` list
+   whose watched local PIDs have already exited before `finish()` runs queues an immediate continuation (`origin="runtime"`)
+   instead of stranding the task parked; a review accepted with unmet items closes the delegation and records the unmet
+   items as explicit gaps; and a worker stopping short with nothing else in flight asks the owner whether to continue or
+   drop the task.
+2. **Runtime wakeups never block completion.** Because `controls.origin` separates `'runtime'` wakeups from `'owner'`
+   and `'coordinator'` instructions, acknowledged PID-exit wakeups never appear in `scope_updates()` or count as
+   uncovered instructions against completion.
+3. **Cross-platform `ExecutionHost` and SQLite `WAL` concurrency.** Worker task stores, checkpoints, and leases run
+   across Windows, Linux, and macOS via `records/sqlite_db.py` (`WAL`, `synchronous=NORMAL`, `busy_timeout=30000`,
+   `BEGIN IMMEDIATE`) and `core/execution_host.py` (`CancelSynchronousIo` / non-blocking `select` foreground-exit pipe
+   draining, `msvcrt` / `fcntl` file leases, and Linux `bwrap` / macOS `sandbox-exec` worker write sandboxing).

@@ -107,3 +107,29 @@ scripted model turns, stale dependencies, interrupted checks, role restrictions 
 Original unrelated-success and failed-action regressions failed before the change and pass after it.
 Run both repository unittest suites before release. No memory or conversation migrations are needed.
 Restart through agent_control's normal drain process, after telling the owner.
+
+
+## Vacuity probing, disprover review, worktrees, and proof-carrying citations (2026-11-27 to 2026-12-03)
+
+Four extensions strengthen verification across worker deliverables, delegated acceptance, and foreground replies:
+
+1. **Zero-byte shadow-file vacuity probe (`verify_shadow_file`).** When a `kind="command"` check passes on a delivered
+   file, `verification.py` re-runs the command once against a zero-byte temporary shadow copy in place of `{artifact}`
+   (POSIX command construction quotes arguments with `shlex.join`; Windows quotes for PowerShell). If the command still
+   exits `0` (for example a trivial `exit 0` stub or bare existence check), the proof is rejected as vacuous.
+2. **Judgment-only items return structured `unverified`.** Calling `verify_requirement` on an item that carries no
+   declared `verification` returns a structured `{"status": "unverified", "reason": "judgment_only"}` record rather than
+   raising a tool error, so a worker checking a prose report cannot trip the consecutive-refusal `RunawayStop` guard.
+3. **Isolated Git worktrees and cross-provider adversarial disprover review.** Engineering tasks whose allowed paths lie
+   inside a Git repository execute and run their declared checks inside a detached `git worktree` before merging both
+   uncommitted and committed diffs (`core.quotepath=false`) on acceptance (or holding unmerged at owner tier until the
+   owner answers yes). When the coordinator reviews work produced on its own active model-provider family and another
+   provider key is configured, acceptance requires an independent cold disprover pass on another provider family; items
+   flagged by the disprover require passing machine proof.
+4. **Proof-carrying `citations` in the reply envelope.** Foreground replies declare `citations: [{claim, tool, quote}]`
+   (`core/reply_envelope.py`, `strict: True`). When a turn calls a structured source tool (`sec_filing`, `web_fetch`,
+   `read_file`, `read_spreadsheet`, `knowledge`, `read_report`) and introduces novel figures not present in the user's
+   prompt, Python verifies (<2 ms, zero model calls) that `citations` is non-empty and every `quote` appears verbatim
+   (whitespace-normalised) in this turn's `actions/*.json` receipts or archived tool outputs, bouncing unbacked or
+   misread figures once while tools remain open. Controlled ablations (`--ablate no-shadow-check`,
+   `--ablate no-disprover`, `--ablate no-citation-gate`) allow each rail's contribution to be measured independently.

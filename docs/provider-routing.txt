@@ -15,9 +15,10 @@ Model availability is checked by the provider when called, not guaranteed by the
 AUTHENTICATION
 ChatGPT credentials remain separate for each agent (/openai connect).
 Connect subscriptions in the dashboard checks OpenAI, Claude Code and Antigravity CLI (agy) sign-ins.
-Claude and Gemini subscriptions use this Windows user's shared CLI logins (claude.exe and agy.exe).
+Claude and Gemini subscriptions use the current OS user's shared CLI logins (claude and agy across Windows, Linux and macOS, serialised at startup by cross-platform execution_host file locks).
 Neither borrows another agent's ChatGPT token. CLI built-in tools are disabled on primary turns;
 only that agent's tools are exposed over MCP. API-key variables are stripped on subscription routes.
+Direct API routes attach Anthropic tool-list cache_control breakpoints and per-chat OpenAI ResponsesContext continuation state, while request_context pins core memory to the conversation seed so intermediate turns stay cache-identical.
 
 FALLBACK
 Only known authentication/quota/service rejections advance the route order.

@@ -39,9 +39,9 @@
 
   <!-- delegate row -->
   <rect x="140" y="170" width="170" height="80" rx="6" class="box"/>
-  <text x="225" y="196" text-anchor="middle" class="t">Work, in checkpoints</text>
-  <text x="225" y="214" text-anchor="middle" class="s">a question frees the slot</text>
-  <text x="225" y="230" text-anchor="middle" class="s">until the answer arrives</text>
+  <text x="225" y="196" text-anchor="middle" class="t">Work, leased &amp; isolated</text>
+  <text x="225" y="214" text-anchor="middle" class="s">worktrees, steer / inputs_from;</text>
+  <text x="225" y="230" text-anchor="middle" class="s">a question frees the slot</text>
 
   <rect x="340" y="170" width="170" height="80" rx="6" class="store"/>
   <text x="425" y="196" text-anchor="middle" class="t">Delivery</text>
@@ -50,8 +50,8 @@
 
   <rect x="540" y="170" width="150" height="80" rx="6" class="box"/>
   <text x="615" y="196" text-anchor="middle" class="t">Checks run</text>
-  <text x="615" y="214" text-anchor="middle" class="s">on the delivered bytes,</text>
-  <text x="615" y="230" text-anchor="middle" class="s">no model judge</text>
+  <text x="615" y="214" text-anchor="middle" class="s">bytes + 0-byte shadow probe,</text>
+  <text x="615" y="230" text-anchor="middle" class="s">disprover on same-provider</text>
 
   <!-- owner row -->
   <rect x="540" y="290" width="340" height="56" rx="6" class="store"/>

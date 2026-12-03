@@ -102,3 +102,20 @@ Mapped delegations resolve directly to the delegate task's requirements and inst
 acceptance no longer maintains a separately updated copy. Rescope uses stable delegate item IDs and
 instruction sources. Requirement-bound proof is reusable by worker and reviewer; acceptance separately
 refers to the returned delivery. See verification.md for current semantics and measurement limits.
+
+
+## Staged pipelines, non-punitive steering, lease-bounded execution, and typed control origins (2026-11-27 to 2026-12-03)
+
+1. **Non-punitive `steer` and `resume`, plus `inputs_from` staged pipelines.** `delegate(action="steer")` appends
+   mid-flight guidance or releases the next stage without incrementing the three-rework cap, `delegate(action="resume")`
+   re-queues a paused or interrupted specialist task cleanly, and `inputs_from=[request_id, ...]` holds a downstream
+   delegation staged until its upstreams finish—binding their verified output paths and SHA-256 digests into the
+   downstream brief automatically inside the monitor poll without waking the coordinator in between.
+2. **Unified `specialist_client` without wall-clock `deadline` assassination.** Research and engineering delegations
+   share `tabularium/delegation/specialist_client.py` (with local calls dispatched in-process via `invoke_inprocess` and
+   recorded in WAL SQLite). Arbitrary wall-clock `deadline` / `expire_requests` cancellation is removed: long jobs run
+   until completed, paused, or cancelled, bounded by OS file leases (`worker_lease.py`), heartbeats, and `RunawayStop`.
+3. **Typed `controls.origin` (`owner` | `coordinator` | `runtime`).** Every row in `controls` carries a typed `origin`.
+   Owner follow-ups (`'owner'`) and coordinator `steer` / `rescope` messages (`'coordinator'`) enter `scope_updates()`
+   and `verification.uncovered_sources()`, whereas internal runtime wakeups (`'runtime'`, such as watched-PID exit
+   notices) wake the worker without posing as new scope obligations.

@@ -467,3 +467,26 @@ No new model calls or usage estimates are introduced. Existing result files are 
 
 Evaluator version 4 changes the benchmark fingerprint, so scores produced under the old comparison
 rules cannot silently be compared with the new scores. The invoice case also advances to version 2.
+
+
+## Tabularium-Bench, causal ablations, paired bootstrap CIs, and isolated receipt replay (2026-12-03)
+
+1. **`Tabularium-Bench` (`--bench`) and `RuntimePolicy` (`--ablate <rail>`).** Alongside the six baseline cases in
+   `benchmark_cases.json`, `src/tabularium/learning/tabularium_bench.json` provides twelve multi-category objective
+   cases spanning quantitative reconciliation, multi-filing synthesis, schema migration, code debugging, bilingual
+   entity resolution, edge-case arithmetic, and multi-constraint planning (`tabularium eval <agent> --bench --k 3`).
+   `src/tabularium/core/policy.py` defines an immutable `RuntimePolicy` toggled via `--ablate <rail>`
+   (`no-shadow-check`, `no-disprover`, `no-promise-gate`, `no-citation-gate`, `no-hybrid-recall`, `no-work-facts`,
+   `no-lesson-hints`) so individual verification and memory rails can be ablated cleanly without code edits.
+2. **Paired bootstrap confidence intervals (`paired_bootstrap_ci`).** `regression.compare()` computes 2,000-resample
+   paired bootstrap 95% confidence intervals (`mean_delta`, `ci95_low`, `ci95_high`) over matched case scores so
+   comparisons report statistical uncertainty alongside pass-every-time and flaky counts.
+3. **Rehearsal store isolation and historical `actions/*.json` receipt replay.** `agent.rehearsal()` binds ephemeral
+   `DurableInbox` and `Outbox` SQLite stores in a temporary directory and suppresses live outbound `foreground_bounce`
+   notifications, preventing offline replays and exams from polluting live `usage_events`. `correction_eval.py` loads
+   the historical turn's `actions/*.json` tool receipts and replays matching read-only tool outputs inside `rehearsal()`,
+   allowing tool-output misreadings to be re-tested without live side effects.
+4. **Split `memory_exam` modes and stateful lifecycle invariant checking.** `memory_exam.py` separates
+   `mode="consolidation"` (`read_memory` only, isolating `memory.md` for candidate tidy-up gating) from `mode="recall"`
+   (the full memory and archive toolset), and `tests/test_first_principles_architecture.py` runs a 250-step randomised
+   stateful model-checker across `TaskStore`, `lifecycle`, `task_decisions`, and typed `controls.origin`.

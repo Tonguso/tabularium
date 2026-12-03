@@ -18,21 +18,21 @@
   <!-- owner -->
   <rect x="20" y="150" width="120" height="70" rx="6" class="box"/>
   <text x="80" y="180" text-anchor="middle" class="t">Owner</text>
-  <text x="80" y="198" text-anchor="middle" class="s">Telegram, dashboard</text>
+  <text x="80" y="198" text-anchor="middle" class="s">Telegram, voice, web</text>
 
   <!-- agent process -->
   <rect x="200" y="40" width="400" height="300" rx="8" class="proc"/>
-  <text x="212" y="60" class="s">ONE AGENT PROCESS (four of them, one engine)</text>
+  <text x="212" y="60" class="s">ONE AGENT PROCESS (cast in roster.json, one engine)</text>
 
   <rect x="220" y="150" width="90" height="70" rx="6" class="store"/>
   <text x="265" y="180" text-anchor="middle" class="t">Inbox</text>
-  <text x="265" y="198" text-anchor="middle" class="s">durable queue</text>
+  <text x="265" y="198" text-anchor="middle" class="s">WAL SQLite</text>
 
   <rect x="340" y="110" width="140" height="150" rx="6" class="box"/>
   <text x="410" y="138" text-anchor="middle" class="t">Turn loop</text>
-  <text x="410" y="160" text-anchor="middle" class="s">model call</text>
-  <text x="410" y="178" text-anchor="middle" class="s">tool dispatch, receipts</text>
-  <text x="410" y="196" text-anchor="middle" class="s">reply envelope</text>
+  <text x="410" y="160" text-anchor="middle" class="s">model call (cached)</text>
+  <text x="410" y="178" text-anchor="middle" class="s">ExecutionHost, receipts</text>
+  <text x="410" y="196" text-anchor="middle" class="s">reply + citations</text>
   <text x="410" y="214" text-anchor="middle" class="s">claims checked</text>
   <text x="410" y="232" text-anchor="middle" class="s">against records</text>
 
@@ -42,16 +42,16 @@
 
   <!-- worker -->
   <rect x="340" y="282" width="140" height="46" rx="6" class="box"/>
-  <text x="410" y="301" text-anchor="middle" class="t">Worker process</text>
-  <text x="410" y="318" text-anchor="middle" class="s">same loop, per task, leased</text>
+  <text x="410" y="301" text-anchor="middle" class="t">Worker pool</text>
+  <text x="410" y="318" text-anchor="middle" class="s">leased, worktree / sandbox</text>
 
   <!-- records -->
   <rect x="660" y="80" width="220" height="190" rx="6" class="store"/>
-  <text x="770" y="106" text-anchor="middle" class="t">Records</text>
+  <text x="770" y="106" text-anchor="middle" class="t">Records (WAL SQLite &amp; files)</text>
   <text x="770" y="130" text-anchor="middle" class="s">task store: tasks, decisions,</text>
   <text x="770" y="146" text-anchor="middle" class="s">delegations, requirements, proof</text>
-  <text x="770" y="170" text-anchor="middle" class="s">memory file and conversation archive</text>
-  <text x="770" y="194" text-anchor="middle" class="s">skills with lesson ledgers</text>
+  <text x="770" y="170" text-anchor="middle" class="s">memory, RRF recall, work_facts</text>
+  <text x="770" y="194" text-anchor="middle" class="s">skills, checks/*.py, scripts/*.py</text>
   <text x="770" y="218" text-anchor="middle" class="s">receipts, checkpoints, health</text>
   <text x="770" y="250" text-anchor="middle" class="cap">the only authority on fact</text>
 

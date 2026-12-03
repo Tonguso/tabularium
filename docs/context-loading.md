@@ -126,3 +126,25 @@ calls a month, and 22 of those tools made 2.9% of its tool calls while being 46%
 The private agent already has a short tool list and is unchanged. One real turn on each subscription route
 called a listed tool this way and answered correctly; the fallback route was not tested with a real call. The
 effect on cost is read from tokens per turn on the weekly scorecard.
+
+
+## Prefix-cached seed pinning, wire-only attachment notes, and hybrid recall (2026-12-01 to 2026-12-03)
+
+1. **Seed-pinned core memory and API prompt caching.** Moving core memory onto `window[-1]` on every turn mutated the
+   previous turn's message whenever a new turn arrived, invalidating provider prefix caches. `request_context.py` now
+   attaches fresh core memory to the opening seed message (`window[0]`), keeping completed intermediate turns
+   byte-identical across multi-turn conversations, while `turn_loop.py` attaches tool-list `cache_control` breakpoints
+   on Anthropic API calls and per-chat `ResponsesContext` continuation state on OpenAI Responses calls.
+2. **Wire-only attachment notes (`_turn_notes`).** Local attachment cache paths (`Saved originals: ...`) are stored in
+   `agent._turn_notes` for the active wire request only and never written into persisted `conversations` or
+   `conversation_recall.sqlite3`.
+3. **Surfaced decisions, `domain_fact`, and credential guard.** Core memory view (`memory_context.py`) surfaces active
+   sourced preferences, active sourced decisions, and active sourced domain facts (`domain_fact`: durable project, desk,
+   and workflow facts), extracted both explicitly and during quiet-period consolidation (`fact_extractor.py`).
+   `memory_store.contains_secret` rejects API keys, tokens, and PEM keys at both write and memory-exam boundaries.
+4. **Hybrid `FTS5` BM25 + bilingual concept + `float32` vector RRF recall and bi-temporal `work_facts`.** Automatic
+   recall (`semantic_index.py`, `conversation_recall.py`, `work_facts.py`) combines SQLite `FTS5` (with CJK bigrams and
+   Lucene BM25 IDF), offline English–Chinese concept expansion, and optional SQLite-cached `float32` cosine embeddings
+   via Reciprocal Rank Fusion (`hybrid_rrf`), while shared technical observations (`work_facts.sqlite3`, excluding the
+   private role) track `valid_from`, `valid_to`, and `superseded_by` so retired endpoints drop out of default recall
+   without losing audit history.

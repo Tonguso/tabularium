@@ -5,12 +5,22 @@ machine. Treat it as you would any automation with those rights.
 
 - **Reporting.** Open a GitHub issue marked "security" for problems that do not expose a secret or a person, or
   contact the maintainer through the repository's profile for those that do.
-- **Credentials.** All keys live in the home folder's `.env`, which is never committed, and are redacted from logs by
-  `agent_logging`. Do not put credentials in skills, memory or prompts.
-- **Prompt injection.** Content read from the web, email or documents is treated as data; after reading outside
-  content, sending email and destructive commands become parked actions that need the owner's yes (see the taint
-  rail in the white paper). This reduces, and does not eliminate, the risk.
-- **Isolation.** Command screening is a pattern list, not a sandbox. Run the agents under an account with no more
-  rights than the work needs.
+- **Credentials.** All keys live in the home folder's `.env`, which is never committed, are stripped from model-directed
+  child process environments (`child_env`), and are redacted from logs by `agent_logging`. In addition,
+  `memory_store.contains_secret` actively rejects API keys, bearer/bot tokens and private keys at both memory-write and
+  memory-exam boundaries. Never put credentials in skills, memory or prompts.
+- **Prompt injection and action gates.** Content read from the web, email or documents is treated as data. Destructive
+  commands and desktop control require explicit owner confirmation via durable parked actions, outbound email to any
+  recipient not previously written or approved by the owner waits for the owner's yes with the exact message shown, and
+  structured source figures reported in replies are checked against `actions/*.json` receipts via proof-carrying
+  `citations`. These controls reduce, and do not eliminate, prompt-injection risk.
+- **Subprocess and filesystem isolation.** File tools are confined to each agent's own folder and configured
+  `work_roots` (`core/boundary.py`), and engineering builds run in detached Git worktrees. On Linux (`bwrap`) and macOS
+  (`sandbox-exec`), background worker shell commands execute inside a read-only root filesystem with writes restricted to
+  `boundary.writable_roots()` when those utilities are installed; on Windows, subprocesses run inside Job Objects
+  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with stripped `.env` secrets, while still sharing the OS account's ACLs. Run
+  the agents under an OS account with no more rights than the work needs.
+- **Role privacy.** The `private` role holds no shell, cannot delegate, does not participate in the learning loop or
+  shared `work_facts` store, and its memory and conversations are off limits to maintainers.
 - **Owner check.** The agents answer only the Telegram user id in `OWNER_TELEGRAM_USER_ID` and refuse everyone
   else.

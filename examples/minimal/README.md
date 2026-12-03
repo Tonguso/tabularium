@@ -19,10 +19,10 @@ Steps, in an empty folder, with the package installed (see the main [README](../
 tabularium init coordinator
 ```
 
-Fill in `.env` (your Telegram user id, the bot token, one model key), edit `coordinator\SKILL.md` so it describes you and
+Fill in `.env` (your Telegram user id, the bot token, one model key), edit `coordinator/SKILL.md` so it describes you and
 the agent you want, then:
 
-```bat
+```sh
 tabularium run coordinator
 ```
 

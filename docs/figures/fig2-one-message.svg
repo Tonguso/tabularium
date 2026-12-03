@@ -24,26 +24,26 @@
   <rect x="180" y="70" width="160" height="86" rx="6" class="store"/>
   <text x="190" y="88" class="n">2</text>
   <text x="260" y="106" text-anchor="middle" class="t">Request built</text>
-  <text x="260" y="124" text-anchor="middle" class="s">history, memory read fresh,</text>
+  <text x="260" y="124" text-anchor="middle" class="s">seed-pinned memory, notes,</text>
   <text x="260" y="140" text-anchor="middle" class="s">live tasks, questions, rulings</text>
 
   <rect x="370" y="70" width="160" height="86" rx="6" class="box"/>
   <text x="380" y="88" class="n">3</text>
   <text x="450" y="106" text-anchor="middle" class="t">Model works</text>
-  <text x="450" y="124" text-anchor="middle" class="s">tools run by the runtime,</text>
-  <text x="450" y="140" text-anchor="middle" class="s">each with a receipt on disk</text>
+  <text x="450" y="124" text-anchor="middle" class="s">parallel reads, ExecutionHost,</text>
+  <text x="450" y="140" text-anchor="middle" class="s">each tool leaves a receipt</text>
 
   <rect x="560" y="70" width="160" height="86" rx="6" class="box"/>
   <text x="570" y="88" class="n">4</text>
   <text x="640" y="106" text-anchor="middle" class="t">Reply envelope</text>
   <text x="640" y="124" text-anchor="middle" class="s">text plus declared claims:</text>
-  <text x="640" y="140" text-anchor="middle" class="s">work, question, answers</text>
+  <text x="640" y="140" text-anchor="middle" class="s">work, answers, citations</text>
 
   <rect x="750" y="70" width="130" height="86" rx="6" class="store"/>
   <text x="760" y="88" class="n">5</text>
   <text x="815" y="106" text-anchor="middle" class="t">Claims checked</text>
-  <text x="815" y="124" text-anchor="middle" class="s">against the task</text>
-  <text x="815" y="140" text-anchor="middle" class="s">store and the inbox</text>
+  <text x="815" y="124" text-anchor="middle" class="s">task store, inbox &amp;</text>
+  <text x="815" y="140" text-anchor="middle" class="s">tool receipts</text>
 
   <path d="M150,113 L180,113" class="l"/>
   <path d="M340,113 L370,113" class="l"/>
@@ -59,6 +59,6 @@
   <text x="720" y="284" text-anchor="middle" class="s">a question records its message id on the decision</text>
   <path d="M850,156 L850,236" class="l"/>
 
-  <text x="20" y="262" class="s">Checked: a promise of work with no job started, a reply that skips</text>
-  <text x="20" y="278" class="s">one of the owner's messages, a status that contradicts the task store.</text>
+  <text x="20" y="262" class="s">Checked: empty work promise, skipped message, task-store contradiction,</text>
+  <text x="20" y="278" class="s">or novel source figure without a byte-backed quote in citations.</text>
 </svg>

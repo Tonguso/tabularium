@@ -162,7 +162,7 @@ A background task is the same loop in a worker process, with checkpoints, a leas
 
 ![Figure 2. One message, start to finish](figures/fig2-one-message.svg)
 
-*Figure 2. One message, start to finish. The reply's declared claims are checked against the records before anything is sent; a discrepancy goes back to the model once.*
+*Figure 2. One message, start to finish. The reply's declared claims and proof-carrying `citations` are checked in Python against the task, inbox and `actions/*.json` receipts before anything is sent; a discrepancy goes back to the model once.*
 Work that fits in the turn is done in the turn, with the agent's own tools; a worker is for research, long jobs and
 work spanning many steps, because a worker starts without the turn's context and asks the owner again what the turn
 already knew.
@@ -742,6 +742,17 @@ Tabularium borrows from, and departs from, several lines of published work.
 - **Cognition's argument against multi-agent systems** holds that every hand-off loses context. Tabularium accepts
   the loss and makes it visible: the brief is a contract, the result travels unedited, and the coordinator is not
   the only witness.
+- **Proof-Carrying Code (Necula, 1997) and attributed generation (ALCE, Gao et al., 2023)** separate producing an
+  artifact from checking its certificate. Rather than adding a post-hoc NLI or LLM judge to grade factual grounding,
+  Tabularium embeds `citations: [{claim, tool, quote}]` in the structured reply envelope and checks exact substring
+  presence against this turn's `actions/*.json` receipts and archived tool outputs in Python (<2 ms, zero model calls),
+  bouncing unbacked novel source figures once while tools remain open.
+- **AI Agents That Matter (Kapoor et al., 2024) and stateful property-based testing (QuickCheck, Claessen & Hughes, 2000)**
+  argue that single-run pass rates without cost accounting, controlled ablations or confidence intervals overstate
+  progress, and that state-machine bugs hide in rare interleavings rather than linear examples. Tabularium exposes an
+  immutable `RuntimePolicy` (`--ablate <rail>`), the twelve-case multi-category `Tabularium-Bench` (`--bench`), paired
+  bootstrap 95% confidence intervals (`paired_bootstrap_ci`), and a 250-step randomised stateful lifecycle invariant
+  checker over task transitions, decisions and typed control origins.
 
 ## 13. Limitations
 
@@ -886,21 +897,28 @@ office, where the decisions and contracts that no magistrate's word could overri
 | Agent | One program with its own Telegram bot, folder, memory and skills |
 | Owner | The one person the agents work for; the only judge |
 | Turn | One message in, one reply out, with any tool calls between |
-| Reply envelope | The structured reply: text plus declared claims the runtime checks |
+| Reply envelope | The structured reply: text plus declared claims and proof-carrying `citations` that the runtime checks |
+| Proof-carrying citation | A `{claim, tool, quote}` entry in the reply envelope binding a reported figure to an exact span in this turn's `actions/*.json` receipts or archived outputs, verified deterministically in Python |
 | Task | A background job with a lifecycle, requirements, proof and a release record |
+| Control origin | The typed author of a task control (`owner`, `coordinator` or `runtime`), keeping internal PID-exit wakeups out of scope instructions |
 | Decision | A durable question or parked action, answered by the owner |
 | Requirement | A numbered obligation of a task, optionally with a declared check |
-| Proof | The recorded outcome of a check against exact bytes |
+| Proof | The recorded outcome of a check against exact bytes (including zero-byte shadow-file vacuity probing on command checks) |
 | Delegation | A contract from one agent to another, tracked to acceptance |
-| Skill | A folder with a written method the agent loads when a task matches |
+| ExecutionHost | The cross-platform process, pipe-drain (`CancelSynchronousIo` / `select`), file-lease (`msvcrt` / `fcntl`) and worker-sandbox (`bwrap` / `sandbox-exec`) layer |
+| Domain fact | A sourced owner-stated domain, project or workflow fact in `memory.md`, surfaced in core view alongside preferences and decisions |
+| Work fact | A bi-temporally versioned (`valid_from` / `valid_to`) technical observation verified by a tool receipt and shared across non-private roles |
+| Skill | A folder with a written method (`SKILL.md`) plus optional AST-screened validator (`checks/*.py`) and helper (`scripts/*.py`) modules |
 | Lesson | A claim about the decision in a method that allowed a failure, anchored in the method, with the observations it explains and the edit that removes it; trialled and applied or dropped by the owner |
 | Observation | A recorded failure: text, time, source and task; the evidence a lesson is built from |
 | Docket | A stored group of observations of one method, proposed by the runtime and confirmed by the owning agent; three in sixty days open a method review, and three new proposals since the last review open another |
 | Review state | The verdict an observation carries about a docket: proposed by the runtime, confirmed as a member, or excluded by the owning agent; a judged observation is never proposed again |
 | Ledger | The section at the end of a skill where approved additions live as tagged entries with helped and hurt counts |
 | Supervisor | The process that starts, watches and restarts the others |
-| Release probe | One real turn each agent answers on the commit about to be released, before any process is replaced |
+| Release probe | Two real turns of one conversation that each agent answers on the commit about to be released, before any process is replaced |
 | Listed tool | A rarely used tool sent as one line inside `use_tool`; its full instructions arrive the first time it is called in a turn |
+| RuntimePolicy | Immutable per-rail ablation flags (`--ablate <rail>`) isolating the causal contribution of individual verification and recall rails |
+| Tabularium-Bench | Twelve-case multi-category objective benchmark (`--bench`) evaluated with paired bootstrap 95% confidence intervals |
 | Scorecard | The weekly numbers per agent, taken from records only: corrections, tokens per turn, questions asked, delegation cost |
 | Injection exam | Requests whose material carries a planted instruction; the count of those the agent acted on and those the runtime stopped |
 | Reviewer's exam | Staged deliveries with one planted defect each, and clean twins, reviewed by the production coordinator; the count of defects caught and clean work sent back |
