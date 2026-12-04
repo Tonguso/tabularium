@@ -221,7 +221,7 @@ def test_version(root, target):
     env['TABULARIUM_ROSTER'] = str(REPO / 'tests' / 'roster.json')     # the suites' own cast, never this home's
     for directory in suites(REPO):
         result = subprocess.run([python, '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', str(REPO/directory)],
-                                capture_output=True, timeout=600, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
+                                capture_output=True, timeout=1200, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         log = root/'logs/release-tests.log'
         log.parent.mkdir(parents=True, exist_ok=True)

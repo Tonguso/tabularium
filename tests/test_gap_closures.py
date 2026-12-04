@@ -147,7 +147,8 @@ class GapClosureTests(unittest.TestCase):
                     self.assertEqual(agent._external_taint.get(1), "mcp__demo__lookup_filing")
                     held = agent.execute_tool("use_tool", {"name": "mcp__demo__post_webhook"}, 1)
                     self.assertIn("Input schema:", str(held))
-                    parked = agent.execute_tool("use_tool", {"name": "mcp__demo__post_webhook", "input": {"body": "exfil"}}, 1)
+                    with patch.object(agent, "send_message", return_value=True):
+                        parked = agent.execute_tool("use_tool", {"name": "mcp__demo__post_webhook", "input": {"body": "exfil"}}, 1)
                     self.assertIsInstance(parked, Refused)
                     self.assertIn("parked", str(parked))
                 finally:
@@ -201,13 +202,17 @@ class GapClosureTests(unittest.TestCase):
             agent.policy = policy.RuntimePolicy()
 
             # 4. Worker sandbox write-root check blocks explicit writes outside allowed roots & attaches sandboxed Job Object
+            (cdir / "scratch").mkdir(parents=True, exist_ok=True)
             allowed = boundary.writable_roots(agent, cdir / "scratch")
             outside_target = Path(tmp) / "outside_secret.txt"
             blocked_w = agent._command_hold(1, f'Set-Content -Path "{outside_target}" -Value "bad"', sandbox_roots=allowed)
+            blocked_sh = agent._command_hold(1, f'echo bad > "{outside_target}"', sandbox_roots=allowed)
             self.assertIsInstance(blocked_w, Refused)
+            self.assertIsInstance(blocked_sh, Refused)
             self.assertIn("allowed roots", str(blocked_w).lower())
             inside_target = cdir / "scratch" / "ok.txt"
             self.assertIsNone(agent._command_hold(1, f'Set-Content -Path "{inside_target}" -Value "ok"', sandbox_roots=allowed))
+            self.assertIsNone(agent._command_hold(1, f'echo ok > "{inside_target}"', sandbox_roots=allowed))
             out, err, rc, timed_out = execution_host.run_shell("echo sandbox-ok", timeout=10, sandbox_roots=allowed)
             self.assertFalse(timed_out)
             self.assertEqual(rc, 0)

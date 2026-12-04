@@ -45,11 +45,20 @@ jobs:
           pip install -r requirements.txt
           pip install -e . --no-deps
       - name: Cross-platform core & invariant suites
+        shell: bash
         run: |
+          set -o pipefail
           python -X utf8 -m pytest -q -p no:cacheprovider -rfE \
             tests/test_first_principles_architecture.py \
             tests/test_gap_closures.py \
             tests/test_no_names_in_the_package.py \
             tests/test_delegation_agreement.py \
             tests/test_world_class_upgrades.py \
-            tests/test_memory_consolidation.py
+            tests/test_memory_consolidation.py 2>&1 | tee pytest-posix.log
+      - name: Failures as annotations
+        if: failure()
+        shell: bash
+        run: |
+          grep -E "^(FAILED|ERROR) " pytest-posix.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+          grep -E "^E   " pytest-posix.log | head -20 | while IFS= read -r line; do echo "::error::$line"; done
+          tail -1 pytest-posix.log | sed 's/^/::error::/'

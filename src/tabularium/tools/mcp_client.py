@@ -146,6 +146,7 @@ class _StdioMCPConnection:
             try:
                 if proc.poll() is None:
                     execution_host.kill_tree(proc.pid)
+                proc.wait(timeout=2)
             except Exception:
                 pass
             for s in (proc.stdin, proc.stdout, proc.stderr):

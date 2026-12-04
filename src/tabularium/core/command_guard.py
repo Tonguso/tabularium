@@ -75,8 +75,8 @@ class CommandGuard:
     _WRITE_REDIRECT_TARGETS = re.compile(
         r"""(?ix)
         (?:
-            \b(?:out-file|set-content|add-content|export-csv)\b(?:\s+-(?:filepath|literalpath|path))?\s+['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+)
-          | (?:>>?|2>>?)\s*['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+)
+            \b(?:out-file|set-content|add-content|export-csv|tee)\b(?:\s+-(?:filepath|literalpath|path|a))?\s+['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+|/(?!dev/null\b)[^'"\s;|,)}]+)
+          | (?:>>?|2>>?)\s*['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+|/(?!dev/null\b)[^'"\s;|,)}]+)
         )
         """
     )

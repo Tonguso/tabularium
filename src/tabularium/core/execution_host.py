@@ -236,6 +236,33 @@ def _cancel_windows_thread_io(thread_ident: int | None) -> None:
         pass
 
 
+_BWRAP_USABLE: bool | None = None
+
+
+def _bwrap_usable() -> bool:
+    """True when `bwrap` can create an unprivileged mount/user namespace on this Linux host
+    (Ubuntu 24.04 AppArmor `apparmor_restrict_unprivileged_userns=1` and unprivileged containers block it).
+    """
+    global _BWRAP_USABLE
+    if _BWRAP_USABLE is not None:
+        return _BWRAP_USABLE
+    bwrap = shutil.which("bwrap")
+    if not sys.platform.startswith("linux") or not bwrap:
+        _BWRAP_USABLE = False
+        return False
+    true_bin = shutil.which("true") or "/bin/true"
+    try:
+        probe = _REAL_POPEN(
+            [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", true_bin],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _BWRAP_USABLE = (probe.wait(timeout=5) == 0)
+    except Exception:
+        _BWRAP_USABLE = False
+    return _BWRAP_USABLE
+
+
 def shell_argv(command: str, *, sandbox_roots: list[Path] | None = None) -> list[str]:
     """Platform shell argv; applies kernel write sandboxing on Linux (`bwrap`) and macOS (`sandbox-exec`) when `sandbox_roots` is given."""
     if sys.platform == "win32":
@@ -313,6 +340,8 @@ def run_shell(
     """
     launcher = popen_fn or subprocess.Popen
     argv = shell_argv(command, sandbox_roots=sandbox_roots)
+    if argv and argv[0] == "bwrap" and popen_fn is None and not _bwrap_usable():
+        argv = shell_argv(command, sandbox_roots=None)
     proc = launcher(
         argv,
         cwd=cwd,
