@@ -18,6 +18,7 @@ class RuntimePolicy:
     verify_citations: bool = True
     verify_shadow_file: bool = True
     verify_cross_provider: bool = True
+    verify_external_egress: bool = True
     pin_contract: bool = True
     hybrid_recall: bool = True
 
@@ -29,6 +30,7 @@ ABLATIONS: dict[str, str] = {
     "no-citation-gate": "verify_citations",
     "no-shadow-check": "verify_shadow_file",
     "no-cross-provider-disprover": "verify_cross_provider",
+    "no-egress-gate": "verify_external_egress",
     "no-contract-pin": "pin_contract",
     "no-hybrid-recall": "hybrid_recall",
 }

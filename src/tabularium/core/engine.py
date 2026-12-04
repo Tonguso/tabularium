@@ -676,6 +676,13 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                     "or report the blocker and stop."), chat_id)
         try:
             result = self._execute_tool_unguarded(name, inputs, chat_id)
+            if not self.unproductive(result) and hasattr(self, "_external_taint"):
+                if name in ("web_fetch", "web_search", "browser_navigate", "read_email"):
+                    self._external_taint[chat_id] = name
+                elif name.startswith("mcp__") and getattr(self, "_mcp", None) is not None:
+                    meta = self._mcp.meta(name)
+                    if meta and not meta.get("trusted"):
+                        self._external_taint[chat_id] = name
             result = bound_result(result, self.AGENT_DIR / "context_archive" / "results")
             with state_lock:
                 if name == "read_file":
@@ -766,6 +773,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         self._repeat_calls.pop(chat_id, None)
         self._unproductive_streak.pop(chat_id, None)
         self._episode_reads.pop(chat_id, None)
+        if hasattr(self, "_external_taint"):
+            self._external_taint.pop(chat_id, None)
         from tabularium.core.session_lifecycle import continue_turn
         result = continue_turn(self, messages, chat_id, lambda: self._routing.run(self, messages, chat_id))
         if self.BACKGROUND_TASK_ID or self._rehearsing:
@@ -1030,6 +1039,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
 
 
     def _recover_recent_photos(self):
+        if getattr(self.bot, "is_local_only", False):
+            return
         try:
             from tabularium.channels.owner_telegram import OWNER_CHAT_ID
             recovered = self._images.recover_telegram(self.bot, OWNER_CHAT_ID)

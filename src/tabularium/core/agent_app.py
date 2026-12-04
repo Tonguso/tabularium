@@ -92,6 +92,7 @@ class Config:
     work_roots: tuple = ()                      # folders outside its own the agent may read and write (agent.toml); never
                                                 # another agent's folder or the home's own files (tabularium.core.boundary)
     workers: int = 0                            # optional worker pool size override in agent.toml (0 = role default)
+    mcp_servers: dict = field(default_factory=dict)  # optional MCP tool servers in agent.toml (stdio or HTTP JSON-RPC)
     email_browser_tools: bool = True            # The private agent: neither
     tool_allow: frozenset = frozenset()         # The private agent: only these tools, remember last
     tools_after: tuple = ()                     # ((after_name, schema), ...) insertions into the base list
@@ -220,17 +221,22 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             self._claim_single_instance(cfg.instance_port, cfg.display)
 
         self.SKILL_FILE = self.AGENT_DIR / "SKILL.md"
-        self.TELEGRAM_BOT_TOKEN = os.environ.get(cfg.token_env, "")
+        self.TELEGRAM_BOT_TOKEN = os.environ.get(cfg.token_env, "").strip()
         self.DEFAULT_MODEL_PROVIDER = os.environ.get(cfg.provider_env, cfg.provider_default).lower()
-        if not self.TELEGRAM_BOT_TOKEN:
-            print(cfg.token_missing)
-            sys.exit(1)
-        # A distinct token is required even when starting Python directly.
-        if cfg.shared_token_envs and self.TELEGRAM_BOT_TOKEN in {os.environ.get(k, "") for k in cfg.shared_token_envs}:
-            if cfg.token_refusal_style == "raise":
-                raise SystemExit(cfg.token_refusal)
-            print(cfg.token_refusal)
-            sys.exit(2)
+        from tabularium.channels.owner_telegram import LocalBot, OwnerBot, has_real_token
+        self.LOCAL_ONLY = not has_real_token(self.TELEGRAM_BOT_TOKEN)
+        if self.LOCAL_ONLY:
+            self.TELEGRAM_BOT_TOKEN = ""
+            if not self.BACKGROUND_TASK_ID and not probe:
+                print(f"{cfg.token_env} not set — running in local dashboard mode (http://127.0.0.1:8220).")
+        else:
+            # A distinct token is required whenever Telegram polling is enabled.
+            other_tokens = {os.environ.get(k, "").strip() for k in cfg.shared_token_envs if has_real_token(os.environ.get(k, ""))}
+            if cfg.shared_token_envs and self.TELEGRAM_BOT_TOKEN in other_tokens:
+                if cfg.token_refusal_style == "raise":
+                    raise SystemExit(cfg.token_refusal)
+                print(cfg.token_refusal)
+                sys.exit(2)
 
         # Search setup. Engine order (default AnySearch -> Tavily -> model routes) is a shared dashboard setting.
         self.tavily_client = None
@@ -256,8 +262,7 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             self.PLAYWRIGHT_AVAILABLE = False
             print("Playwright: not available (run: pip install playwright && playwright install chromium)")
 
-        from tabularium.channels.owner_telegram import OwnerBot
-        self.bot = OwnerBot(self.TELEGRAM_BOT_TOKEN, self.AGENT_DIR)
+        self.bot = LocalBot(self.AGENT_DIR) if self.LOCAL_ONLY else OwnerBot(self.TELEGRAM_BOT_TOKEN, self.AGENT_DIR)
         from tabularium.core.agent_runtime import DurableInbox, atomic_json, recover_tool_history
         self.atomic_json = atomic_json
         self.recover_tool_history = recover_tool_history
@@ -291,7 +296,11 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         self.ZSXQ_SCRIPT = self.AGENT_DIR / "scripts" / "zsxq_reader.py"
         self.ZSXQ_REPORTS_DIR = self.AGENT_DIR / "reports"
         self.BROWSER_PROFILE_DIR = str(self.AGENT_DIR / "browser_profile")
+        self._external_taint: dict = {}
+        from tabularium.tools.mcp_client import MCPHub
+        self._mcp = MCPHub(cfg.mcp_servers, self.AGENT_DIR, allow=bool(cfg.role.learns and not cfg.tool_allow))
         atexit.register(self._browser_shutdown)
+        atexit.register(self._mcp.close)
 
         # ── Agent Skills (same design as Claude Code) ──
         # Layer 1: every skill's name+description is injected into the system prompt at startup.
@@ -479,9 +488,35 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             return Failed(f"Error reading file: {e}")
 
 
+    def _command_hold(self, chat_id: int, command: str, *, sandbox_roots=None):
+        """Enforce worker write-root boundaries and provenance-aware external-egress confirmation."""
+        if sandbox_roots:
+            outside = self._writes_outside_roots(command, sandbox_roots)
+            if outside:
+                return Refused(f"Blocked by worker sandbox boundary: command writes outside allowed roots ({outside}).")
+        from tabularium.core import policy as _policy
+        if not _policy.current(self).verify_external_egress:
+            return None
+        taint_src = getattr(self, "_external_taint", {}).get(chat_id)
+        if not taint_src or self.get_auto_mode(chat_id) or self._approved("execute_command", command=command):
+            return None
+        if not self._is_external_egress(command):
+            return None
+        if self.BACKGROUND_TASK_ID:
+            return Refused(
+                f"Needs foreground approval: after reading untrusted external content ({taint_src}), outbound network "
+                f"upload or remote code execution is blocked (`{command[:160]}`). Report the command or ask with task_decision."
+            )
+        return self._park(
+            chat_id,
+            "execute_command",
+            {"command": command},
+            f"After reading external content ({taint_src}), this command sends data externally or runs remote code:\n`{command}`",
+        )
+
     def tool_execute_command(self, command: str, chat_id: int) -> str:
         # /auto on → run everything. Otherwise run routine commands directly and only
-        # confirm genuinely risky ones (delete, format, kill, etc.).
+        # confirm genuinely risky ones (delete, format, kill, or external egress after untrusted reads).
         if self._kills_by_name(command):
             return self.KILL_REFUSAL
         if self.BACKGROUND_TASK_ID and self.config.background_refusals:
@@ -492,6 +527,13 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             return Refused("Needs foreground approval: this risky command was NOT executed. Report the exact command and reason.")
         if not self.get_auto_mode(chat_id) and self._is_dangerous(command) and not self._approved("execute_command", command=command):
             return self._park(chat_id, "execute_command", {"command": command}, f"This looks destructive:\n`{command}`")
+        from tabularium.core import boundary, execution_host
+        from tabularium.records import worktree
+        cmd_to_run, wt_cwd = worktree.remap_command(command)
+        sb_roots = boundary.writable_roots(self, wt_cwd) if self.BACKGROUND_TASK_ID else None
+        egress_held = self._command_hold(chat_id, cmd_to_run, sandbox_roots=sb_roots)
+        if egress_held is not None:
+            return egress_held
         try:
             # Capture BYTES, never text=True. With text=True Python decodes using the locale encoding (cp1252 here),
             # and UTF-8 Chinese contains bytes cp1252 leaves undefined (0x81/0x8D/0x8F/0x90/0x9D — e.g. 班 is E7 8F AD).
@@ -502,10 +544,6 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             # Popen + explicit tree kill, not subprocess.run(timeout=): run() kills only the shell, and any grandchild
             # still holding the stdout pipe keeps communicate() blocked. On 2026-09-29 a runaway multiprocessing sweep
             # held the coordinator inside one "60-second" call for sixteen minutes while the machine swapped itself to death.
-            from tabularium.core import boundary, execution_host
-            from tabularium.records import worktree
-            cmd_to_run, wt_cwd = worktree.remap_command(command)
-            sb_roots = boundary.writable_roots(self, wt_cwd) if self.BACKGROUND_TASK_ID else None
             out, err, rc, timed_out = execution_host.run_shell(
                 cmd_to_run,
                 cwd=wt_cwd,
@@ -818,6 +856,17 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             if not self.PLAYWRIGHT_AVAILABLE:
                 return NOT_INSTALLED
             return self.tool_browser_type(**inputs)
+        elif name.startswith("mcp__") and getattr(self, "_mcp", None) is not None:
+            meta = self._mcp.meta(name)
+            if meta is None:
+                return Refused(f"Unknown MCP tool: {name}")
+            needs_confirm = bool(meta.get("confirm") or (not meta.get("read_only") and getattr(self, "_external_taint", {}).get(chat_id)))
+            if needs_confirm and not self.get_auto_mode(chat_id) and not self._approved(name, **(inputs or {})):
+                if self.BACKGROUND_TASK_ID:
+                    return Refused(f"Needs foreground approval: MCP call `{name}` requires owner confirmation.")
+                return self._park(chat_id, name, inputs or {}, f"MCP action `{name}`:\n`{json.dumps(inputs or {}, ensure_ascii=False)[:500]}`")
+            out = self._mcp.call(name, inputs or {})
+            return out if self.unproductive(out) else self._cap_result(out, limit=40000)
         else:
             return f"Unknown tool: {name}"
 

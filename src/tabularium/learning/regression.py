@@ -575,3 +575,54 @@ def load_config_env(root):
     """The home folder's .env into this process, never printed."""
     from tabularium.config import load_env
     load_env(root)
+
+
+def ablation_table(agent_root) -> str:
+    """Markdown scoreboard comparing the latest full-policy benchmark run against each `--ablate` arm on matching cases."""
+    from tabularium.core import policy as _policy
+    folder = Path(agent_root) / "task_state" / "regression"
+    runs = []
+    if folder.is_dir():
+        for p in sorted(folder.glob("*.json")):
+            try:
+                runs.append(json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+    if not runs:
+        return "No saved evaluation runs found."
+    latest_by_arm: dict[tuple, dict] = {}
+    for r in runs:
+        abls = tuple(sorted(r.get("ablations") or ()))
+        fp = (r.get("benchmark"), r.get("k"))
+        latest_by_arm[(fp, abls)] = r
+    # Group against the newest full-policy run (`ablations == ()`), or newest run overall
+    full_runs = [v for (_, abls), v in latest_by_arm.items() if not abls]
+    ref = full_runs[-1] if full_runs else runs[-1]
+    ref_fp = (ref.get("benchmark"), ref.get("k"))
+    matching = [(abls, r) for (fp, abls), r in sorted(latest_by_arm.items(), key=lambda x: (len(x[0][1]), x[0][1])) if fp == ref_fp]
+    ref_scores = {
+        c["id"]: (sum(1.0 for a in c.get("attempts", []) if a.get("passed")) / max(1, len(c.get("attempts") or [1])))
+        for c in ref.get("cases", [])
+    }
+    lines = [
+        f"| Policy arm (`n={ref.get('n')}`, `k={ref.get('k')}`) | Pass@1 | All-{ref.get('k')} | Req quality | Mean Δ vs Full | 95% Bootstrap CI |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for abls, r in matching:
+        label = "Full policy (all rails ON)" if not abls else ("Ablate: " + ", ".join(f"`{x}`" for x in abls))
+        p1 = f"{r.get('pass_1', 0)}/{r.get('n', 0)}"
+        pk = f"{r.get('pass_k', 0)}/{r.get('n', 0)}"
+        qual = f"{(r.get('quality') or 0.0):.1%}"
+        if not abls or r is ref:
+            delta_s, ci_s = "baseline", "—"
+        else:
+            arm_scores = {
+                c["id"]: (sum(1.0 for a in c.get("attempts", []) if a.get("passed")) / max(1, len(c.get("attempts") or [1])))
+                for c in r.get("cases", [])
+            }
+            shared = sorted(set(ref_scores) & set(arm_scores))
+            ci = _policy.paired_bootstrap_ci([ref_scores[k] for k in shared], [arm_scores[k] for k in shared])
+            delta_s = f"{ci['mean_delta']:+.1%}" if ci["mean_delta"] is not None else "—"
+            ci_s = f"[{ci['ci95_low']:+.1%}, {ci['ci95_high']:+.1%}]" if ci["ci95_low"] is not None else "—"
+        lines.append(f"| {label} | {p1} | {pk} | {qual} | {delta_s} | {ci_s} |")
+    return "\n".join(lines)

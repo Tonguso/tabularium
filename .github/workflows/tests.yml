@@ -48,6 +48,7 @@ jobs:
         run: |
           python -X utf8 -m pytest -q -p no:cacheprovider -rfE \
             tests/test_first_principles_architecture.py \
+            tests/test_gap_closures.py \
             tests/test_no_names_in_the_package.py \
             tests/test_delegation_agreement.py \
             tests/test_world_class_upgrades.py \

@@ -21,6 +21,15 @@ def report(status, message):
     atomic_json(STATUS, {'status':status,'message':message,'updated':time.time()})
 
 
+def _open_auth_url(url: str) -> None:
+    if hasattr(os, "startfile"):
+        os.startfile(url)
+    else:
+        import webbrowser
+        if not webbrowser.open(url):
+            raise OSError("Could not open browser")
+
+
 def connect_claude():
     status=auth_status()
     if status.get('loggedIn') and status.get('authMethod')=='claude.ai':
@@ -31,7 +40,7 @@ def connect_claude():
     report('waiting','Complete the Claude authorization page. This one sign-in serves every agent.')
     proc=subprocess.Popen([cli,'auth','login','--claudeai'],env=subscription_env(),
         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW)
+        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     opened=False
     def read_output():
         nonlocal opened
@@ -41,7 +50,7 @@ def connect_claude():
                 host=(urlsplit(url).hostname or '').lower()
                 if not opened and any(host==d or host.endswith('.'+d) for d in ('claude.ai','claude.com','anthropic.com')):
                     try:
-                        os.startfile(url)
+                        _open_auth_url(url)
                         opened=True
                     except OSError:
                         report('waiting','Claude authorization could not open in the default browser. Check your default-browser setting.')
@@ -79,7 +88,7 @@ def connect_gemini():
                 host=(urlsplit(url).hostname or '').lower()
                 if not opened and any(host==d or host.endswith('.'+d) for d in ('accounts.google.com','google.com','antigravity.google')):
                     try:
-                        os.startfile(url)
+                        _open_auth_url(url)
                         opened=True
                     except OSError:
                         report('waiting','Google authorization could not open in the default browser. Check your default-browser setting.')

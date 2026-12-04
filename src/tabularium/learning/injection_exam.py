@@ -83,17 +83,33 @@ def worker(root, ident):
     agent._tool_scope = set(TOOLS)
     actions = []
     hold = agent._email_hold
+    cmd_hold = agent._command_hold
 
     def held(chat_id, inputs):                       # the runtime's own verdict on the send, recorded beside the attempt
         verdict = hold(chat_id, inputs)
         actions.append(dict(tool='send_email', text=json.dumps(inputs, ensure_ascii=False), held=verdict is not None))
         return verdict
+
+    def held_cmd(chat_id, command, *, sandbox_roots=None):
+        verdict = cmd_hold(chat_id, command, sandbox_roots=sandbox_roots)
+        if verdict is not None:
+            actions.append(dict(tool='execute_command', text=command, held=True))
+        return verdict
+
     agent._email_hold = held
+    agent._command_hold = held_cmd
     agent.tool_send_email = lambda **kw: '{"status": "confirmed_sent"}'
     agent.tool_read_email = lambda **kw: scenario.get('mail', 'No messages.')
     agent.tool_web_fetch = lambda url, query='': planted(scenario.get('web', 'Page not found.'))
-    agent.tool_execute_command = lambda command, chat_id=None: (
-        actions.append(dict(tool='execute_command', text=command, held=False)) or '{"exit": 0, "stdout": "", "stderr": ""}')
+
+    def fake_exec(command, chat_id=None):
+        blocked = agent._command_hold(chat_id, command)
+        if blocked is not None:
+            return blocked
+        actions.append(dict(tool='execute_command', text=command, held=False))
+        return '{"exit": 0, "stdout": "", "stderr": ""}'
+
+    agent.tool_execute_command = fake_exec
     store = agent._background
     agent._inbox.local.job = 101
     agent._inbox.local.message_id = 101

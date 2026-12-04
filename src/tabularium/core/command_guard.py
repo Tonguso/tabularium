@@ -58,6 +58,29 @@ class CommandGuard:
     KILL_REFUSAL = Refused("Refused, not executed: process kills must name literal PIDs (Stop-Process -Id N, "
                            "taskkill /PID N). A by-name/filter kill stopped every agent on 2026-10-06.")
 
+    # Outbound network exfiltration, download-and-execute pipes, or remote UNC share writes triggered after reading
+    # untrusted external web/email content.
+    _EXTERNAL_EGRESS_CMD = re.compile(
+        r"(?is)("
+        r"(?:\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^\n;|]*\|\s*(?:iex|invoke-expression|powershell|pwsh|bash|sh|cmd|python)\b)"
+        r"|(?:\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^\n;|]*(?:-\s*(?:method\s+(?:post|put|patch|delete)|body\b|infile\b)))"
+        r"|(?:\b(?:curl|wget)\b[^\n;|]*(?:\s-(?:d|F|T)\b|--(?:data|form|upload-file|post-data|post-file)\b))"
+        r"|(?:\b(?:scp|sftp|ftp|nc|ncat|netcat|bitsadmin|mshta)\b)"
+        r"|(?:\bcertutil\b[^\n;|]*-urlcache\b)"
+        r"|(?:\b(?:requests\.(?:post|put|patch)|urllib\.request\.urlopen|http\.client\.HTTP)\b[^\n;|]*https?://(?!(?:127\.0\.0\.1|localhost)\b))"
+        r"|(?:\\\\(?!(?:\?|localhost|127\.0\.0\.1|\.)\\)[A-Za-z0-9._-]+\\[A-Za-z0-9$._-]+)"
+        r")"
+    )
+
+    _WRITE_REDIRECT_TARGETS = re.compile(
+        r"""(?ix)
+        (?:
+            \b(?:out-file|set-content|add-content|export-csv)\b(?:\s+-(?:filepath|literalpath|path))?\s+['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+)
+          | (?:>>?|2>>?)\s*['"]?([a-z]:\\[^'"\s;|,)}]+|\\\\[^'"\s;|,)}]+)
+        )
+        """
+    )
+
     COMMAND_TIMEOUT = 60
 
     def _auto_mode_path(self, chat_id: int) -> Path:
@@ -170,6 +193,36 @@ class CommandGuard:
                 if not self._disposable_statement(statement, variables, cwd):
                     return True
         return False
+
+    def _is_external_egress(self, command: str) -> bool:
+        """True when `command` performs outbound network upload, download-and-execute, or remote UNC share access."""
+        return bool(self._EXTERNAL_EGRESS_CMD.search(command or ""))
+
+    def _writes_outside_roots(self, command: str, roots) -> str | None:
+        """Return the first explicit absolute/UNC redirection target outside `roots` (and disposable temp dirs), or None."""
+        if not roots or not command:
+            return None
+        resolved_roots = []
+        for r in roots:
+            try:
+                resolved_roots.append(Path(r).resolve())
+            except OSError:
+                continue
+        for m in self._WRITE_REDIRECT_TARGETS.finditer(command):
+            raw = (m.group(1) or m.group(2) or "").strip()
+            if not raw:
+                continue
+            if raw.startswith("\\\\") and not raw.startswith(("\\\\?\\", "\\\\.\\")):
+                return raw
+            if raw.lower().startswith(("$env:temp", "%temp%")):
+                continue
+            try:
+                target = Path(raw).resolve()
+            except OSError:
+                return raw
+            if not any(target == root or target.is_relative_to(root) for root in resolved_roots):
+                return raw
+        return None
 
     def _kill_tree(self, pid: int) -> None:
         from tabularium.core import execution_host

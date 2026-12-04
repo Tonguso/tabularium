@@ -392,13 +392,22 @@ class ToolSchemas:
     def _preset_verification(self):
         return bool(self.BACKGROUND_TASK_ID and self._background.preset_case(int(self.BACKGROUND_TASK_ID)))
 
+    def _mcp_deferred(self) -> dict[str, str]:
+        mcp = getattr(self, "_mcp", None)
+        return mcp.deferred_map() if mcp is not None and mcp.active() else {}
+
     def get_tools(self, provider: str) -> list:
-        """The tool list a request carries. The tools of deferred_tools.DEFERRED are one line each inside use_tool;
-        an agent with a chosen short list (Config.tool_allow) carries all of its tools in full."""
+        """The tool list a request carries. The tools of deferred_tools.DEFERRED (and configured MCP servers) are one line
+        each inside use_tool; an agent with a chosen short list (Config.tool_allow) carries all of its tools in full."""
         tools = self.available_tools(provider)
         if not self.config.tool_allow:
             keep_active = {"code_outline", "code_references"} if getattr(getattr(self.config, "role", None), "entry", "") == "engineer" else ()
-            tools = deferred_tools.fold(tools, None if provider == "anthropic" else openai_tool, keep_active=keep_active)
+            tools = deferred_tools.fold(
+                tools,
+                None if provider == "anthropic" else openai_tool,
+                keep_active=keep_active,
+                extra_deferred=self._mcp_deferred(),
+            )
         if provider == "anthropic" and tools:
             tools[-1] = {**tools[-1], "cache_control": dict(self.CACHE_CONTROL)}     # the list is cached up to its last tool
         return tools
@@ -408,7 +417,8 @@ class ToolSchemas:
         and otherwise what the call returns in its place. The first call for a tool in a turn returns the tool's
         instructions and runs nothing, so no tool is used before its description and schema have been read."""
         name = inputs.get("name") if isinstance(inputs, dict) else None
-        schema = next((t for t in self.available_tools("anthropic") if t["name"] == name), None) if name in deferred_tools.DEFERRED else None
+        is_def = name in deferred_tools.DEFERRED or name in self._mcp_deferred()
+        schema = next((t for t in self.available_tools("anthropic") if t["name"] == name), None) if is_def else None
         if schema is None:
             return name, {}, Refused(f"use_tool has no tool named {name!r} here. Read the list in its description.")
         values = inputs.get("input")
@@ -445,7 +455,10 @@ class ToolSchemas:
         email_oa = self.EMAIL_TOOLS_OPENAI if self.EMAIL_AVAILABLE else []
         browser = self.BROWSER_TOOLS_ANTHROPIC if self.PLAYWRIGHT_AVAILABLE else []
         browser_oa = self.BROWSER_TOOLS_OPENAI if self.PLAYWRIGHT_AVAILABLE else []
+        mcp = getattr(self, "_mcp", None)
+        mcp_anth = mcp.anthropic_schemas() if mcp is not None and mcp.active() else []
+        mcp_oa = [openai_tool(t) for t in mcp_anth] if mcp_anth else []
         if provider == "anthropic":
             search = self.TAVILY_SEARCH_TOOL_ANTHROPIC   # the agents' own web_search tool; the engine order decides where it goes
-            return [search] + self.BASE_TOOLS_ANTHROPIC + email + browser
-        return [self.TAVILY_SEARCH_TOOL_OPENAI] + self.BASE_TOOLS_OPENAI + email_oa + browser_oa
+            return [search] + self.BASE_TOOLS_ANTHROPIC + email + browser + mcp_anth
+        return [self.TAVILY_SEARCH_TOOL_OPENAI] + self.BASE_TOOLS_OPENAI + email_oa + browser_oa + mcp_oa

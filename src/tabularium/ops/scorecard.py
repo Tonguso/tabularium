@@ -157,6 +157,64 @@ def incidents_naming(root, name, start, end):
     return count
 
 
+def rolling_trend(root, now=None, days=14):
+    """Daily and 7-day rolling owner-correction rate and runtime safety-rail catches per agent, from records only."""
+    root = Path(root)
+    now_dt = datetime.fromtimestamp(now, LOCAL) if isinstance(now, (int, float)) else (now or datetime.now(LOCAL))
+    today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    span_days = max(7, int(days))
+    window_start = (today_start - timedelta(days=span_days - 1)).timestamp()
+    prev7_start = (today_start - timedelta(days=13)).timestamp()
+    cur7_start = (today_start - timedelta(days=6)).timestamp()
+    tomorrow = (today_start + timedelta(days=1)).timestamp()
+    day_edges = [(today_start - timedelta(days=span_days - 1 - i)).timestamp() for i in range(span_days + 1)]
+    day_labels = [(today_start - timedelta(days=span_days - 1 - i)).strftime("%d %b") for i in range(span_days)]
+
+    per_agent = {}
+    for name in roster.agents():
+        inbox = root / name / "task_state" / "inbox.sqlite3"
+        jobs = _query(inbox, f"SELECT created FROM jobs WHERE {OWNER} AND status='done' AND created>=? AND created<?", (prev7_start, tomorrow))
+        corrs = _query(inbox, "SELECT created FROM usage_events WHERE kind='correction' AND created>=? AND created<?", (prev7_start, tomorrow))
+        bounces = _query(inbox, f"SELECT model, created FROM usage_events WHERE kind='bounce' AND {OF_A_TURN} AND created>=? AND created<?", (prev7_start, tomorrow))
+
+        series = []
+        for idx in range(span_days):
+            d0, d1 = day_edges[idx], day_edges[idx + 1]
+            r0 = (datetime.fromtimestamp(d1, LOCAL) - timedelta(days=7)).timestamp()
+            t_day = sum(d0 <= (j["created"] or 0) < d1 for j in jobs)
+            c_day = sum(d0 <= (c["created"] or 0) < d1 for c in corrs)
+            b_day = sum(d0 <= (b["created"] or 0) < d1 for b in bounces)
+            t_7 = sum(r0 <= (j["created"] or 0) < d1 for j in jobs)
+            c_7 = sum(r0 <= (c["created"] or 0) < d1 for c in corrs)
+            series.append({
+                "date": day_labels[idx],
+                "turns": t_day,
+                "corrections": c_day,
+                "bounces": b_day,
+                "rolling_7d_rate": round(c_7 / t_7, 3) if t_7 else None,
+            })
+
+        turns_7d = sum(cur7_start <= (j["created"] or 0) < tomorrow for j in jobs)
+        corrs_7d = sum(cur7_start <= (c["created"] or 0) < tomorrow for c in corrs)
+        prev_turns = sum(prev7_start <= (j["created"] or 0) < cur7_start for j in jobs)
+        prev_corrs = sum(prev7_start <= (c["created"] or 0) < cur7_start for c in corrs)
+        catches_7d: dict[str, int] = {}
+        for b in bounces:
+            if cur7_start <= (b["created"] or 0) < tomorrow:
+                k = str(b.get("model") or "other")
+                catches_7d[k] = catches_7d.get(k, 0) + 1
+
+        per_agent[name] = {
+            "turns_7d": turns_7d,
+            "corrections_7d": corrs_7d,
+            "rate_7d": round(corrs_7d / turns_7d, 3) if turns_7d else None,
+            "prev_rate_7d": round(prev_corrs / prev_turns, 3) if prev_turns else None,
+            "rail_catches_7d": catches_7d,
+            "daily": series,
+        }
+    return per_agent
+
+
 def weekly(root, now=None, weeks=2):
     out = []
     for back in range(weeks):
@@ -164,7 +222,7 @@ def weekly(root, now=None, weeks=2):
         out.append({"start": start, "end": end,
                     "label": datetime.fromtimestamp(start, LOCAL).strftime("w/c %d %b"),
                     "agents": {name: agent_week(root, name, start, end) for name in roster.agents()}})
-    return {"weeks": out}
+    return {"weeks": out, "rolling_trend": rolling_trend(root, now)}
 
 
 def table(report):

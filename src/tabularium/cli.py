@@ -97,7 +97,7 @@ def init(home, argv, ask=None):
 
 def next_steps(home, slot):
     """What a slot needs after init; the dashboard shows the same sentence for a slot that has no SKILL.md yet."""
-    return (f"fill in {home / '.env'} (your Telegram user id, the bot token, one model key), edit "
+    return (f"fill in {home / '.env'} (one model key; Telegram user id and bot token are optional for local dashboard mode), edit "
             f"{home / slot / 'SKILL.md'} so it describes you and the agent, then: tabularium --home {home} run {slot}")
 
 

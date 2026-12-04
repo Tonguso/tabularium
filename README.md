@@ -7,11 +7,11 @@
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](pyproject.toml)
 [![White paper](https://img.shields.io/badge/docs-white%20paper-informational.svg)](docs/WHITEPAPER.md)
 
-Tabularium runs a small cast of AI agents for one person over Telegram. Each agent is a process with its own bot,
-memory, skills and tools; a supervisor keeps them up; a local dashboard shows what they are doing and what they are
-waiting for. The framework's one rule: no part of the system believes what another part says about its own work. A
-claim of work started, a question asked, a file delivered or a check passed is a record the runtime wrote and can
-read back, or it did not happen.
+Tabularium runs a small cast of AI agents for one person—in your local browser (`<http://127.0.0.1:8220>`) out of the
+box, and optionally over Telegram. Each agent is a process with its own memory, skills, tools and optional Telegram bot;
+a supervisor keeps them up; a local dashboard shows what they are doing and what they are waiting for. The framework's
+one rule: no part of the system believes what another part says about its own work. A claim of work started, a question
+asked, a file delivered or a check passed is a record the runtime wrote and can read back, or it did not happen.
 
 It is the code behind a working system: four agents, six weeks of daily use, over 1,000 offline and stateful invariant
 tests. The design and the failures that produced it are in the white paper: [docs/WHITEPAPER.md](docs/WHITEPAPER.md).
@@ -24,7 +24,7 @@ tests. The design and the failures that produced it are in the white paper: [doc
 
 ## Quickstart
 
-One agent, talking to you on Telegram, in about ten minutes. Windows, Linux or macOS, Python 3.12 or newer.
+One agent, talking to you in your local browser in about a minute (Telegram optional). Windows, Linux or macOS, Python 3.12 or newer.
 
 ```bat
 git clone https://github.com/Tonguso/tabularium.git
@@ -40,28 +40,28 @@ tabularium init coordinator --name Portia --owner Sam
 `init` asks for anything you leave out. It adds the agent to the home's `roster.json` (who your agents are: each one's
 key, role, name, title and picture, and what they call you), writes the agent's folder (`coordinator\SKILL.md`,
 `memory.md`, `agent.toml`, `routing.json`; `--key portia` names the folder) and the installation's `.env` and
-`POLICY.md` into the current folder, the *home* of this installation. The dashboard and every prompt show the agents
-in that roster and no others. Then:
+`POLICY.md` into the current folder, the *home* of this installation. Unedited `<placeholder>` lines in `.env` are
+ignored automatically, so you can start immediately with one model route:
 
-1. Create a bot with [@BotFather](https://t.me/BotFather) and get your own Telegram user id (message
-   [@userinfobot](https://t.me/userinfobot)). Open `.env` and fill in `OWNER_TELEGRAM_USER_ID`,
-   `TELEGRAM_BOT_TOKEN` and one way to reach a model: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or a Claude
-   subscription (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`), the first route in `routing.json`. Each turn
-   takes the first route that answers. Without `ANTHROPIC_API_KEY` the advisor, the specialist reviewer and the
-   exam judges, which call that API directly, report themselves unavailable. The agent answers your user id and
-   refuses everyone else.
+1. Open `.env` and set **one way to reach a model**: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or a
+   Claude subscription (`CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`), or start first and send `/openai connect`
+   in the chat to sign in with a ChatGPT Plus/Pro browser session (stored encrypted with Windows DPAPI or POSIX `0600`
+   permissions on Linux/macOS). Each turn takes the first route in `routing.json` that answers. *(Optional: to also talk
+   on Telegram, create a bot with [@BotFather](https://t.me/BotFather), get your id from
+   [@userinfobot](https://t.me/userinfobot), and set `OWNER_TELEGRAM_USER_ID` and `TELEGRAM_BOT_TOKEN` in `.env`.)*
 2. Open `coordinator\SKILL.md` and write who the agent is and who you are. The template is a plain assistant; everything
    from the tone to what it must ask before doing is yours to change. `agent.toml` holds the settings that are the
-   agent's own (its voice lines, its ports, its background worker pool `workers`, and `work_roots`: the folders outside
-   its own that its file tools may read and write; without them an agent touches only its own folder).
-3. Start it:
+   agent's own (its voice lines, its ports, its background worker pool `workers`, `work_roots` for external folders its
+   file tools may read and write, and optional `[mcp_servers.<name>]` stdio or HTTP Model Context Protocol servers).
+3. Start the agent and dashboard:
 
 ```bat
 tabularium run coordinator
 ```
 
-4. Message your bot. In a second terminal, in the same folder, `tabularium dashboard` and open
-   <http://127.0.0.1:8220> to see the agent's turns, tasks and anything waiting on you.
+4. In a second terminal in the same folder, run `tabularium dashboard` and open <http://127.0.0.1:8220> to chat with
+   your agent directly in the browser (and on Telegram if configured), switch model routes in one click, and review
+   tasks and anything waiting on you.
 
 Every `tabularium` command works on the home folder: the current directory, or `--home PATH`, or `TABULARIUM_HOME`.
 `coordinator` is the coordinator slot of the roster: the agent that can learn from your corrections and, once the other
@@ -77,11 +77,14 @@ agent is in [examples/minimal](examples/minimal/README.md).
 - **Durable everything.** Questions to you, confirmations of risky actions, outgoing messages, task state, tool
   receipts and requirements live in SQLite (`WAL` + `BEGIN IMMEDIATE` write transactions) and files. A crash, a restart
   or an answer that arrives hours later loses nothing.
-- **Background work with proof and OS sandboxing.** Long jobs run in isolated worker pools (bounded by OS leases and
-  heartbeats rather than arbitrary wall-clock deadlines, with detached Git worktrees for engineering edits and Linux
-  `bwrap` / macOS `sandbox-exec` kernel write sandboxing when available), checkpoints, numbered requirements and declared
-  checks that run on the delivered bytes and reject vacuous `exit 0` scripts against a zero-byte shadow file. "Finished"
-  is derived from the records, never declared.
+- **Background work with proof, provenance egress gating and OS sandboxing.** Long jobs run in isolated worker pools
+  (bounded by OS leases and heartbeats rather than arbitrary wall-clock deadlines, with detached Git worktrees for
+  engineering edits, Linux `bwrap` / macOS `sandbox-exec` kernel write sandboxing, and Windows kernel Job Object
+  clipboard/UI & 64-process caps plus `writable_roots()` write screening), while foreground and background shell calls
+  after untrusted external reads (`web_fetch`, `web_search`, `browser_navigate`, `read_email`, untrusted MCP tools) hold
+  outbound network exfiltration for your yes without nagging on routine local reads. Checkpoints, numbered requirements
+  and declared checks run on the delivered bytes and reject vacuous `exit 0` scripts against a zero-byte shadow file.
+  "Finished" is derived from the records, never declared.
 - **Delegation by contract.** A coordinator briefs another agent in-process with numbered obligations, steers or stages
   multi-step pipelines (`steer`, `resume`, `inputs_from`) without rework penalties, and accepts delivery from the checks
   rather than the report (with a cross-provider adversarial disprover check when reviewing work from its own model
@@ -97,18 +100,21 @@ agent is in [examples/minimal](examples/minimal/README.md).
   `FTS5` BM25 + bilingual concept + `float32` vector RRF search, bi-temporal shared work facts across non-private roles,
   `consolidation` (`read_memory` only) and `recall` memory exams, a weekly review that reads every sourced fact against
   what you said later, and tidy-ups applied only after the consolidation exam passes on both versions.
-- **Operations like software.** A supervisor, isolated self-tests, per-task traces, `Tabularium-Bench` (`--bench`) with
-  per-rail causal ablation (`--ablate <rail>`) and paired bootstrap 95% confidence intervals, isolated correction
-  replays over historical `actions/*.json` receipts, live SSE dashboard updates (`/api/stream`), and a weekly scorecard
-  of the numbers a change is judged by: how often you corrected an agent, tokens per turn, how often you were asked, and
-  what delegation cost. Releases go only onto tested, committed code on which each agent has answered one real turn; a
-  release pauses running workers at their next safe point and resumes them on the new build. The dashboard switches an
-  agent's model in one click.
+- **Operations like software.** A supervisor, isolated self-tests, per-task traces, the 50-case `Tabularium-Bench`
+  (`--bench`, 148 objective checks) with per-rail causal ablation (`--ablate <rail>`), `--matrix` Markdown ablation
+  scoreboards, and paired bootstrap 95% confidence intervals, isolated correction replays over historical `actions/*.json`
+  receipts, live SSE dashboard updates (`/api/stream`), a rolling 7-day owner-correction & rail-catch trend, and a weekly
+  scorecard of the numbers a change is judged by: how often you corrected an agent, tokens per turn, how often you were
+  asked, and what delegation cost. Releases go only onto tested, committed code on which each agent has answered one real
+  turn; a release pauses running workers at their next safe point and resumes them on the new build. The dashboard
+  switches an agent's model in one click.
 
-- **A request carries what it needs.** Tools used often are sent in full and run concurrently when side-effect-free; the
-  rest are one line each and arrive with their full instructions the first time an agent reaches for one, alongside AST
-  `code_outline` / `code_references` symbol tools and `@eN` browser element refs. A rule about one tool lives with that
-  tool, not in the prompt every call reads.
+- **A request carries what it needs (including MCP servers).** Tools used often are sent in full and run concurrently
+  when side-effect-free; the rest—including external `[mcp_servers.<name>]` stdio and HTTP JSON-RPC 2.0 tools—are one
+  line each inside `use_tool` (with `.env` secrets stripped unless listed in `env_passthrough`, `actions/*.json`
+  receipts, approval gates on mutating calls, and `private`-role exclusion) and arrive with their full instructions the
+  first time an agent reaches for one, alongside AST `code_outline` / `code_references` symbol tools and `@eN` browser
+  element refs. A rule about one tool lives with that tool, not in the prompt every call reads.
 
 ## Add the rest of the cast
 
@@ -130,14 +136,15 @@ folder; `tabularium start` then starts or restarts everything, and `tabularium s
 ## Configuration
 
 Everything is an environment variable, set in the home folder's `.env` (git-ignored), which `tabularium init`
-writes from the template. A variable already set in the environment wins over the file. The minimal set for one
-agent is three values; the rest are optional.
+writes from the template. Unedited `<placeholder>` lines are skipped automatically, and a variable already set in the
+environment wins over the file. For local browser mode (`127.0.0.1:8220`), only one model credential (or `/openai connect`)
+is needed; add `OWNER_TELEGRAM_USER_ID` and bot tokens when you want Telegram too.
 
 | Variable | Required | What it is |
 |---|---|---|
-| `OWNER_TELEGRAM_USER_ID` | yes | Your Telegram user id; the only user the agents answer |
-| `TELEGRAM_BOT_TOKEN` | yes | The coordinator's bot token; one token per agent, never shared |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | one of them | Model access. Any may be set; routing prefers the configured subscription route and falls back to the API routes |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` | one model route (or `/openai connect` / `CLAUDE_CODE_OAUTH_TOKEN`) | Model access. Any may be set; routing prefers the configured subscription route and falls back to the API routes |
+| `OWNER_TELEGRAM_USER_ID` | for Telegram | Your Telegram user id; the only user the agents answer on Telegram |
+| `TELEGRAM_BOT_TOKEN` | for Telegram | The coordinator's bot token; if omitted, the agent runs in local browser mode on the dashboard |
 | `CLAUDE_CODE_OAUTH_TOKEN` | no | Claude subscription route through the Claude Code CLI |
 | `TABULARIUM_HOME` | no | The home folder, when the command is not run inside it (`--home PATH` does the same) |
 | `LIBRARIAN_…`, `ENGINEER_…`, `PRIVATE_TELEGRAM_BOT_TOKEN` | per agent | Tokens for the other slots |
@@ -192,7 +199,7 @@ The code is one package, `src/tabularium/`; an installation's agents and records
 | `records/` | The task store (`background_runtime`), unified WAL `sqlite_db`, lifecycle table, decisions, requirements and proof, isolated worktrees, outbox, receipts |
 | `channels/` | Telegram with the owner gate; the dashboard's message channel; the local wake-word voice bridge |
 | `models/` | Provider routing, prompt-cached Anthropic/OpenAI/Gemini API & subscription routes, usage accounting |
-| `tools/` | Web search, page reading, AST `code_intel` (`code_outline`, `code_references`), SEC filings, desktop, spreadsheets, video, knowledge archive |
+| `tools/` | First-class `mcp_client` (`[mcp_servers.<name>]`), web search, page reading, AST `code_intel` (`code_outline`, `code_references`), SEC filings, desktop, spreadsheets, video, knowledge archive |
 | `memory/` | The memory file, hybrid `FTS5` + bilingual + `float32` RRF recall (`semantic_index`), bi-temporal `work_facts`, weekly exam, consolidation |
 | `learning/` | Lessons, `checks/*.py` and `scripts/*.py` validators/helpers, trials, benchmark cases, corrections, specialist & disprover reviews |
 | `delegation/` | Briefs as contracts, in-process & CLI audited delegation (`steer`, `resume`, `inputs_from`), research and work clients |
@@ -212,15 +219,16 @@ under `dashboard/`.
 
 ## Reproducing the evaluation
 
-The baseline benchmark is the versioned case set in `src/tabularium/learning/benchmark_cases.json`, and
-`Tabularium-Bench` is the twelve-case multi-category suite in `src/tabularium/learning/tabularium_bench.json` (each case
-carries its version and the provenance of its expected values; see `docs/evaluation.md`). To run them:
+The baseline benchmark is the versioned 6-case set in `src/tabularium/learning/benchmark_cases.json`, and
+`Tabularium-Bench` is the 50-case multi-category objective suite in `src/tabularium/learning/tabularium_bench.json` (148
+objective checks; 56 cases total with baseline; see `docs/evaluation.md`). To run them:
 
 ```
 tabularium eval coordinator --k 1                                  # one pass on baseline cases
 tabularium eval coordinator --k 3                                  # three passes, for reliability
-tabularium eval coordinator --bench --k 3                          # 12-case Tabularium-Bench suite
+tabularium eval coordinator --bench --k 3                          # 56-case full benchmark (50 Tabularium-Bench + 6 baseline)
 tabularium eval coordinator --bench --k 3 --ablate no-citation-gate # controlled causal ablation arm
+tabularium eval coordinator --matrix                               # Markdown ablation scoreboard with 95% bootstrap CIs
 ```
 
 Results are written to `<home>/<agent>/evals/<timestamp>.json`, one file per run, with every requirement's verdict,
@@ -239,12 +247,13 @@ To cite the software, see `CITATION.cff`.
 
 ## Status
 
-Version 0.7. It runs daily, and it is not yet a drop-in product:
+Version 0.8. It runs daily, and it is not yet a drop-in product:
 
-- Cross-platform core, Windows desktop optional. The engine, supervisor, SQLite WAL stores, OS file leases and
-  `ExecutionHost` run across Windows, Linux and macOS (with Linux `bwrap` and macOS `sandbox-exec` worker write
-  sandboxing when installed); GUI desktop automation (`tools/desktop.py`) and Windows DPAPI ChatGPT cookie reading
-  remain Windows-specific optional features.
+- Cross-platform core, Windows desktop optional. The engine, supervisor, local browser mode (`127.0.0.1:8220`),
+  `/openai connect` ChatGPT Plus/Pro OAuth sign-in (`POSIX0600:` on Linux/macOS, DPAPI on Windows), MCP client bridge,
+  SQLite WAL stores, OS file leases and `ExecutionHost` run across Windows, Linux and macOS (with Linux `bwrap`, macOS
+  `sandbox-exec`, and Windows Job Object UI/clipboard & process-cap worker sandboxing); GUI desktop automation
+  (`tools/desktop.py`) and Windows ChatGPT desktop-app cookie reading remain Windows-specific optional features.
 - Subscription model routes (Claude Code, the ChatGPT desktop app, Gemini CLI) depend on those clients being installed
   and signed in; the paid APIs are the fallback.
 - The package names nobody: `roster.json` and `agent.toml` define your owner name, agent names, personas and specialist

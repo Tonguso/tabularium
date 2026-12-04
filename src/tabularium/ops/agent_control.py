@@ -207,6 +207,9 @@ def main(args):
             _policy.from_ablations(ablate_arg)   # validate upfront before launching work
             os.environ["TABULARIUM_ABLATE"] = ablate_arg
         store = None if interactive else TaskStore(agent_root, roster.role(name))
+        if "--matrix" in args:
+            print(regression.ablation_table(agent_root))
+            sys.exit(0)
         cases = regression.load_bench_cases(agent_root) if "--bench" in args else regression.load_cases(agent_root)
         if "--collect" in args:
             import json

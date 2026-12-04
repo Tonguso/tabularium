@@ -127,9 +127,12 @@ def kill_tree(pid: int) -> None:
         pass
 
 
-def _attach_windows_job(proc):
+def _attach_windows_job(proc, *, sandboxed: bool = False):
     """Attach a Windows Job Object without KILL_ON_JOB_CLOSE so normal shell exit spares intentionally
-    launched daemons, while `TerminateJobObject` on timeout kills every descendant atomically."""
+    launched daemons, while `TerminateJobObject` on timeout kills every descendant atomically.
+    When `sandboxed=True` (background workers), kernel UI restrictions block clipboard read/write,
+    display/system tampering and ExitWindows, and cap active child processes at 64.
+    """
     if sys.platform != "win32":
         return None
     pid = getattr(proc, "pid", None)
@@ -144,6 +147,45 @@ def _attach_windows_job(proc):
         job = k32.CreateJobObjectW(None, None)
         if not job:
             return None
+        if sandboxed:
+            class _UI_RESTRICTIONS(ctypes.Structure):
+                _fields_ = [("UIRestrictionsClass", wintypes.DWORD)]
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_ulonglong) for n in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+                )]
+
+            class _BASIC_LIMITS(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                    ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _EXTENDED_LIMITS(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _BASIC_LIMITS),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            ui = _UI_RESTRICTIONS(0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80)
+            k32.SetInformationJobObject(job, 4, ctypes.byref(ui), ctypes.sizeof(ui))
+            ext = _EXTENDED_LIMITS()
+            ext.BasicLimitInformation.LimitFlags = 0x0400 | 0x0008
+            ext.BasicLimitInformation.ActiveProcessLimit = 64
+            k32.SetInformationJobObject(job, 9, ctypes.byref(ext), ctypes.sizeof(ext))
         ph = k32.OpenProcess(0x0101, False, pid)
         if not ph:
             k32.CloseHandle(job)
@@ -296,7 +338,7 @@ def run_shell(
                 out, err = b"", b""
             return out or b"", err or b"", getattr(proc, "returncode", None), True
 
-    job_handle = _attach_windows_job(proc)
+    job_handle = _attach_windows_job(proc, sandboxed=bool(sandbox_roots))
     out_buf = bytearray()
     err_buf = bytearray()
     stop_drain = threading.Event()

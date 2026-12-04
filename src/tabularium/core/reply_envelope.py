@@ -324,7 +324,7 @@ def citation_mismatch(agent, final, turn_started: float, turn_messages) -> str:
     # in the owner's prompt, require at least one verbatim citation span from that turn's tool output.
     if getattr(final, "request", "none") != "done":
         return ""
-    source_outputs = [t for t, _ in outputs if t in SOURCE_READER_TOOLS]
+    source_outputs = [t for t, _ in outputs if t in SOURCE_READER_TOOLS or t.startswith("mcp__")]
     if not source_outputs:
         return ""
     prompt_text = " ".join(str(txt or "") for _, txt in (turn_messages or ()))

@@ -490,3 +490,21 @@ rules cannot silently be compared with the new scores. The invoice case also adv
    `mode="consolidation"` (`read_memory` only, isolating `memory.md` for candidate tidy-up gating) from `mode="recall"`
    (the full memory and archive toolset), and `tests/test_first_principles_architecture.py` runs a 250-step randomised
    stateful model-checker across `TaskStore`, `lifecycle`, `task_decisions`, and typed `controls.origin`.
+
+## 50-case Tabularium-Bench, `--matrix` ablation scoreboard, and rolling 7-day trend (2026-12-04)
+
+1. **50-case `Tabularium-Bench` (`tabularium_bench.json`).** Expanded `src/tabularium/learning/tabularium_bench.json`
+   from twelve to **fifty multi-category objective cases** (`148` objective artifact checks; `56` total cases when merged
+   with the six baseline cases in `benchmark_cases.json`), spanning quantitative reconciliation, multi-filing synthesis,
+   schema migration, code debugging, bilingual entity resolution, edge-case arithmetic, multi-constraint planning, and
+   provenance/citation hygiene. Every expected value is programmatically verified against `regression.artifact_check` at
+   zero grading model calls and zero grading tokens.
+2. **`no-egress-gate` ablation and `--matrix` scoreboard.** `RuntimePolicy` (`src/tabularium/core/policy.py`) adds
+   `no-egress-gate` (`verify_external_egress`) alongside the seven existing ablation flags. `regression.ablation_table()`
+   and `tabularium eval <agent> --matrix` aggregate saved `<agent>/evals/*.json` runs that share the exact same
+   benchmark fingerprint and repetition count `k` into a single Markdown scoreboard reporting `Pass@1`, `All-k`,
+   `Requirement Quality`, `Mean Δ vs Full Policy`, and 2,000-resample `95% Paired Bootstrap CI` per ablation arm.
+3. **Rolling 7-day correction & rail-catch trend.** `scorecard.rolling_trend()` computes the live 7-day owner-correction
+   rate versus the prior 7-day window alongside runtime safety-rail catch counts (`citation_mismatch`,
+   `unbacked_promise`, `uncovered_messages`, etc.) directly from the durable inbox, outbox and `usage_events`, rendered
+   live on the dashboard Overview (`#rolling-trend`).

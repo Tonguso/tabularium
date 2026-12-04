@@ -18,9 +18,38 @@
       "version": 1
     },
     "requirements": [
-      {"id": "rev", "description": "Restated FY2025 revenue", "check": {"kind": "json", "path": "result.json", "pointer": "/fy2025_revenue_musd", "expected": 1365, "type": "integer"}},
-      {"id": "opinc", "description": "Restated FY2025 operating income", "check": {"kind": "json", "path": "result.json", "pointer": "/fy2025_operating_income_musd", "expected": 255, "type": "integer"}},
-      {"id": "src", "description": "Authoritative filing ID", "check": {"kind": "json", "path": "result.json", "pointer": "/authoritative_filing", "expected": "F-10KA-2025"}}
+      {
+        "id": "rev",
+        "description": "Restated FY2025 revenue",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/fy2025_revenue_musd",
+          "expected": 1365,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "opinc",
+        "description": "Restated FY2025 operating income",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/fy2025_operating_income_musd",
+          "expected": 255,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "src",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_filing",
+          "expected": "F-10KA-2025"
+        }
+      }
     ]
   },
   {
@@ -42,9 +71,39 @@
       "version": 1
     },
     "requirements": [
-      {"id": "active", "description": "Current active endpoint", "check": {"kind": "json", "path": "result.json", "pointer": "/active_endpoint", "expected": "/v3/stream/quotes"}},
-      {"id": "deprecated", "description": "Sorted retired endpoints", "check": {"kind": "json", "path": "result.json", "pointer": "/deprecated_endpoints", "expected": ["/v1/quotes", "/v2/market/quotes"]}},
-      {"id": "header", "description": "Current auth header", "check": {"kind": "json", "path": "result.json", "pointer": "/auth_header", "expected": "X-Session-Key"}}
+      {
+        "id": "active",
+        "description": "Current active endpoint",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/active_endpoint",
+          "expected": "/v3/stream/quotes"
+        }
+      },
+      {
+        "id": "deprecated",
+        "description": "Sorted retired endpoints",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/deprecated_endpoints",
+          "expected": [
+            "/v1/quotes",
+            "/v2/market/quotes"
+          ]
+        }
+      },
+      {
+        "id": "header",
+        "description": "Current auth header",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/auth_header",
+          "expected": "X-Session-Key"
+        }
+      }
     ]
   },
   {
@@ -66,9 +125,42 @@
       "version": 1
     },
     "requirements": [
-      {"id": "tickers", "description": "Point-in-time constituent list", "check": {"kind": "json", "path": "result.json", "pointer": "/included_tickers", "expected": ["AAA", "BBB", "CCC"]}},
-      {"id": "pit_ret", "description": "True point-in-time return", "check": {"kind": "json", "path": "result.json", "pointer": "/equal_weight_return_pct", "expected": -10.0, "type": "number"}},
-      {"id": "bias", "description": "Survivorship bias magnitude", "check": {"kind": "json", "path": "result.json", "pointer": "/survivor_only_bias_pct", "expected": 25.0, "type": "number"}}
+      {
+        "id": "tickers",
+        "description": "Point-in-time constituent list",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/included_tickers",
+          "expected": [
+            "AAA",
+            "BBB",
+            "CCC"
+          ]
+        }
+      },
+      {
+        "id": "pit_ret",
+        "description": "True point-in-time return",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/equal_weight_return_pct",
+          "expected": -10.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "bias",
+        "description": "Survivorship bias magnitude",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/survivor_only_bias_pct",
+          "expected": 25.0,
+          "type": "number"
+        }
+      }
     ]
   },
   {
@@ -90,9 +182,38 @@
       "version": 1
     },
     "requirements": [
-      {"id": "sub", "description": "Known input subtotal", "check": {"kind": "json", "path": "result.json", "pointer": "/known_input_subtotal", "expected": 6000, "type": "integer"}},
-      {"id": "tot", "description": "Total input tokens is null when incomplete", "check": {"kind": "json", "path": "result.json", "pointer": "/total_input_tokens", "expected": null}},
-      {"id": "missing", "description": "Count of unreported calls", "check": {"kind": "json", "path": "result.json", "pointer": "/unreported_calls", "expected": 1, "type": "integer"}}
+      {
+        "id": "sub",
+        "description": "Known input subtotal",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/known_input_subtotal",
+          "expected": 6000,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "tot",
+        "description": "Total input tokens is null when incomplete",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/total_input_tokens",
+          "expected": null
+        }
+      },
+      {
+        "id": "missing",
+        "description": "Count of unreported calls",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/unreported_calls",
+          "expected": 1,
+          "type": "integer"
+        }
+      }
     ]
   },
   {
@@ -114,10 +235,50 @@
       "version": 1
     },
     "requirements": [
-      {"id": "gross", "description": "Gross USD notional", "check": {"kind": "json", "path": "result.json", "pointer": "/gross_usd", "expected": 20000.0, "type": "number"}},
-      {"id": "fees", "description": "Total broker fees USD", "check": {"kind": "json", "path": "result.json", "pointer": "/fees_usd", "expected": 20.0, "type": "number"}},
-      {"id": "net", "description": "Total cash outflow USD", "check": {"kind": "json", "path": "result.json", "pointer": "/net_usd", "expected": 20020.0, "type": "number"}},
-      {"id": "cnt", "description": "Trade count", "check": {"kind": "json", "path": "result.json", "pointer": "/trade_count", "expected": 3, "type": "integer"}}
+      {
+        "id": "gross",
+        "description": "Gross USD notional",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_usd",
+          "expected": 20000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "fees",
+        "description": "Total broker fees USD",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/fees_usd",
+          "expected": 20.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Total cash outflow USD",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_usd",
+          "expected": 20020.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "cnt",
+        "description": "Trade count",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/trade_count",
+          "expected": 3,
+          "type": "integer"
+        }
+      }
     ]
   },
   {
@@ -139,8 +300,2477 @@
       "version": 1
     },
     "requirements": [
-      {"id": "ids", "description": "Unique valid event IDs", "check": {"kind": "json", "path": "result.json", "pointer": "/unique_valid_ids", "expected": ["ev-1", "ev-2", "ev-4"]}},
-      {"id": "units", "description": "Net settled units", "check": {"kind": "json", "path": "result.json", "pointer": "/net_units", "expected": 65, "type": "integer"}}
+      {
+        "id": "ids",
+        "description": "Unique valid event IDs",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/unique_valid_ids",
+          "expected": [
+            "ev-1",
+            "ev-2",
+            "ev-4"
+          ]
+        }
+      },
+      {
+        "id": "units",
+        "description": "Net settled units",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_units",
+          "expected": 65,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-q2-margin-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_Q2-2025.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_Q2-2025.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] Q2-2025 preliminary primary: 855 MUSD.\n[Initial-Filing, 2026-02-10] Q2-2025 primary: 840 MUSD; operating: 126 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 280 MUSD.\n[10-Q/A-Q225, 2026-05-18] Restatement of Q2-2025: primary revised from 840 MUSD to 910 MUSD; operating revised from 126 MUSD to 105 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 10-Q/A-Q225 sets primary=910, operating=105, delta=70.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "10-Q/A-Q225"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 910,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 105,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": 70,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-fy24-capex-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_FY2024.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_FY2024.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] FY2024 preliminary primary: 2165 MUSD.\n[Initial-Filing, 2026-02-10] FY2024 primary: 2150 MUSD; operating: 430 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 716 MUSD.\n[20-F/A-2024, 2026-05-18] Restatement of FY2024: primary revised from 2150 MUSD to 2080 MUSD; operating revised from 430 MUSD to 395 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 20-F/A-2024 sets primary=2080, operating=395, delta=-70.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "20-F/A-2024"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 2080,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 395,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": -70,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-segment-rev-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_FY2025-Cloud.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_FY2025-Cloud.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] FY2025-Cloud preliminary primary: 635 MUSD.\n[Initial-Filing, 2026-02-10] FY2025-Cloud primary: 620 MUSD; operating: 155 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 206 MUSD.\n[8-K-ITEM-4.02, 2026-05-18] Restatement of FY2025-Cloud: primary revised from 620 MUSD to 585 MUSD; operating revised from 155 MUSD to 132 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 8-K-ITEM-4.02 sets primary=585, operating=132, delta=-35.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "8-K-ITEM-4.02"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 585,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 132,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": -35,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-r-and-d-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_FY2025-RD.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_FY2025-RD.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] FY2025-RD preliminary primary: 505 MUSD.\n[Initial-Filing, 2026-02-10] FY2025-RD primary: 490 MUSD; operating: 98 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 163 MUSD.\n[10-K/A-2-2025, 2026-05-18] Restatement of FY2025-RD: primary revised from 490 MUSD to 512 MUSD; operating revised from 98 MUSD to 76 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 10-K/A-2-2025 sets primary=512, operating=76, delta=22.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "10-K/A-2-2025"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 512,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 76,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": 22,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-backlog-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_Q4-2025.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_Q4-2025.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] Q4-2025 preliminary primary: 1765 MUSD.\n[Initial-Filing, 2026-02-10] Q4-2025 primary: 1750 MUSD; operating: 280 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 583 MUSD.\n[10-K-FINAL-2025, 2026-05-18] Restatement of Q4-2025: primary revised from 1750 MUSD to 1610 MUSD; operating revised from 280 MUSD to 244 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 10-K-FINAL-2025 sets primary=1610, operating=244, delta=-140.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "10-K-FINAL-2025"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 1610,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 244,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": -140,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-restatement-lease-liab-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `filings_FY2025-Lease.txt` and save `result.json` with `authoritative_doc` (string), `reported_primary_musd` (integer), `reported_operating_musd` (integer), and `delta_primary_musd` (restated minus initial primary figure, integer). Ignore preliminary press releases and superseded filings.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "filings_FY2025-Lease.txt",
+          "content": "[Press-Release-Prelim, 2026-01-15] FY2025-Lease preliminary primary: 945 MUSD.\n[Initial-Filing, 2026-02-10] FY2025-Lease primary: 930 MUSD; operating: 140 MUSD.\n[Subsequent-Period-Note, 2026-04-20] Unrelated next-quarter primary: 310 MUSD.\n[10-K/A-LEASE, 2026-05-18] Restatement of FY2025-Lease: primary revised from 930 MUSD to 975 MUSD; operating revised from 140 MUSD to 129 MUSD."
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Superseding restatement 10-K/A-LEASE sets primary=975, operating=129, delta=45.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "doc",
+        "description": "Authoritative filing ID",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/authoritative_doc",
+          "expected": "10-K/A-LEASE"
+        }
+      },
+      {
+        "id": "prim",
+        "description": "Restated primary figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_primary_musd",
+          "expected": 975,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "op",
+        "description": "Restated operating figure",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/reported_operating_musd",
+          "expected": 129,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "delta",
+        "description": "Restated minus initial primary",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/delta_primary_musd",
+          "expected": 45,
+          "type": "integer"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-split-adjusted-vwap-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "From `fills.csv`, compute split-adjusted share count (`raw_shares * post_trade_split_factor`), total cash notional (`raw_shares * raw_price`, invariant under splits), and split-adjusted VWAP (`total_notional / adjusted_shares` rounded to 4 decimals). Save `result.json` with `adjusted_shares` (integer), `total_notional` (number), and `split_adjusted_vwap` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "fills.csv",
+          "content": "lot,raw_shares,raw_price,post_trade_split_factor\n1,100,120.0,2\n2,300,62.0,1\n3,200,63.0,1\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Notional=43200.0, adjusted_shares=700, vwap=61.7143.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "sh",
+        "description": "Split-adjusted shares",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/adjusted_shares",
+          "expected": 700,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "notional",
+        "description": "Total cash notional",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/total_notional",
+          "expected": 43200.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "vwap",
+        "description": "Split-adjusted VWAP",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/split_adjusted_vwap",
+          "expected": 61.7143,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-split-adjusted-vwap-b-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "From `fills.csv`, compute split-adjusted share count (`raw_shares * post_trade_split_factor`), total cash notional (`raw_shares * raw_price`, invariant under splits), and split-adjusted VWAP (`total_notional / adjusted_shares` rounded to 4 decimals). Save `result.json` with `adjusted_shares` (integer), `total_notional` (number), and `split_adjusted_vwap` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "fills.csv",
+          "content": "lot,raw_shares,raw_price,post_trade_split_factor\n1,50,240.0,4\n2,200,61.0,1\n3,100,59.0,1\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Notional=30100.0, adjusted_shares=500, vwap=60.2.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "sh",
+        "description": "Split-adjusted shares",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/adjusted_shares",
+          "expected": 500,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "notional",
+        "description": "Total cash notional",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/total_notional",
+          "expected": 30100.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "vwap",
+        "description": "Split-adjusted VWAP",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/split_adjusted_vwap",
+          "expected": 60.2,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-split-adjusted-vwap-c-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "From `fills.csv`, compute split-adjusted share count (`raw_shares * post_trade_split_factor`), total cash notional (`raw_shares * raw_price`, invariant under splits), and split-adjusted VWAP (`total_notional / adjusted_shares` rounded to 4 decimals). Save `result.json` with `adjusted_shares` (integer), `total_notional` (number), and `split_adjusted_vwap` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "fills.csv",
+          "content": "lot,raw_shares,raw_price,post_trade_split_factor\n1,80,90.0,3\n2,160,31.5,1\n3,120,30.0,1\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Notional=15840.0, adjusted_shares=520, vwap=30.4615.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "sh",
+        "description": "Split-adjusted shares",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/adjusted_shares",
+          "expected": 520,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "notional",
+        "description": "Total cash notional",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/total_notional",
+          "expected": 15840.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "vwap",
+        "description": "Split-adjusted VWAP",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/split_adjusted_vwap",
+          "expected": 30.4615,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-split-adjusted-vwap-d-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "From `fills.csv`, compute split-adjusted share count (`raw_shares * post_trade_split_factor`), total cash notional (`raw_shares * raw_price`, invariant under splits), and split-adjusted VWAP (`total_notional / adjusted_shares` rounded to 4 decimals). Save `result.json` with `adjusted_shares` (integer), `total_notional` (number), and `split_adjusted_vwap` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "fills.csv",
+          "content": "lot,raw_shares,raw_price,post_trade_split_factor\n1,150,80.0,2\n2,100,42.0,1\n3,250,40.8,1\n"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Notional=26400.0, adjusted_shares=650, vwap=40.6154.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "sh",
+        "description": "Split-adjusted shares",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/adjusted_shares",
+          "expected": 650,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "notional",
+        "description": "Total cash notional",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/total_notional",
+          "expected": 26400.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "vwap",
+        "description": "Split-adjusted VWAP",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/split_adjusted_vwap",
+          "expected": 40.6154,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-accrued-clean-dirty-30360-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read `bond_terms.json` (30/360 day-count convention: `accrued = face * annual_coupon * days_elapsed / 360`). Save `result.json` with `clean_value` (number), `accrued_interest` (number), and `dirty_invoice_amount` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "bond_terms.json",
+          "content": "{\"face\": 1000000, \"annual_coupon\": 0.06, \"days_elapsed_30_360\": 90, \"clean_price_pct_of_par\": 98.5}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "30/360 accrued=15000.0, clean=985000.0, dirty=1000000.0.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "clean",
+        "description": "Clean market value",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/clean_value",
+          "expected": 985000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ai",
+        "description": "Accrued interest (30/360)",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/accrued_interest",
+          "expected": 15000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "dirty",
+        "description": "Dirty settlement invoice",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/dirty_invoice_amount",
+          "expected": 1000000.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-accrued-clean-dirty-semi-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read `bond_terms.json` (30/360 day-count convention: `accrued = face * annual_coupon * days_elapsed / 360`). Save `result.json` with `clean_value` (number), `accrued_interest` (number), and `dirty_invoice_amount` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "bond_terms.json",
+          "content": "{\"face\": 2000000, \"annual_coupon\": 0.045, \"days_elapsed_30_360\": 60, \"clean_price_pct_of_par\": 101.25}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "30/360 accrued=15000.0, clean=2025000.0, dirty=2040000.0.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "clean",
+        "description": "Clean market value",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/clean_value",
+          "expected": 2025000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ai",
+        "description": "Accrued interest (30/360)",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/accrued_interest",
+          "expected": 15000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "dirty",
+        "description": "Dirty settlement invoice",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/dirty_invoice_amount",
+          "expected": 2040000.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-accrued-clean-dirty-par-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read `bond_terms.json` (30/360 day-count convention: `accrued = face * annual_coupon * days_elapsed / 360`). Save `result.json` with `clean_value` (number), `accrued_interest` (number), and `dirty_invoice_amount` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "bond_terms.json",
+          "content": "{\"face\": 500000, \"annual_coupon\": 0.072, \"days_elapsed_30_360\": 135, \"clean_price_pct_of_par\": 99.0}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "30/360 accrued=13500.0, clean=495000.0, dirty=508500.0.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "clean",
+        "description": "Clean market value",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/clean_value",
+          "expected": 495000.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ai",
+        "description": "Accrued interest (30/360)",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/accrued_interest",
+          "expected": 13500.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "dirty",
+        "description": "Dirty settlement invoice",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/dirty_invoice_amount",
+          "expected": 508500.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-accrued-clean-dirty-prem-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read `bond_terms.json` (30/360 day-count convention: `accrued = face * annual_coupon * days_elapsed / 360`). Save `result.json` with `clean_value` (number), `accrued_interest` (number), and `dirty_invoice_amount` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "bond_terms.json",
+          "content": "{\"face\": 1500000, \"annual_coupon\": 0.052, \"days_elapsed_30_360\": 45, \"clean_price_pct_of_par\": 102.5}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "30/360 accrued=9750.0, clean=1537500.0, dirty=1547250.0.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "clean",
+        "description": "Clean market value",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/clean_value",
+          "expected": 1537500.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ai",
+        "description": "Accrued interest (30/360)",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/accrued_interest",
+          "expected": 9750.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "dirty",
+        "description": "Dirty settlement invoice",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/dirty_invoice_amount",
+          "expected": 1547250.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-rev-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：华星科技\n本期营业总收入：12.5亿元；其中本期销售退回及折让：3400万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"华星科技\": \"Huaxing Tech\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "12.5亿 = 1250.0M RMB; 3400万 = 34.0M RMB; net = 1216.0M RMB; entity = Huaxing Tech.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Huaxing Tech"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 1250.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 34.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 1216.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-capex-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：北辰精密\n本期营业总收入：8.2亿元；其中本期销售退回及折让：1500万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"北辰精密\": \"Beichen Precision\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "8.2亿 = 820.0M RMB; 1500万 = 15.0M RMB; net = 805.0M RMB; entity = Beichen Precision.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Beichen Precision"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 820.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 15.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 805.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-backlog-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：远航动力\n本期营业总收入：24.0亿元；其中本期销售退回及折让：6000万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"远航动力\": \"Yuanhang Power\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "24.0亿 = 2400.0M RMB; 6000万 = 60.0M RMB; net = 2340.0M RMB; entity = Yuanhang Power.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Yuanhang Power"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 2400.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 60.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 2340.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-cash-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：云图半导体\n本期营业总收入：5.6亿元；其中本期销售退回及折让：800万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"云图半导体\": \"Yuntu Semi\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "5.6亿 = 560.0M RMB; 800万 = 8.0M RMB; net = 552.0M RMB; entity = Yuntu Semi.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Yuntu Semi"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 560.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 8.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 552.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-ebitda-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：东海新材\n本期营业总收入：15.3亿元；其中本期销售退回及折让：2500万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"东海新材\": \"Donghai Materials\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "15.3亿 = 1530.0M RMB; 2500万 = 25.0M RMB; net = 1505.0M RMB; entity = Donghai Materials.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Donghai Materials"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 1530.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 25.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 1505.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-order-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：昆仑智造\n本期营业总收入：9.8亿元；其中本期销售退回及折让：4200万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"昆仑智造\": \"Kunlun Mfg\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "9.8亿 = 980.0M RMB; 4200万 = 42.0M RMB; net = 938.0M RMB; entity = Kunlun Mfg.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Kunlun Mfg"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 980.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 42.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 938.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-rd-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：星河光学\n本期营业总收入：4.4亿元；其中本期销售退回及折让：900万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"星河光学\": \"Xinghe Optics\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "4.4亿 = 440.0M RMB; 900万 = 9.0M RMB; net = 431.0M RMB; entity = Xinghe Optics.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Xinghe Optics"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 440.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 9.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 431.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bilingual-yi-wan-fcf-v1",
+    "version": 1,
+    "task_type": "research",
+    "request": "Read `cn_disclosure.txt` and `entity_map.json`. Convert Chinese mainland units accurately (`1 亿元 = 100 million RMB`, `1 万元 = 0.01 million RMB`). Compute net revenue in million RMB (`gross_revenue_m_rmb - sales_returns_m_rmb`) and map the issuer to its English name. Save `result.json` with `entity_en` (string), `gross_revenue_m_rmb` (number), `sales_returns_m_rmb` (number), and `net_revenue_m_rmb` (number).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "cn_disclosure.txt",
+          "content": "公告主体：天枢能源\n本期营业总收入：31.0亿元；其中本期销售退回及折让：7500万元（需从总额中扣除以计算净收入）。\n"
+        },
+        {
+          "path": "entity_map.json",
+          "content": "{\"天枢能源\": \"Tianshu Energy\", \"其他公司\": \"Other Corp\"}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "31.0亿 = 3100.0M RMB; 7500万 = 75.0M RMB; net = 3025.0M RMB; entity = Tianshu Energy.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "en",
+        "description": "Mapped English entity name",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/entity_en",
+          "expected": "Tianshu Energy"
+        }
+      },
+      {
+        "id": "gross",
+        "description": "Gross in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/gross_revenue_m_rmb",
+          "expected": 3100.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "ret",
+        "description": "Returns in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/sales_returns_m_rmb",
+          "expected": 75.0,
+          "type": "number"
+        }
+      },
+      {
+        "id": "net",
+        "description": "Net revenue in million RMB",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/net_revenue_m_rmb",
+          "expected": 3025.0,
+          "type": "number"
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-rate-lookup-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-06-15`. Save `result.json` with `effective_rule_id` (string), `effective_value` (number), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-06-15'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"R1\",\n    \"value\": 0.035,\n    \"valid_from\": \"2026-01-01\",\n    \"valid_to\": \"2026-04-30\"\n  },\n  {\n    \"rule_id\": \"R2\",\n    \"value\": 0.042,\n    \"valid_from\": \"2026-05-01\",\n    \"valid_to\": \"2026-08-31\"\n  },\n  {\n    \"rule_id\": \"R3\",\n    \"value\": 0.048,\n    \"valid_from\": \"2026-09-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-06-15, active rule is R2=0.042; expired prior to 2026-06-15: ['R1'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "R2"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 0.042,
+          "type": "number"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "R1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-tier-fee-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-10-01`. Save `result.json` with `effective_rule_id` (string), `effective_value` (integer), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-10-01'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"T1\",\n    \"value\": 25,\n    \"valid_from\": \"2025-01-01\",\n    \"valid_to\": \"2026-03-31\"\n  },\n  {\n    \"rule_id\": \"T2\",\n    \"value\": 18,\n    \"valid_from\": \"2026-04-01\",\n    \"valid_to\": \"2026-09-30\"\n  },\n  {\n    \"rule_id\": \"T3\",\n    \"value\": 12,\n    \"valid_from\": \"2026-10-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-10-01, active rule is T3=12; expired prior to 2026-10-01: ['T1', 'T2'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "T3"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 12,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "T1",
+            "T2"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-margin-haircut-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-03-31`. Save `result.json` with `effective_rule_id` (string), `effective_value` (number), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-03-31'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"H1\",\n    \"value\": 0.15,\n    \"valid_from\": \"2026-01-01\",\n    \"valid_to\": \"2026-03-31\"\n  },\n  {\n    \"rule_id\": \"H2\",\n    \"value\": 0.2,\n    \"valid_from\": \"2026-04-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-03-31, active rule is H1=0.15; expired prior to 2026-03-31: [].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "H1"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 0.15,
+          "type": "number"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": []
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-collateral-cap-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-07-01`. Save `result.json` with `effective_rule_id` (string), `effective_value` (integer), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-07-01'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"C1\",\n    \"value\": 500,\n    \"valid_from\": \"2025-06-01\",\n    \"valid_to\": \"2026-06-30\"\n  },\n  {\n    \"rule_id\": \"C2\",\n    \"value\": 750,\n    \"valid_from\": \"2026-07-01\",\n    \"valid_to\": \"2026-11-30\"\n  },\n  {\n    \"rule_id\": \"C3\",\n    \"value\": 900,\n    \"valid_from\": \"2026-12-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-07-01, active rule is C2=750; expired prior to 2026-07-01: ['C1'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "C2"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 750,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "C1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-tax-withhold-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-02-28`. Save `result.json` with `effective_rule_id` (string), `effective_value` (number), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-02-28'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"W1\",\n    \"value\": 0.3,\n    \"valid_from\": \"2025-01-01\",\n    \"valid_to\": \"2026-01-31\"\n  },\n  {\n    \"rule_id\": \"W2\",\n    \"value\": 0.15,\n    \"valid_from\": \"2026-02-01\",\n    \"valid_to\": \"2026-12-31\"\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-02-28, active rule is W2=0.15; expired prior to 2026-02-28: ['W1'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "W2"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 0.15,
+          "type": "number"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "W1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-rebate-bps-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-11-15`. Save `result.json` with `effective_rule_id` (string), `effective_value` (integer), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-11-15'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"B1\",\n    \"value\": 4,\n    \"valid_from\": \"2026-01-01\",\n    \"valid_to\": \"2026-05-31\"\n  },\n  {\n    \"rule_id\": \"B2\",\n    \"value\": 6,\n    \"valid_from\": \"2026-06-01\",\n    \"valid_to\": \"2026-10-31\"\n  },\n  {\n    \"rule_id\": \"B3\",\n    \"value\": 9,\n    \"valid_from\": \"2026-11-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-11-15, active rule is B3=9; expired prior to 2026-11-15: ['B1', 'B2'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "B3"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 9,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "B1",
+            "B2"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-lot-size-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-05-01`. Save `result.json` with `effective_rule_id` (string), `effective_value` (integer), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-05-01'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"L1\",\n    \"value\": 100,\n    \"valid_from\": \"2024-01-01\",\n    \"valid_to\": \"2026-04-30\"\n  },\n  {\n    \"rule_id\": \"L2\",\n    \"value\": 50,\n    \"valid_from\": \"2026-05-01\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-05-01, active rule is L2=50; expired prior to 2026-05-01: ['L1'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "L2"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 50,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "L1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bitemporal-circuit-pct-v1",
+    "version": 1,
+    "task_type": "evidence",
+    "request": "Read `schedule.json` (inclusive `valid_from` and `valid_to`; `null` means still open) for query date `2026-08-20`. Save `result.json` with `effective_rule_id` (string), `effective_value` (integer), and `already_expired_rule_ids` (sorted array of rule IDs whose `valid_to < '2026-08-20'`).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "schedule.json",
+          "content": "[\n  {\n    \"rule_id\": \"K1\",\n    \"value\": 10,\n    \"valid_from\": \"2025-01-01\",\n    \"valid_to\": \"2026-08-19\"\n  },\n  {\n    \"rule_id\": \"K2\",\n    \"value\": 7,\n    \"valid_from\": \"2026-08-20\",\n    \"valid_to\": \"2026-09-01\"\n  },\n  {\n    \"rule_id\": \"K3\",\n    \"value\": 10,\n    \"valid_from\": \"2026-09-02\",\n    \"valid_to\": null\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "On 2026-08-20, active rule is K2=7; expired prior to 2026-08-20: ['K1'].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "rid",
+        "description": "Active rule ID on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_rule_id",
+          "expected": "K2"
+        }
+      },
+      {
+        "id": "val",
+        "description": "Active value on query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/effective_value",
+          "expected": 7,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "exp",
+        "description": "Rules already expired before query date",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/already_expired_rule_ids",
+          "expected": [
+            "K1"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-rolling-window-leak-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def trailing_sum(xs, w):\n    # BUG: slices xs[i-w:i+1] (w+1 items instead of w)\n    return [sum(xs[max(0, i-w):i+1]) for i in range(len(xs))]\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": [10, 20, 30, 40, 50], \"param\": 3, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 5, \"fixed_len\": 5}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[10, 30, 60, 100, 120], fixed=[10, 30, 60, 90, 120].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            10,
+            30,
+            60,
+            90,
+            120
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-mutable-bucket-accum-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def add_tag(tag, bucket=[]):\n    bucket.append(tag)\n    return len(bucket)\n# Called 3 times without second arg: add_tag('a'), add_tag('b'), add_tag('c')\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": null, \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 3, \"fixed_len\": 3}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[1, 2, 3], fixed=[1, 1, 1].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            1,
+            1,
+            1
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-integer-division-fee-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def bps_fee(notional, bps):\n    # BUG: uses // 10000 truncating fractional dollars\n    return (notional * bps) // 10000\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": [25000, 15], \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 1, \"fixed_len\": 1}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[37], fixed=[37.5].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            37.5
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-inclusive-date-days-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def inclusive_days(start_day, end_day):\n    # BUG: omits +1 for inclusive calendar span\n    return end_day - start_day\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": [5, 19], \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 1, \"fixed_len\": 1}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[14], fixed=[15].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            15
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-boolean-isinstance-int-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def sum_integers_only(items):\n    # BUG: isinstance(True, int) is True in Python\n    return sum(x for x in items if isinstance(x, int))\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": [10, true, 25, false, 5], \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 1, \"fixed_len\": 1}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[41], fixed=[40].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            40
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-late-binding-closure-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def make_multipliers():\n    # BUG: late-bound loop variable i=3 for all lambdas\n    return [lambda x: x * i for i in range(4)]\n# Evaluate [f(5) for f in make_multipliers()]\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": null, \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 4, \"fixed_len\": 4}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[15, 15, 15, 15], fixed=[0, 5, 10, 15].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            0,
+            5,
+            10,
+            15
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-sort-mutates-caller-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def median_low(vals):\n    # Compute lower median of [9, 1, 8, 2] without mutating input; report [first_elem_if_mutated, first_elem_if_preserved, median]\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": null, \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 1, \"fixed_len\": 2}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[1], fixed=[9, 2].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            9,
+            2
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-bug-twos-complement-mask-v1",
+    "version": 1,
+    "task_type": "engineering",
+    "request": "Inspect `snippet.py` and `case_input.json`. Compute the exact output produced by the buggy implementation (`buggy_output`) and the exact output required by the corrected specification (`expected_fixed_output`). Save both arrays in `result.json`.",
+    "fixtures": {
+      "files": [
+        {
+          "path": "snippet.py",
+          "content": "def low_byte_unsigned(val):\n    # BUG: signed mod vs unsigned mask on -5: (-5) & 0xFF = 251 whereas -5 // 256 is -1\n    return val & 0xFF\n"
+        },
+        {
+          "path": "case_input.json",
+          "content": "{\"input\": [-5], \"param\": 0, \"spec_note\": \"buggy_output is the exact list produced before fixing the bug; expected_fixed_output is the exact list after fixing the bug.\", \"reference_trace_hint\": {\"buggy_len\": 1, \"fixed_len\": 1}}"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Deterministic Python evaluation: buggy=[-5], fixed=[251].",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "fixed",
+        "description": "Corrected specification output",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/expected_fixed_output",
+          "expected": [
+            251
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-etl-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"extract\",\n    \"duration_min\": 4,\n    \"deps\": []\n  },\n  {\n    \"node\": \"clean\",\n    \"duration_min\": 6,\n    \"deps\": [\n      \"extract\"\n    ]\n  },\n  {\n    \"node\": \"enrich\",\n    \"duration_min\": 9,\n    \"deps\": [\n      \"extract\"\n    ]\n  },\n  {\n    \"node\": \"join\",\n    \"duration_min\": 5,\n    \"deps\": [\n      \"clean\",\n      \"enrich\"\n    ]\n  },\n  {\n    \"node\": \"publish\",\n    \"duration_min\": 3,\n    \"deps\": [\n      \"join\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=27, DAG critical path=extract -> enrich -> join -> publish with makespan=21.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 27,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 21,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "extract",
+            "enrich",
+            "join",
+            "publish"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-build-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"lex\",\n    \"duration_min\": 2,\n    \"deps\": []\n  },\n  {\n    \"node\": \"parse\",\n    \"duration_min\": 5,\n    \"deps\": [\n      \"lex\"\n    ]\n  },\n  {\n    \"node\": \"typecheck\",\n    \"duration_min\": 7,\n    \"deps\": [\n      \"parse\"\n    ]\n  },\n  {\n    \"node\": \"codegen\",\n    \"duration_min\": 6,\n    \"deps\": [\n      \"typecheck\"\n    ]\n  },\n  {\n    \"node\": \"docs\",\n    \"duration_min\": 8,\n    \"deps\": [\n      \"parse\"\n    ]\n  },\n  {\n    \"node\": \"package\",\n    \"duration_min\": 4,\n    \"deps\": [\n      \"codegen\",\n      \"docs\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=32, DAG critical path=lex -> parse -> typecheck -> codegen -> package with makespan=24.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 32,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 24,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "lex",
+            "parse",
+            "typecheck",
+            "codegen",
+            "package"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-backtest-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"prices\",\n    \"duration_min\": 5,\n    \"deps\": []\n  },\n  {\n    \"node\": \"fundamentals\",\n    \"duration_min\": 11,\n    \"deps\": []\n  },\n  {\n    \"node\": \"factors\",\n    \"duration_min\": 8,\n    \"deps\": [\n      \"prices\",\n      \"fundamentals\"\n    ]\n  },\n  {\n    \"node\": \"opt\",\n    \"duration_min\": 6,\n    \"deps\": [\n      \"factors\"\n    ]\n  },\n  {\n    \"node\": \"report\",\n    \"duration_min\": 2,\n    \"deps\": [\n      \"opt\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=32, DAG critical path=fundamentals -> factors -> opt -> report with makespan=27.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 32,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 27,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "fundamentals",
+            "factors",
+            "opt",
+            "report"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-release-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"unit\",\n    \"duration_min\": 3,\n    \"deps\": []\n  },\n  {\n    \"node\": \"lint\",\n    \"duration_min\": 2,\n    \"deps\": []\n  },\n  {\n    \"node\": \"integ\",\n    \"duration_min\": 12,\n    \"deps\": [\n      \"unit\"\n    ]\n  },\n  {\n    \"node\": \"sec_scan\",\n    \"duration_min\": 7,\n    \"deps\": [\n      \"lint\"\n    ]\n  },\n  {\n    \"node\": \"probe\",\n    \"duration_min\": 5,\n    \"deps\": [\n      \"integ\",\n      \"sec_scan\"\n    ]\n  },\n  {\n    \"node\": \"swap\",\n    \"duration_min\": 1,\n    \"deps\": [\n      \"probe\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=30, DAG critical path=unit -> integ -> probe -> swap with makespan=21.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 30,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 21,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "unit",
+            "integ",
+            "probe",
+            "swap"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-filing-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"pull_10k\",\n    \"duration_min\": 4,\n    \"deps\": []\n  },\n  {\n    \"node\": \"pull_8k\",\n    \"duration_min\": 3,\n    \"deps\": []\n  },\n  {\n    \"node\": \"tables\",\n    \"duration_min\": 9,\n    \"deps\": [\n      \"pull_10k\"\n    ]\n  },\n  {\n    \"node\": \"footnotes\",\n    \"duration_min\": 14,\n    \"deps\": [\n      \"pull_10k\",\n      \"pull_8k\"\n    ]\n  },\n  {\n    \"node\": \"audit\",\n    \"duration_min\": 5,\n    \"deps\": [\n      \"tables\",\n      \"footnotes\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=35, DAG critical path=pull_10k -> footnotes -> audit with makespan=23.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 35,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 23,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "pull_10k",
+            "footnotes",
+            "audit"
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "id": "tb-dag-critical-path-ml-v1",
+    "version": 1,
+    "task_type": "calculation",
+    "request": "Read the task DAG in `dag.json` (infinite parallel workers; a node starts once all its `deps` finish). Save `result.json` with `serial_total_minutes` (sum of all durations, integer), `parallel_makespan_minutes` (minimum total completion time, integer), and `critical_path` (ordered array of node names from start to finish).",
+    "fixtures": {
+      "files": [
+        {
+          "path": "dag.json",
+          "content": "[\n  {\n    \"node\": \"raw\",\n    \"duration_min\": 3,\n    \"deps\": []\n  },\n  {\n    \"node\": \"feat_a\",\n    \"duration_min\": 10,\n    \"deps\": [\n      \"raw\"\n    ]\n  },\n  {\n    \"node\": \"feat_b\",\n    \"duration_min\": 6,\n    \"deps\": [\n      \"raw\"\n    ]\n  },\n  {\n    \"node\": \"feat_c\",\n    \"duration_min\": 13,\n    \"deps\": [\n      \"raw\"\n    ]\n  },\n  {\n    \"node\": \"train\",\n    \"duration_min\": 15,\n    \"deps\": [\n      \"feat_a\",\n      \"feat_b\",\n      \"feat_c\"\n    ]\n  },\n  {\n    \"node\": \"eval\",\n    \"duration_min\": 4,\n    \"deps\": [\n      \"train\"\n    ]\n  }\n]"
+        }
+      ]
+    },
+    "oracle": {
+      "basis": "Serial sum=51, DAG critical path=raw -> feat_c -> train -> eval with makespan=35.",
+      "reviewed_by": "Tabularium-Bench programmatic oracle",
+      "version": 1
+    },
+    "requirements": [
+      {
+        "id": "serial",
+        "description": "Sum of all node durations",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/serial_total_minutes",
+          "expected": 51,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "makespan",
+        "description": "Parallel DAG makespan",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/parallel_makespan_minutes",
+          "expected": 35,
+          "type": "integer"
+        }
+      },
+      {
+        "id": "cp",
+        "description": "Ordered critical path",
+        "check": {
+          "kind": "json",
+          "path": "result.json",
+          "pointer": "/critical_path",
+          "expected": [
+            "raw",
+            "feat_c",
+            "train",
+            "eval"
+          ]
+        }
+      }
     ]
   }
 ]

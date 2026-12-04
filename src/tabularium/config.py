@@ -41,8 +41,11 @@ def _pairs(path) -> dict:
 
 def load_env(home) -> dict:
     """Read <home>/.env (else <home>/config.bat) into os.environ, without overriding what is set; returns what the
-    file defined. Lines that are not settings (a batch file's `@echo off`, `rem`) carry no `=` and are skipped."""
-    found = _pairs(settings_file(home))
-    for key, value in found.items():
+    file defined. Unedited `<placeholder>` template values are ignored so a fresh `tabularium init` starts cleanly."""
+    found = {}
+    for key, value in _pairs(settings_file(home)).items():
+        if value.startswith("<") and value.endswith(">"):
+            continue
+        found[key] = value
         os.environ.setdefault(key, value)
     return found

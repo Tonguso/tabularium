@@ -58,13 +58,16 @@ def called(block):
     return name, inputs
 
 
-def fold(tools, shape=None, keep_active=()):
-    """The tool list a request carries: every tool not named in DEFERRED in full, then use_tool listing the rest.
-    `shape` turns use_tool into the provider's form when the list is not in the Anthropic one."""
+def fold(tools, shape=None, keep_active=(), extra_deferred=None):
+    """The tool list a request carries: every tool not named in DEFERRED (or `extra_deferred`) in full,
+    then use_tool listing the rest. `shape` turns use_tool into the provider's form when the list is not in the Anthropic one."""
+    deferred_map = dict(DEFERRED)
+    if extra_deferred:
+        deferred_map.update(extra_deferred)
     active_set = set(keep_active or ())
     name_of = lambda t: (t.get("function") or t)["name"]
-    kept = [t for t in tools if name_of(t) not in DEFERRED or name_of(t) in active_set]
-    names = [name_of(t) for t in tools if name_of(t) in DEFERRED and name_of(t) not in active_set]
+    kept = [t for t in tools if name_of(t) not in deferred_map or name_of(t) in active_set]
+    names = [name_of(t) for t in tools if name_of(t) in deferred_map and name_of(t) not in active_set]
     if not names:
         return kept
     return kept + [(shape or dict)({
@@ -73,7 +76,7 @@ def fold(tools, shape=None, keep_active=()):
                        "it is called. Call use_tool with name alone to get that tool's full instructions and input schema; "
                        "nothing runs. Then call use_tool with name and input to run it (input {} for a tool that takes "
                        "none). The first call for a tool in a turn always returns its instructions.\n"
-                       + "\n".join(f"- {name}: {roster.fill(DEFERRED[name])}" for name in names),
+                       + "\n".join(f"- {name}: {roster.fill(deferred_map[name])}" for name in names),
         "input_schema": {"type": "object", "properties": {
             "name": {"type": "string", "enum": names},
             "input": {"type": "object", "additionalProperties": True,

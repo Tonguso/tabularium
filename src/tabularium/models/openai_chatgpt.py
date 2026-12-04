@@ -17,6 +17,7 @@ import http.server
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 import urllib.parse
@@ -137,9 +138,15 @@ def _locked(method):
 
 
 class ChatGPTPlan:
+    _POSIX_PREFIX = b"POSIX0600:"
+
     def __init__(self, name: str):
         self.name = name
-        self.store = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / name / "openai_chatgpt.dat"
+        if sys.platform == "win32":
+            base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home()))
+        else:
+            base = Path(os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")) / "tabularium"
+        self.store = base / name / "openai_chatgpt.dat"
         self.host_id_file = self.store.with_name("openai_host_id.txt")
 
     def _host_id(self) -> str:
@@ -152,18 +159,27 @@ class ChatGPTPlan:
 
     @_locked
     def _save(self, profile: dict) -> None:
-        self.store.parent.mkdir(parents=True, exist_ok=True)
+        self.store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         raw = json.dumps(profile, separators=(",", ":")).encode("utf-8")
-        encrypted = _dpapi().CryptProtectData(raw, self.name + " ChatGPT connection", None, None, None, 0)
         temp = self.store.with_suffix(".tmp")
-        temp.write_bytes(encrypted)
+        if sys.platform == "win32":
+            payload = _dpapi().CryptProtectData(raw, self.name + " ChatGPT connection", None, None, None, 0)
+            temp.write_bytes(payload)
+        else:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(self._POSIX_PREFIX + raw)
+            os.chmod(temp, 0o600)
         os.replace(temp, self.store)
 
     def load(self) -> dict | None:
         if not self.store.exists():
             return None
         try:
-            raw = _dpapi().CryptUnprotectData(self.store.read_bytes(), None, None, None, 0)[1]
+            blob = self.store.read_bytes()
+            if sys.platform != "win32" and blob.startswith(self._POSIX_PREFIX):
+                return json.loads(blob[len(self._POSIX_PREFIX):].decode("utf-8"))
+            raw = _dpapi().CryptUnprotectData(blob, None, None, None, 0)[1]
             return json.loads(raw.decode("utf-8"))
         except Exception as exc:
             raise RuntimeError("Saved ChatGPT sign-in could not be decrypted; reconnect with /openai connect.") from exc
