@@ -122,12 +122,12 @@ Roles live in `src/tabularium/core/roster.py`, while `roster.json` in your home 
 
 | Role | Default folder | Role module | Does | Needs |
 |---|---|---|---|---|
-| `coordinator` | `coordinator/` | `agents/coordinator.py` | Singleton: talks to you, researches, delegates, learns | `TELEGRAM_BOT_TOKEN` |
-| `librarian` | `librarian/` | `agents/librarian.py` | Evidence gathering and knowledge records for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` |
-| `engineer` | `engineer/` | `agents/engineer.py` | Builds and tests artifacts in isolated worktrees for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` |
-| `private` | `private/` | `agents/private.py` | Singleton: personal matters in confidence—no shell, no delegation, no learning loop, no shared facts | `<KEY>_TELEGRAM_BOT_TOKEN` |
+| `coordinator` | `coordinator/` | `agents/coordinator.py` | Singleton: talks to you, researches, delegates, learns | `TELEGRAM_BOT_TOKEN` *(optional in browser mode)* |
+| `librarian` | `librarian/` | `agents/librarian.py` | Evidence gathering and knowledge records for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` *(optional in browser mode)* |
+| `engineer` | `engineer/` | `agents/engineer.py` | Builds and tests artifacts in isolated worktrees for the coordinator (one or several specialists; configurable `workers`) | `<KEY>_TELEGRAM_BOT_TOKEN` *(optional in browser mode)* |
+| `private` | `private/` | `agents/private.py` | Singleton: personal matters in confidence—no shell, no delegation, no learning loop, no shared facts, no MCP | `<KEY>_TELEGRAM_BOT_TOKEN` *(optional in browser mode)* |
 
-`tabularium init <role> --name <name>` (optionally `--key <folder>`) adds each agent to `roster.json` and writes its folder; each needs its own bot token (`<KEY>_TELEGRAM_BOT_TOKEN`, where KEY is its key in `roster.json`; the coordinator uses `TELEGRAM_BOT_TOKEN`). `coordinator` and `private` are singletons, while you may initialise multiple `librarian` or `engineer` specialists and set `workers = N` in any agent's `agent.toml`. With more than one agent, run them under
+`tabularium init <role> --name <name>` (optionally `--key <folder>`) adds each agent to `roster.json` and writes its folder; for Telegram, each agent uses its own bot token (`<KEY>_TELEGRAM_BOT_TOKEN`, where KEY is its key in `roster.json`; the coordinator uses `TELEGRAM_BOT_TOKEN`), or runs on the local dashboard without one. `coordinator` and `private` are singletons, while you may initialise multiple `librarian` or `engineer` specialists and set `workers = N` in any agent's `agent.toml`. With more than one agent, run them under
 the supervisor instead of by hand: `tabularium supervisor` starts every configured agent and the dashboard, restarts
 a crashed one, and runs the test gate before a release (`tabularium restart`). On Windows, register it to start at
 logon with Task Scheduler, task name `AgentsSupervisor`, action `pythonw -m tabularium supervisor` in the home
@@ -155,6 +155,30 @@ is needed; add `OWNER_TELEGRAM_USER_ID` and bot tokens when you want Telegram to
 | `KNOWLEDGE_BASE_DIR` | no | The librarian's writable knowledge-base folder |
 
 Subscription routes use the vendors' own clients and are the operator's responsibility under the vendors' terms.
+
+### Connecting MCP tool servers (optional)
+
+Any non-`private` agent can connect to standard Model Context Protocol (MCP) JSON-RPC 2.0 servers over **stdio** or
+**HTTP/HTTPS** by adding `[mcp_servers.<name>]` tables to its `agent.toml`:
+
+```toml
+[mcp_servers.github]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+env_passthrough = ["GITHUB_PERSONAL_ACCESS_TOKEN"]
+confirm = true   # park mutating calls for your Yes/No approval
+
+[mcp_servers.internal_docs]
+url = "http://127.0.0.1:8090/mcp"
+headers_env = { Authorization = "INTERNAL_DOCS_BEARER" }
+read_only = true
+trusted = true
+```
+
+Discovered tools fold into `use_tool` as one-line `mcp__<server>__<tool>` entries (adding zero schema bloat to ordinary
+turns), strip `.env` keys unless explicitly listed in `env_passthrough`, write `actions/*.json` SHA-256 receipts, mark
+`_external_taint` on untrusted reads, park mutating calls under `confirm = true` or external taint, and are disabled
+structurally on the `private` role.
 
 ### Talking to the coordinator out loud (optional)
 

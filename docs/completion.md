@@ -116,7 +116,9 @@ request ("Fix it"); this note supersedes the paragraph above that keeps subjecti
 2. **Runtime wakeups never block completion.** Because `controls.origin` separates `'runtime'` wakeups from `'owner'`
    and `'coordinator'` instructions, acknowledged PID-exit wakeups never appear in `scope_updates()` or count as
    uncovered instructions against completion.
-3. **Cross-platform `ExecutionHost` and SQLite `WAL` concurrency.** Worker task stores, checkpoints, and leases run
-   across Windows, Linux, and macOS via `records/sqlite_db.py` (`WAL`, `synchronous=NORMAL`, `busy_timeout=30000`,
-   `BEGIN IMMEDIATE`) and `core/execution_host.py` (`CancelSynchronousIo` / non-blocking `select` foreground-exit pipe
-   draining, `msvcrt` / `fcntl` file leases, and Linux `bwrap` / macOS `sandbox-exec` worker write sandboxing).
+3. **Cross-platform `ExecutionHost`, worker sandboxing, and SQLite `WAL` concurrency.** Worker task stores, checkpoints,
+   and leases run across Windows, Linux, and macOS via `records/sqlite_db.py` (`WAL`, `synchronous=NORMAL`,
+   `busy_timeout=30000`, `BEGIN IMMEDIATE`) and `core/execution_host.py` (`CancelSynchronousIo` / non-blocking `select`
+   foreground-exit pipe draining, `msvcrt` / `fcntl` file leases, Linux `bwrap` with `_bwrap_usable()` AppArmor probing,
+   macOS `sandbox-exec`, Windows kernel Job Object UI/clipboard & 64-process caps, and cross-platform `writable_roots()`
+   write-redirect screening).

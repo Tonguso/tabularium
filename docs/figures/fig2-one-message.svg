@@ -18,7 +18,7 @@
   <rect x="20" y="70" width="130" height="86" rx="6" class="box"/>
   <text x="30" y="88" class="n">1</text>
   <text x="85" y="106" text-anchor="middle" class="t">Message</text>
-  <text x="85" y="124" text-anchor="middle" class="s">text, voice, file, photo,</text>
+  <text x="85" y="124" text-anchor="middle" class="s">browser, Telegram, voice,</text>
   <text x="85" y="140" text-anchor="middle" class="s">recorded in the inbox</text>
 
   <rect x="180" y="70" width="160" height="86" rx="6" class="store"/>
@@ -30,8 +30,8 @@
   <rect x="370" y="70" width="160" height="86" rx="6" class="box"/>
   <text x="380" y="88" class="n">3</text>
   <text x="450" y="106" text-anchor="middle" class="t">Model works</text>
-  <text x="450" y="124" text-anchor="middle" class="s">parallel reads, ExecutionHost,</text>
-  <text x="450" y="140" text-anchor="middle" class="s">each tool leaves a receipt</text>
+  <text x="450" y="124" text-anchor="middle" class="s">parallel reads, MCP, shell,</text>
+  <text x="450" y="140" text-anchor="middle" class="s">egress gate &amp; receipts</text>
 
   <rect x="560" y="70" width="160" height="86" rx="6" class="box"/>
   <text x="570" y="88" class="n">4</text>
@@ -55,7 +55,7 @@
 
   <rect x="560" y="236" width="320" height="60" rx="6" class="box"/>
   <text x="570" y="254" class="n">6</text>
-  <text x="720" y="264" text-anchor="middle" class="t">Outbox, then Telegram</text>
+  <text x="720" y="264" text-anchor="middle" class="t">Outbox, then browser / Telegram</text>
   <text x="720" y="284" text-anchor="middle" class="s">a question records its message id on the decision</text>
   <path d="M850,156 L850,236" class="l"/>
 

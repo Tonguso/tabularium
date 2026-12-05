@@ -109,9 +109,9 @@ Run both repository unittest suites before release. No memory or conversation mi
 Restart through agent_control's normal drain process, after telling the owner.
 
 
-## Vacuity probing, disprover review, worktrees, and proof-carrying citations (2026-11-27 to 2026-12-03)
+## Vacuity probing, disprover review, worktrees, proof-carrying citations, and provenance egress gating (2026-11-27 to 2026-12-04)
 
-Four extensions strengthen verification across worker deliverables, delegated acceptance, and foreground replies:
+Five extensions strengthen verification and action safety across worker deliverables, delegated acceptance, external tool calls, and foreground replies:
 
 1. **Zero-byte shadow-file vacuity probe (`verify_shadow_file`).** When a `kind="command"` check passes on a delivered
    file, `verification.py` re-runs the command once against a zero-byte temporary shadow copy in place of `{artifact}`
@@ -128,8 +128,17 @@ Four extensions strengthen verification across worker deliverables, delegated ac
    flagged by the disprover require passing machine proof.
 4. **Proof-carrying `citations` in the reply envelope.** Foreground replies declare `citations: [{claim, tool, quote}]`
    (`core/reply_envelope.py`, `strict: True`). When a turn calls a structured source tool (`sec_filing`, `web_fetch`,
-   `read_file`, `read_spreadsheet`, `knowledge`, `read_report`) and introduces novel figures not present in the user's
-   prompt, Python verifies (<2 ms, zero model calls) that `citations` is non-empty and every `quote` appears verbatim
-   (whitespace-normalised) in this turn's `actions/*.json` receipts or archived tool outputs, bouncing unbacked or
-   misread figures once while tools remain open. Controlled ablations (`--ablate no-shadow-check`,
-   `--ablate no-disprover`, `--ablate no-citation-gate`) allow each rail's contribution to be measured independently.
+   `read_file`, `read_spreadsheet`, `knowledge`, `read_report`, or `mcp__*`) and introduces novel figures not present in
+   the user's prompt, Python verifies (<2 ms, zero model calls) that `citations` is non-empty and every `quote` appears
+   verbatim (whitespace-normalised) in this turn's `actions/*.json` receipts or archived tool outputs, bouncing unbacked
+   or misread figures once while tools remain open.
+5. **Provenance-aware external-ingress egress gate, MCP mediation, and cross-platform worker sandboxing.** Per-turn
+   `_external_taint` (`core/agent_app.py`, `core/engine.py`, `core/command_guard.py`) activates only when untrusted
+   outside content enters the turn (`web_fetch`, `web_search`, `browser_navigate`, `read_email`, untrusted MCP tools)—never
+   on local file, memory, or archive reads—and holds outbound network uploads, download-and-execute pipes, remote UNC
+   writes, and mutating MCP calls for explicit owner approval while leaving routine local commands unblocked. Background
+   workers screen concrete shell write targets across Windows drive paths, UNC shares, and POSIX paths against
+   `boundary.writable_roots()`, probe Linux `bwrap` namespace support (`_bwrap_usable()`), and attach Windows kernel
+   `JOBOBJECT_BASIC_UI_RESTRICTIONS` (blocking clipboard/UI access) plus a 64-child-process cap. Controlled ablations
+   (`--ablate no-shadow-check`, `--ablate no-disprover`, `--ablate no-citation-gate`, `--ablate no-egress-gate`) and
+   `tabularium eval <agent> --matrix` measure each rail's contribution independently.

@@ -14,8 +14,8 @@ the rules for contributions here.
   owner's chat) removes one, or says why it cannot.
 - **Release through the gate.** Commit as you go. A restart takes changes live only from committed code, after the
   suite passes and each agent has answered two real turns of one conversation on that commit. Change one thing at a time
-  where you can, or measure per-rail effect sizes with `tabularium eval <agent> --bench --ablate <rail>`, because the
-  live weekly scorecard bundles changes shipped in the same week.
+  where you can, or measure per-rail effect sizes with `tabularium eval <agent> --bench --ablate <rail>` and
+  `tabularium eval <agent> --matrix`, because the live weekly scorecard bundles changes shipped in the same week.
 - **Write it down.** Every change gets an entry in the operations log naming what changed, why, what was measured,
   and what the other author did alongside. A failure the owner noticed gets an incident review.
 - **Never read the private agent.** The private agent's memory and conversations are off limits to maintainers;

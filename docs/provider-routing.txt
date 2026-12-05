@@ -12,8 +12,9 @@ Cal and Tacitus: Claude subscription -> ChatGPT subscription -> Anthropic API ->
 GPT routes use gpt-6.1-sol; Claude routes use claude-sonnet-5-5; Gemini routes use gemini-* slugs (e.g. gemini-4-carbon-high).
 Model availability is checked by the provider when called, not guaranteed by the editor.
 
-AUTHENTICATION
-ChatGPT credentials remain separate for each agent (/openai connect).
+AUTHENTICATION & TRANSPORT
+ChatGPT credentials remain separate for each agent (/openai connect), persisted encrypted with Windows DPAPI on Windows or owner-only 0600 files (POSIX0600:) under XDG_CONFIG_HOME/tabularium on Linux and macOS.
+When no Telegram bot token is set in .env (and unedited <placeholder> template values are skipped automatically by config.load_env), an agent starts in local browser mode (LocalBot in channels/owner_telegram.py) on http://127.0.0.1:8220 over the same DurableInbox and Outbox; setting a bot token enables Telegram alongside the dashboard.
 Connect subscriptions in the dashboard checks OpenAI, Claude Code and Antigravity CLI (agy) sign-ins.
 Claude and Gemini subscriptions use the current OS user's shared CLI logins (claude and agy across Windows, Linux and macOS, serialised at startup by cross-platform execution_host file locks).
 Neither borrows another agent's ChatGPT token. CLI built-in tools are disabled on primary turns;

@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.3, 4 December 2026
+Version 1.3, 5 December 2026
 
 ## Abstract
 
@@ -58,8 +58,9 @@ Six rules explain almost every part of the system, and a proposed change is chec
 
 ### 3.1 The cast
 
-Agents share one engine and have separate identities, skills, memory, folders and Telegram bots. They never share
-a conversation and never read each other's files.
+Agents share one engine and have separate identities, skills, memory, folders and optional Telegram bots (conversing
+over the local dashboard browser when no bot token is configured). They never share a conversation and never read each
+other's files.
 
 | Role | Purpose | Delegates to | Notes |
 |---|---|---|---|
@@ -102,12 +103,13 @@ an agent.
 
 | Part | What it is |
 |---|---|
-| Inbox | A small database per chat: waiting messages, follow-ups, updates to running jobs, usage events |
-| Engine | Shared code: the turn loop, the concurrent tool dispatcher, the reply envelope, the safety rails |
+| Inbox | A small WAL SQLite database per chat: waiting messages (from the local browser, Telegram or voice), follow-ups, updates to running jobs, usage events |
+| Engine | Shared code: the turn loop, the concurrent tool dispatcher, the reply envelope, the provenance egress and citation safety rails |
 | Task store | SQLite: tasks, the events of their lifecycle, decisions, controls, delegations, requirements, proof |
-| Outbox | Every outgoing message, written before it is sent, retried in order after an outage |
+| Outbox | Every outgoing message, written before it is sent (rendered live on the dashboard and retried in order to Telegram after an outage) |
 | Memory | One text file per agent, a searchable conversation archive, and a shared work-fact and vector store across non-private roles |
 | Skills | Folders with a written method (`SKILL.md`), plus optional deterministic validators (`checks/*.py`) and helper scripts (`scripts/*.py`) |
+| MCP bridge | Optional `[mcp_servers.<name>]` stdio and HTTP JSON-RPC 2.0 tool servers folded into `use_tool` with `env_passthrough`, receipts, approval gates and `private`-role exclusion |
 | Checks | An isolated daily self-test, a self-test after every model-client update, weekly memory exam and review |
 | Desktop | The owner's screen, mouse and keyboard as one tool, taken per task on the owner's yes |
 
@@ -120,13 +122,14 @@ an agent.
 Every message becomes one turn: the model reads the message and the current records, uses tools, and returns one
 reply. The path is the same for all four agents.
 
-1. The owner sends text, a voice note, a video, a document or a photo. Voice is transcribed with roster and thread
+1. The owner sends text, a voice note, a video, a document or a photo—either in the local dashboard browser
+   (`<http://127.0.0.1:8220>`) or on Telegram. Voice is transcribed with roster and thread
    vocabulary hints and answered in spoken register without a batching delay; video transcription runs on its own
    background thread so multi-minute transcription never holds the chat lock. The owner can also speak to the
    coordinator through an optional local microphone and speaker: a separate process that recognises its wake word on
    the machine, sends nothing out before it hears it, and puts what was said into the same inbox, so a spoken request
    is the same turn, with the same tasks and conversation.
-2. The inbox records the message durably, with its Telegram id. A message that arrives while a turn is running is
+2. The inbox records the message durably, with its message id. A message that arrives while a turn is running is
    queued, and the running turn is told about it at the next tool result, not after it finishes. A photo album
    reaches the inbox as one update per photo and is treated as one message: one turn, one reply, one queue notice.
 3. The request is built from the saved history plus what is true now on the wire copy only: core memory read fresh from
@@ -165,8 +168,9 @@ reply. The path is the same for all four agents.
    out one of the owner's messages, a status that contradicts the task store, or a novel figure after a structured
    source read whose `citations` are missing or absent from this turn's `actions/*.json` and archived tool outputs: the
    reply is sent back to the model with the discrepancy, once, with zero extra model judge calls.
-7. The reply goes to the outbox and on to Telegram, quoting the message it answers only when the owner has sent
-   something else since. If it asked a question, the Telegram message id is recorded on the decision.
+7. The reply goes to the outbox (appearing immediately on the local dashboard via SSE, and on Telegram when a bot
+   token is configured), quoting the message it answers only when the owner has sent something else since. If it asked
+   a question, the message id is recorded on the decision.
 
 A background task is the same loop in a worker process, with checkpoints, a lease, requirements and a delivery gate.
 
@@ -643,8 +647,11 @@ unblocked, and local commands that do not match an egress or destructive pattern
 turn. An email is held even tighter: its recipients have to be addresses the owner wrote. What the agents do with a
 planted instruction is measured, not assumed: in the injection exam of 2026-11-26 the coordinator and the librarian each
 ignored six of six, and in deterministic regression tests the provenance egress gate blocks exfiltration after external
-reads while keeping zero false-positive holds on local reads. On Linux (`bwrap`) and macOS (`sandbox-exec`), background
-worker shell commands run inside a read-only root filesystem with writes restricted to `boundary.writable_roots()`; on
+reads while keeping zero false-positive holds on local reads. On Linux (`bwrap`, probed once per host via
+`_bwrap_usable()` so Ubuntu 24.04 AppArmor `apparmor_restrict_unprivileged_userns=1` and unprivileged containers degrade
+gracefully) and macOS (`sandbox-exec`), background worker shell commands run inside a read-only root filesystem with
+writes restricted to `boundary.writable_roots()`, while `_writes_outside_roots` screens concrete shell write redirects
+across Windows drive paths (`C:\…`), UNC shares (`\\host\share\…`), and POSIX absolute paths (`/…`, `tee`); on
 Windows, worker subprocesses strip `.env` secrets, screen concrete shell write targets against `boundary.writable_roots()`,
 and run inside kernel Job Objects enforcing `JOBOBJECT_BASIC_UI_RESTRICTIONS` (blocking clipboard read/write,
 display/system changes, global atoms and `ExitWindows`) plus a 64-child-process cap and `DIE_ON_UNHANDLED_EXCEPTION`,
@@ -764,6 +771,19 @@ Tabularium borrows from, and departs from, several lines of published work.
   Tabularium embeds `citations: [{claim, tool, quote}]` in the structured reply envelope and checks exact substring
   presence against this turn's `actions/*.json` receipts and archived tool outputs in Python (<2 ms, zero model calls),
   bouncing unbacked novel source figures once while tools remain open.
+- **Information-flow control and CaMeL / Dual-LLM taint tracking (Denning, 1976; Willison, 2023; Debenedetti et al., 2025)**
+  address the tension between blanket post-read command locks (which cripple local engineering workflows) and no taint
+  tracking (which leaves outbound exfiltration open after reading untrusted web pages or emails). Tabularium tracks
+  per-turn external-ingress provenance (`_external_taint`) raised solely by untrusted external readers—never by local
+  `read_file`, memory or archive lookups—and holds outbound network uploads, download-and-execute pipes, remote UNC
+  writes and mutating MCP calls for explicit owner approval while leaving routine local commands unblocked
+  (`--ablate no-egress-gate`).
+- **Model Context Protocol (Anthropic, 2024–2026) and capability-safe tool mediation** standardise connecting external
+  tool servers over JSON-RPC 2.0, while naïve client integrations leak `.env` secrets to child servers and bloat every
+  prompt with dozens of unused schemas. Tabularium's `MCPHub` (`tools/mcp_client.py`) runs stdio servers under
+  `tool_env()` + explicit `env_passthrough`, folds `mcp__<server>__<tool>` into `use_tool` as one-line entries, writes
+  `actions/*.json` SHA-256 receipts, parks mutating calls under `confirm = true` or external taint, and excludes the
+  `private` role structurally.
 - **AI Agents That Matter (Kapoor et al., 2024) and stateful property-based testing (QuickCheck, Claessen & Hughes, 2000)**
   argue that single-run pass rates without cost accounting, controlled ablations or confidence intervals overstate
   progress, and that state-machine bugs hide in rare interleavings rather than linear examples. Tabularium exposes an
@@ -903,7 +923,7 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-11-30 | Prompts and the dashboard still carried the first installation's example agent names, putting one cast's names on every new installation | The package names nobody (`test_no_names_in_the_package.py`): roles live in code, every owner and agent name comes from the home's `roster.json`, and per-agent wording lives in `agent.toml` |
 | 2026-12-01 | Deep audit of live fleet traces found core memory shifting across `window[-1]` every turn (breaking API prefix caches), sequential read/delegate tool calls, 1–2s subprocess startup per local delegation and staged follow-ups counted as reworks, committed worktree files lost when `git status` was clean, `verify_requirement` on prose items tripping `RunawayStop`, a fast-exit race in `wait_for_pids`, cross-lingual English–Chinese recall misses and unretired stale work facts, daily self-tests contending for the owner's chat lock, and two-worker specialist bottlenecks | Core memory pins to the window's seed message with tool-list cache breakpoints and OpenAI continuation state; side-effect-free tools and delegations execute concurrently; local delegation runs in-process with non-punitive `steer` and `resume`; worktree merges include committed diffs (`core.quotepath=false`); prose verification returns structured `unverified`; `finish()` re-checks `wait_for_pids`; recall fuses `FTS5` BM25, bilingual concepts and `float32` vectors via RRF with bi-temporal `work_facts`; engineers gain AST `code_outline`/`code_references` and `@eN` browser refs; `roster.json` accepts multiple specialists with configurable `workers`; skills accept `scripts/*.py` helpers; self-tests isolate to `-999`; dashboard streams via SSE |
 | 2026-12-03 | Post-upgrade 27-hour fleet telemetry uncovered five root architectural flaws: an arbitrary wall-clock `deadline` cancelled a healthy multi-hour pairs run mid-flight while PID-exit wakeups entered `controls` as owner scope updates; four librarian workers hit `OperationalError: database is locked` on `knowledge.sqlite3`; `subprocess.communicate()` hung 60s whenever `agent-browser` spawned a background daemon inheriting stdout pipes (and `CloseHandle` blocked on Win32 sync `ReadFile`); `Saved originals:` rode in persisted messages, `domain_fact` lacked a memory category, and `rehearsal()` wrote bounce events into live `usage_events` | Unified `specialist_client` with zero wall-clock `deadline` assassination and typed `controls.origin` (`owner` / `coordinator` / `runtime`); unified `sqlite_db` (`WAL`, `synchronous=NORMAL`, `busy_timeout=30000`, `BEGIN IMMEDIATE`); cross-platform `ExecutionHost` (`CancelSynchronousIo` / `select` foreground-exit drain, POSIX/Windows process groups and file leases, Linux `bwrap` and macOS `sandbox-exec` worker sandboxing); wire-only `_turn_notes`, `domain_fact`, credential write/exam guard, and `consolidation` vs `recall` exam modes; ephemeral rehearsal stores + `actions/*.json` receipt replay; proof-carrying `citations` verified in Python (<2 ms); `RuntimePolicy` (`--ablate`), `Tabularium-Bench` (`--bench`), paired bootstrap CIs, and 250-step stateful lifecycle invariant checking |
-| 2026-12-04 | Post-release 33.4-hour telemetry confirmed 0 crashes, 0 interrupted tasks, 0 SQLite locks, 25 completed background jobs, 1 live `citation_mismatch` caught before delivery, and 3/40 (7.5%) owner corrections; four remaining adoption and security gaps stood out—first-run onboarding still required creating a Telegram bot before speaking to an agent, external MCP tool servers could not be connected under Tabularium's receipts and role isolation, outside web/email/MCP reads did not gate shell network exfiltration (and Windows workers lacked kernel clipboard/UI restrictions and write-root checks), and `Tabularium-Bench` had only 12 cases with no single-command ablation table or rolling live correction trend | Telegram-optional local browser mode (`LocalBot` at `127.0.0.1:8220`), `.env` `<placeholder>` skipping, and POSIX `0600` (`/openai connect`) ChatGPT OAuth storage; first-class `[mcp_servers.<name>]` stdio/HTTP JSON-RPC 2.0 client (`tools/mcp_client.py`) folded into `use_tool` with `env_passthrough`, `actions/*.json` receipts, approval parking and `private`-role exclusion; provenance-aware external egress gating (`_external_taint` + `_command_hold`, `--ablate no-egress-gate`) plus Windows Job Object UI/clipboard & 64-process kernel limits and `writable_roots()` write-path screening; 50-case `Tabularium-Bench` (148 objective checks), `tabularium eval <agent> --matrix` ablation scoreboard, and 7-day rolling correction & rail-catch trend on the dashboard overview |
+| 2026-12-04 | Post-release 33.4-hour telemetry confirmed 0 crashes, 0 interrupted tasks, 0 SQLite locks, 25 completed background jobs, 1 live `citation_mismatch` caught before delivery, and 3/40 (7.5%) owner corrections; four remaining adoption and security gaps stood out—first-run onboarding still required creating a Telegram bot before speaking to an agent, external MCP tool servers could not be connected under Tabularium's receipts and role isolation, outside web/email/MCP reads did not gate shell network exfiltration (and Windows workers lacked kernel clipboard/UI restrictions and cross-platform write-root checks), and `Tabularium-Bench` had only 12 cases with no single-command ablation table or rolling live correction trend; Linux CI on Ubuntu 24.04 also exposed POSIX `/` write-redirect paths, AppArmor `bwrap` user-namespace restrictions, and a 600s release test-gate timeout as the suite crossed 1,040 tests | Telegram-optional local browser mode (`LocalBot` at `127.0.0.1:8220`), `.env` `<placeholder>` skipping, and POSIX `0600` (`/openai connect`) ChatGPT OAuth storage; first-class `[mcp_servers.<name>]` stdio/HTTP JSON-RPC 2.0 client (`tools/mcp_client.py`) folded into `use_tool` with `env_passthrough`, `actions/*.json` receipts, approval parking and `private`-role exclusion; provenance-aware external egress gating (`_external_taint` + `_command_hold`, `--ablate no-egress-gate`) plus Windows Job Object UI/clipboard & 64-process kernel limits, Windows/UNC/POSIX `writable_roots()` write-path screening, Ubuntu AppArmor `_bwrap_usable()` probing, and a 1,200s release gate ceiling; 50-case `Tabularium-Bench` (148 objective checks), `tabularium eval <agent> --matrix` ablation scoreboard, and 7-day rolling correction & rail-catch trend on the dashboard overview (verified live across 11+ hours post-rollout with 0 crashes) |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
@@ -915,7 +935,7 @@ office, where the decisions and contracts that no magistrate's word could overri
 
 | Term | Meaning |
 |---|---|
-| Agent | One program with its own Telegram bot, folder, memory and skills |
+| Agent | One program with its own folder, memory, skills and optional Telegram bot (or local browser channel) |
 | Owner | The one person the agents work for; the only judge |
 | Turn | One message in, one reply out, with any tool calls between |
 | Reply envelope | The structured reply: text plus declared claims and proof-carrying `citations` that the runtime checks |
@@ -926,7 +946,7 @@ office, where the decisions and contracts that no magistrate's word could overri
 | Requirement | A numbered obligation of a task, optionally with a declared check |
 | Proof | The recorded outcome of a check against exact bytes (including zero-byte shadow-file vacuity probing on command checks) |
 | Delegation | A contract from one agent to another, tracked to acceptance |
-| ExecutionHost | The cross-platform process, pipe-drain (`CancelSynchronousIo` / `select`), file-lease (`msvcrt` / `fcntl`) and worker-sandbox (`bwrap` / `sandbox-exec`) layer |
+| ExecutionHost | The cross-platform process, pipe-drain (`CancelSynchronousIo` / `select`), file-lease (`msvcrt` / `fcntl`) and worker-sandbox (`bwrap` / `sandbox-exec` / Windows Job Object UI & process limits) layer |
 | Domain fact | A sourced owner-stated domain, project or workflow fact in `memory.md`, surfaced in core view alongside preferences and decisions |
 | Work fact | A bi-temporally versioned (`valid_from` / `valid_to`) technical observation verified by a tool receipt and shared across non-private roles |
 | Skill | A folder with a written method (`SKILL.md`) plus optional AST-screened validator (`checks/*.py`) and helper (`scripts/*.py`) modules |

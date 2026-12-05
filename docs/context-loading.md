@@ -128,7 +128,7 @@ called a listed tool this way and answered correctly; the fallback route was not
 effect on cost is read from tokens per turn on the weekly scorecard.
 
 
-## Prefix-cached seed pinning, wire-only attachment notes, and hybrid recall (2026-12-01 to 2026-12-03)
+## Prefix-cached seed pinning, wire-only attachment notes, hybrid recall, and zero-bloat MCP folding (2026-12-01 to 2026-12-04)
 
 1. **Seed-pinned core memory and API prompt caching.** Moving core memory onto `window[-1]` on every turn mutated the
    previous turn's message whenever a new turn arrived, invalidating provider prefix caches. `request_context.py` now
@@ -148,3 +148,8 @@ effect on cost is read from tokens per turn on the weekly scorecard.
    via Reciprocal Rank Fusion (`hybrid_rrf`), while shared technical observations (`work_facts.sqlite3`, excluding the
    private role) track `valid_from`, `valid_to`, and `superseded_by` so retired endpoints drop out of default recall
    without losing audit history.
+5. **Zero-bloat MCP server folding (`[mcp_servers.<name>]` -> `use_tool`).** External stdio and HTTP JSON-RPC 2.0 MCP
+   servers configured in `agent.toml` (`tools/mcp_client.py`) register their tools via `extra_deferred` in
+   `deferred_tools.py` as one-line `mcp__<server>__<tool>` entries inside `use_tool` rather than top-level tool schemas,
+   keeping baseline prompt token counts flat while delivering full JSON Schemas on demand and preserving `actions/*.json`
+   receipts, `env_passthrough` secret scrubbing, approval parking, and `private`-role exclusion.

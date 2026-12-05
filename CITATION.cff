@@ -6,14 +6,14 @@ authors:
   - family-names: Tong
     given-names: Hogan
 version: 0.8.0
-date-released: 2026-12-04
+date-released: 2026-12-05
 license: Apache-2.0
 repository-code: "https://github.com/Tonguso/tabularium"
 abstract: >-
-  A framework for a small cast of personal agents on Telegram whose work is judged by their owner.
-  Tasks carry requirements with verifiable checks, delegation is by contract, memory is reviewed, and lessons
-  change methods only after a trial and the owner's word. The repository holds the runtime, the evaluation
-  benchmark and the design record.
+  A framework for a small cast of personal agents—in a local browser or on Telegram—whose work is judged by their owner.
+  Tasks carry requirements with verifiable checks, delegation is by contract, memory is reviewed, external tools and
+  reads carry receipts and provenance-aware egress gates, and lessons change methods only after a trial and the owner's
+  word. The repository holds the runtime, the 50-case Tabularium-Bench evaluation suite and the design record.
 keywords:
   - agents
   - evaluation
