@@ -580,19 +580,49 @@ class DurableInbox:
                 db.executemany('UPDATE jobs SET status=? WHERE id=? AND status IN (\'running\',\'pending\')', [(status, i) for i in settled])
 
 
+def unanswered_calls(messages):
+    """The ids of tool calls in this history whose result is not in the message that follows them."""
+    wanted = set()
+    for index, message in enumerate(messages):
+        blocks = message.get('content')
+        if message.get('role') != 'assistant' or not isinstance(blocks, list):
+            continue
+        following = messages[index+1].get('content') if index+1 < len(messages) else None
+        present = {b.get('tool_use_id') for b in following if isinstance(b, dict) and b.get('type') == 'tool_result'} if isinstance(following, list) else set()
+        wanted.update(b['id'] for b in blocks if isinstance(b, dict) and b.get('type') == 'tool_use' and b['id'] not in present)
+    return wanted
+
+
+def receipts(directory, wanted):
+    """The saved receipts of these tool calls: {tool_use_id: (record, path)}. Read newest first and no further than
+    the last one wanted; nothing is opened when nothing is wanted.
+
+    Until 2026-12-06 every request opened and parsed every receipt the agent had ever written, to build a lookup that
+    is used only after an interruption. The coordinator had 17,124 of them (217 MB): about two seconds when the
+    operating system still held them in memory, about two minutes when it did not, before the model was asked
+    anything. The cost of answering a message must not grow with the agent's lifetime."""
+    found = {}
+    if not wanted:
+        return found
+    for path in sorted(Path(directory).glob('*.json'), reverse=True):
+        try:
+            record = json.loads(path.read_text(encoding='utf-8'))
+        except (ValueError, OSError):
+            continue
+        ident = record.get('tool_use_id')
+        if ident in wanted and ident not in found:
+            found[ident] = (record, path)
+            if len(found) == len(wanted):
+                break
+    return found
+
+
 def recover_tool_history(messages, directory):
     """Repair interrupted exchanges from recorded results; never execute a tool here."""
     from copy import deepcopy
     messages = deepcopy(messages)
     directory = Path(directory) / 'task_state' / 'actions'
-    records = {}
-    for path in sorted(directory.glob('*.json')):
-        try:
-            record = json.loads(path.read_text(encoding='utf-8'))
-            if record.get('tool_use_id'):
-                records[record['tool_use_id']] = (record, path)
-        except (ValueError, OSError):
-            continue
+    records = receipts(directory, unanswered_calls(messages))
     out = []
     known = set()
     for index, message in enumerate(messages):

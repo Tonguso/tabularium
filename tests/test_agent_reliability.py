@@ -163,6 +163,28 @@ class Reliability(unittest.TestCase):
         self.assertEqual(recovered[1]['content'][0]['content'], 'sent already')
         self.assertEqual(calls, ['send_email'])
 
+    def test_answering_a_message_does_not_read_the_agents_lifetime_of_receipts(self):
+        """2026-12-06: every request parsed every receipt ever written (17,124 for the coordinator) before the model
+        was asked anything: two minutes whenever the files were not already in memory."""
+        self.inbox.local.tool_id = None
+        @self.inbox.tool
+        def action(name, inputs, chat_id):
+            return 'result of ' + self.inbox.local.tool_id
+        for ident in ('old1', 'old2', 'old3', 'cut'):
+            self.inbox.local.tool_id = ident
+            action('read_file', {}, OWNER_CHAT_ID)
+        call = lambda ident: {'role': 'assistant', 'content': [{'type': 'tool_use', 'id': ident, 'name': 'read_file', 'input': {}}]}
+        result = lambda ident: {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': ident, 'content': 'result of ' + ident}]}
+        whole = [call('old1'), result('old1'), call('old2'), result('old2')]
+        opened = []
+        read = Path.read_text
+        with patch.object(Path, 'read_text', lambda path, *a, **kw: (opened.append(path.name), read(path, *a, **kw))[1]):
+            self.assertEqual(recover_tool_history(whole, self.root), whole)
+            self.assertEqual(opened, [])                                   # nothing is missing: no receipt is opened
+            recovered = recover_tool_history(whole + [call('cut')], self.root)
+        self.assertEqual(recovered[-1], result('cut'))
+        self.assertEqual(len(opened), 1)                                   # the interrupted call's own, the newest
+
     def test_unknown_action_is_not_assumed_failed(self):
         history = [{'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'call', 'name': 'send_email', 'input': {}}]}]
         self.assertIn('UNKNOWN', recover_tool_history(history, self.root)[1]['content'][0]['content'])
