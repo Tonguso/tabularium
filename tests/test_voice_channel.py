@@ -34,9 +34,30 @@ class VoiceChannel(unittest.TestCase):
         self.assertIsNone(gate.heard('Buy something'))
         gate.wake()
         self.assertEqual(gate.heard('what is running?'), 'what is running?')
+        self.assertIsNone(gate.heard('Background speech after the question'))
+        gate.wake()
         self.assertEqual(gate.heard('And the other task?'), 'And the other task?')
         now[0] = 11
         self.assertFalse(gate.active)
+
+    def test_playback_never_opens_the_microphone_or_renews_capture(self):
+        gate = VoiceGate()
+        gate.speaking = True
+        self.assertFalse(gate.active)
+        self.assertIsNone(gate.heard('Background television'))
+        gate.wake()
+        self.assertEqual(gate.heard('The actual question'), 'The actual question')
+        self.assertFalse(gate.active)
+        self.assertIsNone(gate.heard('Another background sentence'))
+
+    def test_durable_receipt_reconciles_a_lost_http_ack_without_posting_again(self):
+        self.bridge.enqueue('Already accepted, acknowledgment lost')
+        entry = dict(self.bridge.state.data['pending'][0])
+        receipt = self.receive(entry)
+        def unavailable(value): raise AssertionError('Do not repost accepted work just to obtain an acknowledgment')
+        self.bridge.flush(unavailable)
+        self.assertEqual(self.bridge.state.data['pending'], [])
+        self.assertEqual(self.bridge.state.data['last_receipt']['job'], receipt['job'])
 
     def test_empty_transcript_and_dismissal_do_not_create_requests(self):
         gate = VoiceGate()
@@ -309,3 +330,25 @@ class VoiceChannel(unittest.TestCase):
         self.assertFalse(concurrent, 'A recovering audio session must share the existing inbox transport')
         self.assertEqual(failures, [])
         self.assertEqual(len(calls), 1)
+
+
+class AudioSelection(unittest.TestCase):
+    def test_saved_device_identity_survives_index_reordering(self):
+        from tabularium.channels.voice import resolve_audio_devices
+        apis = [{'name': 'MME'}]
+        mic = dict(name='Desk microphone', hostapi=0, max_input_channels=2, max_output_channels=0)
+        speaker = dict(name='Desk speaker', hostapi=0, max_input_channels=0, max_output_channels=2)
+        saved = dict(input=dict(name='Desk microphone', api='MME'), output=dict(name='Desk speaker', api='MME'))
+        self.assertEqual(resolve_audio_devices(saved, [speaker, mic], apis), (1, 0))
+        self.assertRaises(ValueError, resolve_audio_devices, saved, [speaker], apis)
+        self.assertRaises(ValueError, resolve_audio_devices, saved, [mic, dict(mic), speaker], apis)
+
+    def test_wrong_direction_and_cross_host_pairs_are_not_silently_used(self):
+        from tabularium.channels.voice import resolve_audio_devices
+        apis = [{'name': 'MME'}, {'name': 'WASAPI'}]
+        devices = [dict(name='Desk', hostapi=0, max_input_channels=1, max_output_channels=0),
+                   dict(name='Screen', hostapi=1, max_input_channels=0, max_output_channels=2)]
+        saved = dict(input=dict(name='Desk', api='MME'), output=dict(name='Screen', api='WASAPI'))
+        self.assertRaises(ValueError, resolve_audio_devices, saved, devices, apis)
+        saved['output'] = dict(name='Desk', api='MME')
+        self.assertRaises(ValueError, resolve_audio_devices, saved, devices, apis)

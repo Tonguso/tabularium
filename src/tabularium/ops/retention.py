@@ -19,12 +19,12 @@ import shutil, sqlite3, time, zipfile
 from contextlib import closing
 from pathlib import Path
 from tabularium.core import roster
+from tabularium.records import lifecycle
 
 ROOT = _home()
 TRIAL_DAYS, TASK_DAYS, ARCHIVE_DAYS = 7, 14, 30
 TRIAL_NAMES = ("tools_trial", "trials", "node_modules", ".venv")
 LOG = ROOT / "logs" / "retention.log"
-ACTIVE = ("queued", "starting", "running", "cancelling", "needs_answer", "waiting_on_delegate")
 
 
 def _log(line):
@@ -85,7 +85,7 @@ def sweep_tasks(root, now, days=TASK_DAYS):
             continue
         try:
             with closing(sqlite3.connect(jobs, timeout=5)) as db:
-                active = {r[0] for r in db.execute(f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(ACTIVE))})", ACTIVE)}
+                active = {r[0] for r in db.execute(f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(lifecycle.OPEN))})", lifecycle.OPEN)}
         except sqlite3.Error:
             continue
         archive = base / "archive"

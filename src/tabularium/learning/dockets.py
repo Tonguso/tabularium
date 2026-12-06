@@ -24,11 +24,11 @@ import time
 from pathlib import Path
 
 from tabularium.learning import learning
+from tabularium.records import lifecycle
 
 THRESHOLD, WINDOW_DAYS = 3, 60
 SIMILARITY = 0.3
 PREFIX = "[Method review]"
-ACTIVE = ("queued", "starting", "running", "cancelling")
 BRIEF = """{prefix} Docket {docket}: {n} observations of one failure within {window} days.
 Method file: {method}
 Observations (key; when; text):
@@ -271,7 +271,7 @@ def due(root, chat, store, now=None):
             last_status = "unknown"
             try:
                 last_status = store.get(reviews[-1]["task"])["status"]
-                settled = last_status not in ACTIVE
+                settled = last_status not in lifecycle.IN_FLIGHT
             except Exception:
                 settled = True
             now_ts = now or time.time()

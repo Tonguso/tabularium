@@ -20,6 +20,16 @@ import time
 
 WAITING = "waiting_on_delegate"
 STOPPED = ("needs_attention", "interrupted", "capped", "infeasible")
+# What a status means for "is this task still going", said once (2026-12-06). Until then four modules each kept their
+# own list (`ACTIVE`), no two alike; "pausing" was added here on 2026-11-14 and reached one of them. A skill edit's
+# case was being mended when a release paused the task: the reader's list had no "pausing", so the mending counted as
+# ended and the edit went back to the owner's list with the interrupted worker's half-sentence as its conclusion.
+# A new status goes into exactly one of these, or tests/test_task_states.py fails.
+PROCEEDING = ("queued", "starting", "running", "pausing")       # will go on working: steer it, cancel it, wait for it
+WORKING = PROCEEDING + ("cancelling",)                          # a worker holds it or will pick it up
+IN_FLIGHT = WORKING + (WAITING,)            # reaches its result without the owner: not over, whoever asks
+OPEN = IN_FLIGHT + ("needs_answer",)        # not at rest: in flight, or waiting for his answer
+AT_REST = ("finished", "cancelled", "superseded", *STOPPED)
 
 OPS = {
     # operation: (allowed current states, allowed results)

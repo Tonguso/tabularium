@@ -13,6 +13,41 @@ ELEVENLABS_TTS_MODEL = "eleven_v4"
 OPENAI_TTS_MODEL = "gpt-4o-mini-tts"
 
 
+COORDINATOR_SPEECH = dict(tts='elevenlabs', voice_env='{KEY}_ELEVENLABS_VOICE_ID',
+                          tts_voice='', tts_instructions='')
+
+
+def coordinator_profile(agent_dir, key):
+    """The same role defaults and installation overrides, without starting the agent."""
+    from types import SimpleNamespace
+    from tabularium.agents import overrides
+    values = dict(COORDINATOR_SPEECH)
+    values['voice_env'] = values['voice_env'].format(KEY=key.upper())
+    own = overrides(agent_dir)
+    for name in values:
+        if name in own:
+            if not isinstance(own[name], str):
+                raise ValueError(f'agent.toml: {name} must be a string')
+            values[name] = own[name]
+    return SimpleNamespace(**values)
+
+
+def elevenlabs_request(config, text, output_format='opus_48000_128'):
+    """Provider request shared by Telegram voice notes and the local speaker channel."""
+    payload = dict(text=text, model_id=ELEVENLABS_TTS_MODEL,
+                   voice_settings=dict(stability=0.5, similarity_boost=0.75, speed=0.95))
+    chinese = bool(re.search(r'[\u3400-\u4dbf\u4e00-\u9fff]', text))
+    english = bool(re.search(r'[A-Za-z]', text))
+    if chinese and not english:
+        payload['language_code'] = 'zh'
+    elif english and not chinese:
+        payload['language_code'] = 'en'
+    voice_id = os.environ.get(config.voice_env or '', '') or config.tts_voice or 'c6SfcYrb2t09NHXiT80T'
+    return dict(url=f'https://api.elevenlabs.io/v1/text-to-speech/{voice_id}',
+                headers={'xi-api-key': os.environ.get('ELEVENLABS_API_KEY', '')},
+                params={'output_format': output_format}, json=payload, timeout=(10, 90))
+
+
 class Speech:
     """Part of AgentApp (tabularium.core.agent_app): methods moved here unchanged on 2026-11-24."""
 
@@ -41,24 +76,7 @@ class Speech:
         if not clean or len(clean) > TTS_MAX_CHARS or not key:
             return False
         try:
-            payload = {
-                "text": clean, "model_id": ELEVENLABS_TTS_MODEL,
-                "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "speed": 0.95},
-            }
-            chinese = bool(re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", clean))
-            english = bool(re.search(r"[A-Za-z]", clean))
-            if chinese and not english:
-                payload["language_code"] = "zh"
-            elif english and not chinese:
-                payload["language_code"] = "en"
-            # Mixed-language passages use the model's multilingual pronunciation.
-            voice_id = os.environ.get(self.config.voice_env or "", "") or self.config.tts_voice or "c6SfcYrb2t09NHXiT80T"
-            response = requests.post(
-                f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}",
-                headers={"xi-api-key": key},
-                params={"output_format": "opus_48000_128"},
-                json=payload, timeout=(10, 90),
-            )
+            response = requests.post(**elevenlabs_request(self.config, clean))
             if response.status_code != 200:
                 print(f"ElevenLabs TTS failed: HTTP {response.status_code}")
                 return False

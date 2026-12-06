@@ -138,7 +138,7 @@ class Reply(str):
     def __new__(cls, text, modality="text", complete=True, work="none", task_outcome="none", question="", decision_task_id=0, status_claims=None, correction=(), answers=(), request="none", decision_id=0, not_correction=(), citations=()):
         self = super().__new__(cls, text)
         self.not_correction = tuple(not_correction) if isinstance(not_correction, (list, tuple)) and all(type(i) is int for i in not_correction) else ()
-        self.answers = tuple(a for a in answers if type(a) is int and a > 0) if isinstance(answers, (list, tuple)) else ()
+        self.answers = tuple(a for a in answers if type(a) is int and a != 0) if isinstance(answers, (list, tuple)) else ()
         self.request = request if request in ("done", "started", "asking", "blocked", "none") else "none"
         self.correction = tuple(correction) if isinstance(correction, (list, tuple)) and all(type(i) is int for i in correction) else ()
         self.modality = modality if modality in ("text", "voice") else "text"

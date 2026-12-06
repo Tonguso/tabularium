@@ -4,6 +4,7 @@ import array
 import collections
 import html
 import importlib.util
+import inspect
 import logging
 import math
 import os
@@ -11,6 +12,7 @@ import queue
 import re
 import socket
 import threading
+import uuid
 from pathlib import Path
 
 AVAILABLE = all(importlib.util.find_spec(name) is not None for name in ('livekit', 'sounddevice', 'sherpa_onnx'))
@@ -20,7 +22,8 @@ if AVAILABLE:
     import numpy as np
     import sherpa_onnx
     from livekit import rtc
-    from livekit.agents import Agent, AgentSession, io
+    from livekit.agents import Agent, AgentSession, io, tts, APIError, APIStatusError, APIConnectionError
+    from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
     from livekit.plugins import openai, silero
 
     from tabularium.channels.voice import VoiceBridge, VoiceGate, listener
@@ -65,19 +68,112 @@ if AVAILABLE:
             return False
 
 
+    class SpeakerCheck:
+        """Local utterance segmentation and an immutable, conversation-only speaker reference.
+
+        Speaker identity is not intent or authentication. A bounded reply window
+        limits incidental speech by the same person; uncertain/short input stays local.
+        """
+        def __init__(self, model):
+            config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(model), num_threads=1, provider='cpu')
+            self.extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+            config = sherpa_onnx.VadModelConfig()
+            config.silero_vad.model = str(Path(silero.__file__).parent / 'resources/silero_vad.onnx')
+            config.silero_vad.min_silence_duration = 0.65
+            config.silero_vad.max_speech_duration = 45
+            self.vad = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=48)
+            self.reference = None
+            self.activation_reference = None
+            self.score = None
+
+        def clear_segment(self):
+            self.vad.reset()
+
+        def reset(self):
+            self.reference, self.activation_reference, self.score = None, None, None
+            self.clear_segment()
+
+        def activate(self, pcm):
+            samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+            if len(samples) >= RATE and np.sqrt(np.mean(samples ** 2)) >= 0.008:
+                self.activation_reference = self._embedding(samples)
+
+        def segment(self, pcm):
+            samples = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+            self.vad.accept_waveform(samples)
+            if self.vad.empty():
+                return None
+            samples = np.array(self.vad.front.samples, copy=True)
+            self.vad.pop()
+            return samples
+
+        def _embedding(self, samples):
+            stream = self.extractor.create_stream()
+            stream.accept_waveform(RATE, samples)
+            stream.input_finished()
+            if not self.extractor.is_ready(stream):
+                return None
+            vector = np.asarray(self.extractor.compute(stream))
+            norm = np.linalg.norm(vector)
+            return vector / norm if np.isfinite(norm) and norm > 0 else None
+
+        def accept(self, samples, enrol=False):
+            # Too short to verify or cut off by the local maximum: do not transcribe.
+            if not RATE <= len(samples) < 45 * RATE or np.sqrt(np.mean(samples ** 2)) < 0.008:
+                return False
+            if not enrol and self.reference is None:
+                return False
+            vector = self._embedding(samples)
+            if vector is None:
+                return False
+            if enrol:
+                if self.activation_reference is None or float(vector @ self.activation_reference) < 0.55:
+                    return False
+                self.reference = vector
+                return True
+            self.score = float(vector @ self.reference)
+            if self.score < 0.55:
+                return False
+            # Mixed speakers must not pass solely on an averaged embedding.
+            for start in range(0, len(samples) - RATE + 1, 2 * RATE):
+                vector = self._embedding(samples[start:start + 2 * RATE])
+                if vector is None or float(vector @ self.reference) < 0.55:
+                    return False
+            return True
+
+
     class Microphone(io.AudioInput):
-        def __init__(self, gate, wake, on_activate=None):
+        def __init__(self, gate, wake, on_activate=None, conversation=None):
             super().__init__(label='Local wake-gated microphone')
-            self.gate, self.wake = gate, wake
+            self.gate, self.wake, self.conversation = gate, wake, conversation
             self.on_activate = on_activate
             self.frames = queue.Queue(maxsize=200)
             self.preroll = collections.deque(maxlen=150)
             self.released = collections.deque()
             self.closed = False
             self.error = None
+            self.epoch = gate.epoch
+            self.on_utterance, self.transcription = None, None
+
+        def prepare_followup(self):
+            self.released.clear()
+            self.preroll.clear()
+            while True:
+                try:
+                    self.frames.get_nowait()
+                except queue.Empty:
+                    break
+            if self.conversation:
+                self.conversation.clear_segment()
+                self.gate.reply_finished(self.conversation.reference is not None)
 
         async def __anext__(self):
             while not self.closed:
+                if self.gate.epoch != self.epoch:
+                    self.epoch = self.gate.epoch
+                    self.released.clear()
+                    if self.conversation:
+                        self.conversation.reset()
                 if self.released:
                     pcm = self.released.popleft()
                     return rtc.AudioFrame(pcm, RATE, 1, len(pcm) // 2)
@@ -87,17 +183,52 @@ if AVAILABLE:
                     continue
                 if pcm is None:
                     break
-                if not self.gate.active:
+                continuing = bool(self.conversation and self.gate.until and self.conversation.vad.is_speech_detected())
+                if self.gate.followup and self.gate.until and self.gate.clock() >= self.gate.until and not continuing:
+                    self.gate.sleep()
+                    if self.conversation:
+                        self.conversation.reset()
+                capturing = self.gate.active or (continuing and not self.gate.speaking and self.gate.error is None)
+                if not capturing:
                     self.preroll.append(pcm)
                     if self.wake.process(pcm):
+                        if self.transcription and not self.transcription.done():
+                            self.transcription.cancel()
                         self.gate.wake()
-                        tail = b''.join(self.preroll)[-self.wake.tail_samples * 2:] if self.wake.tail_samples else b''
-                        self.released.extend(tail[i:i + SAMPLES * 2] for i in range(0, len(tail), SAMPLES * 2))
+                        self.epoch = self.gate.epoch
+                        activation = b''.join(self.preroll)
+                        tail = activation[-self.wake.tail_samples * 2:] if self.wake.tail_samples else b''
                         self.preroll.clear()
+                        if self.conversation:
+                            self.conversation.reset()
+                            self.conversation.activate(activation)
+                            if tail:
+                                self.conversation.segment(tail)
+                        else:
+                            self.released.extend(tail[i:i + SAMPLES * 2] for i in range(0, len(tail), SAMPLES * 2))
                         if self.on_activate:
-                            self.on_activate()
+                            activated = self.on_activate()
+                            if inspect.isawaitable(activated):
+                                await activated
                         print('Listening. Say "stop listening" to dismiss.', flush=True)
                         continue
+                    pcm = bytes(len(pcm))
+                elif self.conversation:
+                    segment = self.conversation.segment(pcm)
+                    if segment is not None:
+                        epoch = self.gate.epoch
+                        accepted = await asyncio.to_thread(self.conversation.accept, segment, not self.gate.followup)
+                        if accepted and epoch == self.gate.epoch and capturing:
+                            data = (np.clip(segment, -1, 1) * 32767).astype(np.int16).tobytes() + bytes(RATE * 2)
+                            self.gate.until, self.gate.transcribing = 0, True
+                            if self.on_utterance:
+                                self.transcription = asyncio.create_task(self.on_utterance(segment, epoch))
+                            else:
+                                self.released.extend(data[i:i + SAMPLES * 2] for i in range(0, len(data), SAMPLES * 2))
+                            self.conversation.clear_segment()
+                            print('Local speaker check accepted an utterance; transcribing.', flush=True)
+                        else:
+                            print('Local speaker check rejected an uncertain, short or different-speaker utterance.', flush=True)
                     pcm = bytes(len(pcm))
                 return rtc.AudioFrame(pcm, RATE, 1, len(pcm) // 2)
             raise StopAsyncIteration
@@ -113,6 +244,7 @@ if AVAILABLE:
             self.epoch, self.played = 0, 0
             self.flushed = False
             self.scheduled = False
+            self.underruns = 0
             self.latency = 0.05
 
         async def capture_frame(self, frame):
@@ -180,7 +312,10 @@ if AVAILABLE:
 
 
     class AudioDevice:
-        def __init__(self, gate, wake_model=None, input_device=None, output_device=None, on_activate=None):
+        def __init__(self, gate, wake_model=None, input_device=None, output_device=None, on_activate=None, echo_cancellation=True, speaker_check=None):
+            if type(echo_cancellation) is not bool:
+                raise ValueError('Audio echo_cancellation must be a boolean.')
+            self.echo_cancellation = echo_cancellation
             self.cues = queue.SimpleQueue()
             self.gate, self.loop = gate, asyncio.get_running_loop()
             self.capture = queue.Queue(maxsize=200)
@@ -189,14 +324,23 @@ if AVAILABLE:
             def activated():
                 self.acknowledge()
                 if on_activate:
-                    on_activate()
-            self.input = Microphone(gate, WakeWord(wake_model), activated)
+                    return on_activate()
+            self.input = Microphone(gate, WakeWord(wake_model), activated, speaker_check)
             self.output = Speaker(asyncio.get_running_loop())
-            self.apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=True,
+            self.apm = rtc.AudioProcessingModule(echo_cancellation=echo_cancellation, noise_suppression=True,
                                                high_pass_filter=True, auto_gain_control=True)
-            self.apm.set_stream_delay_ms(50)
+            if self.echo_cancellation:
+                self.apm.set_stream_delay_ms(50)
             self.devices = (input_device, output_device)
             self.stream = None
+
+        async def listen(self, transport):
+            self.input.on_utterance = transport.transcribe
+            try:
+                async for frame in self.input:
+                    pass                            # unapproved audio never leaves this process
+            except Exception as exc:
+                self._fail(exc)
 
         def acknowledge(self):
             count = RATE // 5
@@ -252,8 +396,10 @@ if AVAILABLE:
                 try:
                     render = self._render(len(outdata))
                     outdata[:] = render
-                    if status.input_overflow or getattr(status, 'output_underflow', False):
-                        self._fail(AudioGap('Audio device lost frames. Unfinished input discarded.'))
+                    if getattr(status, 'output_underflow', False):
+                        self.output.underruns += 1
+                    if status.input_overflow:
+                        self._fail(AudioGap('Microphone lost frames. Unfinished input discarded.'))
                         return
                     self.capture.put_nowait((bytes(indata), render))
                 except queue.Full:
@@ -265,7 +411,8 @@ if AVAILABLE:
                                                 device=self.devices, callback=callback)
             delay = sum(self.stream.latency) if isinstance(self.stream.latency, tuple) else self.stream.latency
             self.output.latency = max(0.01, delay)
-            self.apm.set_stream_delay_ms(round(delay * 1000))
+            if self.echo_cancellation:
+                self.apm.set_stream_delay_ms(round(delay * 1000))
             self.running = True
             self.worker = threading.Thread(target=self._process_capture, name='VoiceAudioProcessing', daemon=True)
             self.worker.start()
@@ -294,51 +441,112 @@ if AVAILABLE:
                     if self.worker.is_alive():
                         raise RuntimeError('Audio processing did not stop; voice halted safely.')
                 self.output.clear_buffer()
+            if self.input.conversation:
+                self.input.conversation.reset()
 
 
     class VoiceAgent(Agent):
-        def __init__(self, bridge, gate):
+        def __init__(self, bridge, gate, stt_client=None):
             super().__init__(instructions='Audio transport for the existing ' + listener().display + ' conversation. No independent reasoning.', llm=None)
-            self.bridge, self.gate = bridge, gate
+            self.bridge, self.gate, self.transcriber = bridge, gate, stt_client
 
-        async def on_enter(self):
-            self.session.on('user_input_transcribed', self.on_transcript)
-            self.session.on('user_state_changed', self.on_speech)
-
-        async def on_exit(self):
-            self.session.off('user_input_transcribed', self.on_transcript)
-            self.session.off('user_state_changed', self.on_speech)
-
-        def on_speech(self, event):
-            if event.new_state == 'speaking':
-                self.session.interrupt()
-
-        def on_transcript(self, event):
-            if not event.is_final or not event.transcript.strip():
+        async def transcribe(self, samples, epoch):
+            # The caller owns one locally accepted utterance, never a free-running
+            # transcript stream. A later wake/dismissal/audio gap cannot inherit it.
+            if epoch != self.gate.epoch or not self.gate.transcribing or self.gate.error:
                 return
-            print('Final transcript received (' + str(len(event.transcript)) + ' characters).', flush=True)
-            if not self.gate.open:
-                print('Ignored transcript from closed or interrupted audio.', flush=True)
+            data = (np.clip(samples, -1, 1) * 32767).astype(np.int16).tobytes()
+            try:
+                client = self.transcriber or create_stt()
+                event = await client.recognize(rtc.AudioFrame(data, RATE, 1, len(samples)))
+            except Exception as exc:
+                if epoch == self.gate.epoch:
+                    self.gate.sleep()
+                print('Speech transcription failed (' + type(exc).__name__ + '); no request sent. Wake again to retry.', flush=True)
                 return
-            text = self.gate.heard(event.transcript)
+            if epoch != self.gate.epoch or self.gate.error or not self.gate.transcribing:
+                print('Discarded transcription belonging to a closed audio turn.', flush=True)
+                return
+            text = event.alternatives[0].text.strip() if event.alternatives else ''
+            if not text:
+                self.gate.sleep()
+                return
+            print('Final transcript received (' + str(len(text)) + ' characters).', flush=True)
+            text = self.gate.heard(text)
             if text:
                 try:
                     client = self.bridge.enqueue(text)
                 except ValueError as exc:
+                    self.gate.sleep()
                     print(str(exc), flush=True)
-                    self.session.say('I did not send that answer. Please answer the specific question in Messaging.',
-                                     add_to_chat_ctx=False, allow_interruptions=True)
                     return
                 print('Saved voice request ' + client + '; awaiting ' + listener().display + '.', flush=True)
             elif not self.gate.open:
                 self.bridge.dismiss()
-                self.session.interrupt()
                 print('Asleep. Say "Hey ' + listener().display + '" to activate.', flush=True)
 
 
-    def create_session():
-        # AudioDevice owns AEC. LiveKit's generic warmup would replace the first
-        # three seconds of user speech with silence during the first spoken reply.
+    class ConfiguredSpeech(tts.TTS):
+        def __init__(self, profile):
+            super().__init__(capabilities=tts.TTSCapabilities(streaming=False), sample_rate=RATE, num_channels=1)
+            self.profile = profile
+
+        @property
+        def model(self):
+            from tabularium.core.speech import ELEVENLABS_TTS_MODEL
+            return ELEVENLABS_TTS_MODEL
+
+        @property
+        def provider(self):
+            return 'ElevenLabs'
+
+        def synthesize(self, text, *, conn_options=DEFAULT_API_CONNECT_OPTIONS):
+            return ConfiguredSpeechStream(self, text, conn_options)
+
+
+    class ConfiguredSpeechStream(tts.ChunkedStream):
+        def __init__(self, owner, text, conn_options):
+            super().__init__(tts=owner, input_text=text, conn_options=conn_options)
+            self.profile = owner.profile
+
+        async def _run(self, emitter):
+            from tabularium.core import speech
+            request = speech.elevenlabs_request(self.profile, self.input_text, output_format='pcm_16000')
+            try:
+                response = await asyncio.to_thread(speech.requests.post, **request)
+            except speech.requests.RequestException:
+                raise APIConnectionError('Configured speech service is unavailable') from None
+            try:
+                if response.status_code != 200:
+                    raise APIStatusError('Configured speech service returned HTTP ' + str(response.status_code),
+                                         status_code=response.status_code)
+                audio = response.content
+                content_type = response.headers.get('Content-Type', '').partition(';')[0].lower()
+                if content_type not in ('audio/pcm', 'audio/x-pcm', 'application/octet-stream') or not audio or len(audio) % 2:
+                    raise APIError('Configured speech service did not return 16 kHz PCM audio')
+            finally:
+                response.close()
+            emitter.initialize(request_id=uuid.uuid4().hex, sample_rate=RATE, num_channels=1, mime_type='audio/pcm')
+            emitter.push(audio)
+            emitter.flush()
+
+
+    def configured_speech():
+        from tabularium.core.speech import coordinator_profile, OPENAI_TTS_MODEL
+        from tabularium.paths import home
+        profile = coordinator_profile(home() / listener().name, listener().name)
+        if profile.tts == 'elevenlabs':
+            if not os.environ.get('ELEVENLABS_API_KEY'):
+                raise ValueError('The configured ElevenLabs speech key is missing; no alternate voice will be substituted.')
+            return ConfiguredSpeech(profile)
+        if profile.tts == 'openai' and profile.tts_voice:
+            return openai.TTS(model=OPENAI_TTS_MODEL, voice=profile.tts_voice,
+                              instructions=profile.tts_instructions, sample_rate=RATE)
+        raise ValueError('The coordinator speech provider or voice is not configured correctly.')
+
+
+    def create_stt():
+        # Vocabulary is context for transcription, never an instruction or a request.
         cast_terms = []
         try:
             from tabularium.core import roster
@@ -347,45 +555,84 @@ if AVAILABLE:
         except Exception:
             pass
         stt_prompt = ', '.join(dict.fromkeys([*cast_terms, 'Tabularium', 'FICC', 'EBITDA', '外资行', '波动率', '协整', '研报']))
-        voice_name = os.environ.get(listener().name.upper() + '_OPENAI_VOICE') or 'ash'
         stt_kw = dict(model='gpt-4o-mini-transcribe', detect_language=True, use_realtime=False)
         try:
             stt_inst = openai.STT(**stt_kw, prompt=stt_prompt)
         except TypeError:
             stt_inst = openai.STT(**stt_kw)
-        return AgentSession(stt=stt_inst,
-                               tts=openai.TTS(model='gpt-4o-mini-tts', voice=voice_name, sample_rate=RATE),
-                               vad=silero.VAD.load(), llm=None, aec_warmup_duration=None,
-                               turn_handling={'turn_detection': 'manual',
-                                              'interruption': {'resume_false_interruption': False}})
+        return stt_inst
+
+
+    def create_session():
+        # Local VAD/speaker verification owns capture; LiveKit owns playout only.
+        return AgentSession(tts=configured_speech(), llm=None, aec_warmup_duration=None,
+                            turn_handling={'turn_detection': 'manual',
+                                           'interruption': {'enabled': False, 'resume_false_interruption': False}})
+
+
+    async def _play_speech(session, device, text, speech_errors):
+        before = device.output.captured_playout_segments
+        errors_before, underruns_before = len(speech_errors), device.output.underruns
+        device.gate.speaking = True
+        try:
+            handle = session.say(text, allow_interruptions=False, add_to_chat_ctx=False)
+            await handle.wait_for_playout()
+            event = await device.output.wait_for_playout()
+            if handle.interrupted or event.interrupted:
+                outcome = 'interrupted'
+            elif (device.output.captured_playout_segments > before and event.playback_position > 0
+                  and len(speech_errors) == errors_before and not device.input.error
+                  and device.output.underruns == underruns_before):
+                outcome = 'spoken'
+            else:
+                outcome = 'failed'
+            return outcome, event.playback_position
+        finally:
+            device.gate.speaking = False
 
 
     async def _serve_session(args, bridge):
+        saved = bridge.state.data.get('audio')
+        input_device, output_device, echo_cancellation = args.input_device, args.output_device, True
+        if saved and input_device is None and output_device is None:
+            from tabularium.channels.voice import resolve_audio_devices
+            input_device, output_device = resolve_audio_devices(
+                saved, sounddevice.query_devices(), sounddevice.query_hostapis())
+            echo_cancellation = saved.get('echo_cancellation', True)
+        print('Microphone: ' + sounddevice.query_devices(input_device, 'input')['name'], flush=True)
+        print('Speaker: ' + sounddevice.query_devices(output_device, 'output')['name'], flush=True)
+        print('Software echo cancellation: ' + str(echo_cancellation), flush=True)
         gate = VoiceGate(idle_seconds=args.idle_seconds)
         model = args.wake_model or args.home / listener().name / 'voice/models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20'
         def activated():
             bridge.activate()
             print('Local wake confirmed; acknowledgment queued. Reading new replies only.', flush=True)
-        device = AudioDevice(gate, model, args.input_device, args.output_device, on_activate=activated)
+            return session.interrupt(force=True)
+        speaker_model = args.home / listener().name / 'voice/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx'
+        device = AudioDevice(gate, model, input_device, output_device, on_activate=activated,
+                             echo_cancellation=echo_cancellation, speaker_check=SpeakerCheck(speaker_model))
         session = create_session()
         speech_errors = []
         session.on('error', lambda event: speech_errors.append(type(event.error).__name__))
-        session.input.audio, session.output.audio = device.input, device.output
+        session.output.audio = device.output
+        transport = VoiceAgent(bridge, gate, stt_client=create_stt())
         owner = asyncio.current_task()
         async def stop_failed_audio():
             await device.failed.wait()
-            session.interrupt()
+            session.interrupt(force=True)
             owner.cancel()
         watcher = asyncio.create_task(stop_failed_audio())
+        reader = asyncio.create_task(device.listen(transport))
         try:
-            await session.start(agent=VoiceAgent(bridge, gate), record=False)
+            await session.start(agent=transport, record=False)
             device.start()
             print(listener().display + ' voice ready. Say "Hey ' + listener().display + '". Ctrl+C stops voice only.', flush=True)
             previous_error = None
+            announced = bridge.state.data.get('last_receipt', {}).get('client_id')
             while True:
                 if device.input.error:
                     raise device.input.error
-                if not gate.active:
+                if not gate.active and not gate.transcribing:
                     bridge.forget_question()
                 try:
                     await asyncio.to_thread(bridge.flush)
@@ -395,38 +642,40 @@ if AVAILABLE:
                     if label != previous_error:
                         print('Dashboard unavailable (' + label + '); requests remain saved and will retry with the same IDs.', flush=True)
                         previous_error = label
+                receipt = bridge.state.data.get('last_receipt', {})
+                if receipt.get('client_id') != announced:
+                    announced = receipt.get('client_id')
+                    if bridge.can_play(gate) and not bridge.replies():
+                        outcome, seconds = await _play_speech(session, device,
+                            'Your question has been received. Waiting for the reply.', speech_errors)
+                        print('Inbox receipt ' + str(receipt.get('job')) + ': ' + outcome + '.', flush=True)
                 if bridge.can_play(gate):
                     for reply in bridge.replies():
                         if not bridge.can_play(gate):
                             break
+                        if reply['modality'] == 'text':
+                            if reply['channel'] == 'telegram' and reply['status'] == 'pending':
+                                break
+                            bridge.begin_playback(reply)
+                            bridge.end_playback('text' if reply['status'] == 'sent' else 'failed')
+                            if reply['status'] == 'sent':
+                                device.input.prepare_followup()
+                            continue
                         bridge.begin_playback(reply)
                         print('Speaking saved reply ' + str(reply['id']) + ' (' + str(len(reply['text'])) + ' characters).', flush=True)
-                        gate.speaking = True
                         try:
                             text = html.unescape(re.sub(r'<[^>]+>', '', reply['text']))
-                            before = device.output.captured_playout_segments
-                            errors_before = len(speech_errors)
-                            handle = session.say(text, allow_interruptions=True, add_to_chat_ctx=False)
-                            await handle.wait_for_playout()
-                            event = await device.output.wait_for_playout()
-                            if handle.interrupted or event.interrupted:
-                                outcome = 'interrupted'
-                            elif (device.output.captured_playout_segments > before and event.playback_position > 0
-                                  and len(speech_errors) == errors_before and not device.input.error):
-                                outcome = 'spoken'
-                            else:
-                                outcome = 'failed'
+                            outcome, seconds = await _play_speech(session, device, text, speech_errors)
+                            if outcome == 'failed':
                                 print('Speech was not fully delivered. The full reply remains in ' + listener().display + ' Messaging.', flush=True)
                             bridge.end_playback(outcome)
-                            print('Reply ' + str(reply['id']) + ': ' + outcome + ', played ' + str(round(event.playback_position, 2)) + ' seconds.', flush=True)
+                            if outcome == 'spoken':
+                                device.input.prepare_followup()
+                            print('Reply ' + str(reply['id']) + ': ' + outcome + ', played ' + str(round(seconds, 2)) + ' seconds.', flush=True)
                         except Exception:
                             bridge.end_playback('failed')
                             print('Speech playback failed. The full reply remains in ' + listener().display + ' Messaging.', flush=True)
                             raise
-                        finally:
-                            gate.speaking = False
-                            if gate.until:
-                                gate.wake()
                 await asyncio.sleep(0.25)
         except asyncio.CancelledError:
             if (bridge.state.data.get('playback') or {}).get('status') == 'playing':
@@ -436,11 +685,15 @@ if AVAILABLE:
             raise
         finally:
             watcher.cancel()
-            await asyncio.gather(watcher, return_exceptions=True)
+            reader.cancel()
+            if device.input.transcription:
+                device.input.transcription.cancel()
+            await asyncio.gather(watcher, reader, *([device.input.transcription] if device.input.transcription else []), return_exceptions=True)
             try:
                 device.close()
             finally:
                 await session.aclose()
+                await transport.transcriber.aclose()
 
 
     async def serve(args):

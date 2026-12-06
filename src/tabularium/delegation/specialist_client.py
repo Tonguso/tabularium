@@ -18,7 +18,7 @@ from tabularium.channels.owner_telegram import OWNER_CHAT_ID as DEFAULT_OWNER_CH
 from tabularium.core import roster
 from tabularium.paths import home as _home
 from tabularium.records import lifecycle, task_cost, worktree
-from tabularium.records.background_runtime import ACTIVE, TaskStore
+from tabularium.records.background_runtime import TaskStore
 
 CONTRACT_INSTRUCTIONS = (
     '\nContract: completion_items are numbered in the request; critical ones come first and must be done first. '
@@ -197,7 +197,7 @@ def run_call(spec: SpecialistSpec, action: str, request=None, request_id=None, a
                         ', '.join(str(i) for i in body.get('items') or []) + ': ' + (body.get('note') or '') +
                         ' Resume from your checkpoint; do not redo items already accepted.')
             atomic_json(ctx_path, ctx)
-        if task['status'] not in ACTIVE:
+        if task['status'] not in lifecycle.WORKING:
             store.control(chat_id, task['id'], 'resume', text, origin='coordinator')
         else:
             store.control(chat_id, task['id'], 'steer', text, origin='coordinator')
@@ -214,14 +214,14 @@ def run_call(spec: SpecialistSpec, action: str, request=None, request_id=None, a
                 answer_record(store, chat_id, decisions[0]['id'], note, 'delegate owner ' + roster.called('coordinator'))
             else:
                 store.control(chat_id, task['id'], 'resume', text, origin='coordinator')
-        elif task['status'] in ACTIVE:
+        elif task['status'] in lifecycle.WORKING:
             store.control(chat_id, task['id'], 'steer', text, origin='coordinator')
         else:
             raise ValueError('The delegate is not waiting on a question (status ' + task['status'] + ').')
         task = store.get(task['id'])
     elif action in ('cancel', 'resume', 'steer'):
         msg = (request or {}).get('message') or (request or {}).get('note') or ''
-        if action == 'resume' and msg and task['status'] not in ACTIVE:
+        if action == 'resume' and msg and task['status'] not in lifecycle.WORKING:
             store.control(chat_id, task['id'], 'steer', msg, origin='coordinator')
             store.control(chat_id, task['id'], 'resume', '', origin='coordinator')
         else:

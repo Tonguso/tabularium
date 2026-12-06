@@ -137,7 +137,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
     VOICE_REPLY_HINT = (
         "\n\n[You are replying to a voice message. Set modality to voice if the reply is conversational and works "
         "heard aloud; set it to text if it contains anything better seen than heard — formulas, code, tables, lists, "
-        "precise figures, or links. For voice, follow your 'Speaking Aloud' rules — short, contractions, fragments, "
+        "precise figures, charts, or links. Long analysis is text; short chit-chat is voice. Text replies go to Telegram, voice replies to the PC speaker; both remain in shared history. For voice, follow your 'Speaking Aloud' rules — short, contractions, fragments, "
         "varied rhythm, no lists or structure, rounded numbers. You are talking, not reading.]"
     )
     ADVISOR_SYSTEM = (
@@ -353,11 +353,12 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             turn = inbox.turn_messages()
             hits = answered(text, turn)
             source = (hits or turn or [(inbox.answering(), '')])[-1][0]
-        channel = inbox.destination(chat_id, source) if inbox is not None and hasattr(inbox, 'destination') else 'telegram'
+        modality = getattr(text, 'modality', 'text')
+        channel = inbox.destination(chat_id, source, modality) if inbox is not None and hasattr(inbox, 'destination') else 'telegram'
         decision = getattr(text, 'decision_id', 0)
         job = getattr(getattr(inbox, 'local', None), 'job', None)        # the turn this message belongs to
         if channel == 'dashboard':
-            self.outbox().put(chat_id, [str(text)], decision=decision, channel=channel, original=str(text), job=job)
+            self.outbox().put(chat_id, [str(text)], decision=decision, channel=channel, original=str(text), job=job, modality=modality)
             return True
         reply_to = self.reply_target(chat_id, reply_to, text)
         # A Telegram reply can follow a dashboard request; never quote its local reference on Telegram.
@@ -375,7 +376,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         chunks.append(clean)
         # Durable until Telegram accepts it (tabularium.records.outbox, 2026-10-21): a network failure queues the message
         # for the retry thread instead of dropping it, so True means "accepted for delivery".
-        self.outbox().put(chat_id, chunks, reply_to, decision, original=str(text), job=job, buttons=getattr(text, 'buttons', False))
+        self.outbox().put(chat_id, chunks, reply_to, decision, original=str(text), job=job, buttons=getattr(text, 'buttons', False), modality=modality)
         return True
 
     def outbox(self):

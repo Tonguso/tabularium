@@ -82,7 +82,7 @@ class Outbox:
             db.execute('BEGIN IMMEDIATE')
             columns = {row[1] for row in db.execute('PRAGMA table_info(outbox)')}
             for name, declaration in [('channel', "TEXT NOT NULL DEFAULT 'telegram'"), ('original', 'TEXT'), ('job', 'INTEGER'),
-                                      ('buttons', 'INTEGER NOT NULL DEFAULT 0')]:
+                                      ('buttons', 'INTEGER NOT NULL DEFAULT 0'), ('modality', 'TEXT')]:
                 if name not in columns:
                     db.execute(f'ALTER TABLE outbox ADD COLUMN {name} {declaration}')
             db.commit()
@@ -93,22 +93,24 @@ class Outbox:
         from tabularium.records import sqlite_db
         return sqlite_db.connect(self.path, timeout=30)
 
-    def put(self, chat, chunks, reply_to=None, decision=0, channel='telegram', original=None, job=None, buttons=False):
+    def put(self, chat, chunks, reply_to=None, decision=0, channel='telegram', original=None, job=None, buttons=False, modality='text'):
         """Queue the chunks of one message, then try to deliver this chat's queue now. Returns the Telegram ids of
         the chunks delivered in this call (empty when the connection is down: they stay queued). buttons: the last
         chunk carries Yes and No buttons that name `decision` (a parked action's ask)."""
         if channel not in ('telegram', 'dashboard'):
             raise ValueError('Unknown delivery channel')
+        if modality not in (None, 'text', 'voice'):
+            raise ValueError('Unknown reply modality')
         now = time.time()
         chunks = [c for c in chunks if c]
         db = self._db()
         try:
             for i, chunk in enumerate(chunks):
-                db.execute("INSERT INTO outbox(chat,text,reply_to,decision,first,created,channel,original,status,job,buttons) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                db.execute("INSERT INTO outbox(chat,text,reply_to,decision,first,created,channel,original,status,job,buttons,modality) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (chat, chunk, reply_to if i == 0 else None, decision or 0, int(i == 0), now, channel,
                      original if i == 0 or original is None else '',
                      'sent' if channel == 'dashboard' else 'pending', job,
-                     int(bool(buttons and decision and i == len(chunks) - 1))))
+                     int(bool(buttons and decision and i == len(chunks) - 1)), modality))
             db.commit()
         finally:
             db.close()

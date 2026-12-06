@@ -14,6 +14,17 @@ class SessionLimit(Exception):
     pass
 
 
+def ends_turn():
+    """The signals that end a turn from inside a tool call: the task waits for a decision, or it was cancelled or
+    paused. On an API route they are raised between requests and end the loop. A subscription route runs one live
+    session and executes tools inside the vendor's client, where an exception is only that tool's error: the handler
+    must hand the signal to the session's consumer, which ends the session. Until 2026-12-06 only the waiting signal
+    was handed over; a pause for a release made every later tool call fail, the model wrote "my tools stopped
+    responding" and that sentence was saved as the task's result."""
+    from tabularium.records.background_runtime import TaskStopped
+    return (TaskWaiting, TaskStopped)
+
+
 def completed_actions(messages):
     return {b.get("tool_use_id") for m in messages if isinstance(m.get("content"), list)
             for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result"

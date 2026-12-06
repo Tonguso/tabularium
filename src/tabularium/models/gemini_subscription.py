@@ -293,7 +293,7 @@ def _classify_gemini_failure(detail):
 
 def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
     from tabularium.core import reply_envelope
-    from tabularium.core.session_lifecycle import TaskWaiting
+    from tabularium.core.session_lifecycle import ends_turn
     from tabularium.models import subscription_runtime as _sr
 
     cli = _sr.find_gemini_cli()
@@ -398,9 +398,9 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
                 return {'content': [{'type': 'text', 'text': 'Session tool-round limit reached.'}], 'isError': True}
             try:
                 arrived = call_turn(agent._background_boundary, messages, [], chat) or []
-            except TaskWaiting as exc:
+            except ends_turn() as exc:
                 events.put(('exception', exc))
-                return {'content': [{'type': 'text', 'text': 'Not executed: waiting for the recorded decision.'}], 'isError': True}
+                return {'content': [{'type': 'text', 'text': 'Not executed: this turn is ending.'}], 'isError': True}
             if agent._abort_requested.pop(chat, False):
                 events.put(('exception', RuntimeError('Stopped by user')))
                 return {'content': [{'type': 'text', 'text': 'Stopped by user.'}], 'isError': True}
@@ -418,6 +418,12 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
             activity['busy'] = True
             try:
                 result = call_turn(agent.execute_tool, name, dict(args or {}), chat)
+            except ends_turn() as exc:            # stopped at the tool's own boundary: nothing ran
+                events.put(('exception', exc))
+                result_block['content'] = 'Not executed: this turn is ending.'
+                call_turn(agent.save_conversation, chat)
+                uncertain = False
+                return {'content': [{'type': 'text', 'text': 'Not executed: this turn is ending.'}], 'isError': True}
             finally:
                 activity['busy'] = False
                 activity['at'] = time.time()
@@ -431,7 +437,7 @@ def run_gemini(agent, messages, chat, model, reminded=False, retry=None):
             try:
                 if agent.BACKGROUND_TASK_ID:
                     call_turn(agent._check_task_waiting, chat)
-            except TaskWaiting as exc:
+            except ends_turn() as exc:
                 events.put(('exception', exc))
             content = []
             for b in result if isinstance(result, list) else [{'type': 'text', 'text': str(result)}]:

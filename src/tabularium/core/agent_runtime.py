@@ -315,13 +315,18 @@ class DurableInbox:
         self.wake.set()
         return ident
 
-    def destination(self, chat, message_id=None):
+    def destination(self, chat, message_id=None, modality=None):
         message_id = message_id or self.answering()
         from tabularium.records import sqlite_db
         db = sqlite_db.connect(self.database, readonly=True, timeout=30, row_factory=None)
         try:
             row = db.execute('SELECT payload FROM jobs WHERE chat=? AND message=?', (chat, message_id)).fetchone()
-            return json.loads(row[0]).get('channel', 'telegram') if row else 'telegram'
+            payload = json.loads(row[0]) if row else {}
+            channel = payload.get('channel', 'telegram')
+            if (channel == 'dashboard' and str(payload.get('client_id', '')).startswith('voice-')
+                    and modality == 'text'):
+                return 'telegram'
+            return channel
         finally:
             db.close()
 

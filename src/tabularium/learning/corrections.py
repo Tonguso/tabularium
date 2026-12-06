@@ -19,6 +19,7 @@ import time
 
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.core import roster
+from tabularium.records import lifecycle
 
 PREFIX = "[Correction diagnosis]"
 QUIET_SECONDS = 600            # a thread is over when the owner has not corrected for this long
@@ -199,7 +200,7 @@ def flush(agent, now=None):
             continue
         chat_id = int(chat)
         active = [t for t in store.status(chat_id) if is_diagnosis(t.get("request"))
-                  and t.get("status") in ("queued", "starting", "running")]
+                  and t.get("status") in lifecycle.PROCEEDING]
         if active:
             store.control(chat_id, active[0]["id"], "steer", "Additional recorded feedback (source and target preserved): " + json.dumps(items, ensure_ascii=False))
             started.append(active[0]["id"])

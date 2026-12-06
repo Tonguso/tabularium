@@ -10,6 +10,7 @@ the coordinator's alone: his configuration, the delegate tool, lesson approval a
 
 
 from tabularium.paths import child_env
+from tabularium.records import lifecycle
 import base64
 import copy
 import dataclasses
@@ -23,6 +24,7 @@ from pathlib import Path
 from tabularium.tools import video_intake as _video
 from tabularium.delegation import delegation_contract as _contract
 from tabularium.core.agent_app import AgentApp, Config
+from tabularium.core.speech import COORDINATOR_SPEECH
 from tabularium.core import roster
 from tabularium.core.outcome import Refused
 from tabularium.records import verification   # Brief-quality rules (decompose, size, tier, know your delegate) live in delegation_contract.py so tests
@@ -85,7 +87,7 @@ CONFIG = Config(
     cdp_port=9222,
     openai_commands=("openai",),
     xlsx_uploads=True, document_types=".xlsx, .docx, .txt, or .pdf",
-    voice_env="{KEY}_ELEVENLABS_VOICE_ID",
+    **COORDINATOR_SPEECH,
     background_refusals=True,          # workers: no polling other agents' task_state, no delivery before delegations are read
     # tools_after and the delegation sentence of worker_note are set in build(): they depend on the delegates the roster has
     telegram_prompt="""
@@ -516,7 +518,7 @@ class CoordinatorApp(AgentApp):
         for ident in tasks:
             if action == "cancel" and remote in ("cancelled", "cancelling", "timed_out"):
                 self._background.mark_delegation(ident, request_id, "cancelled")
-            elif action in ("extend", "rework", "rescope", "answer", "resume", "steer") and remote in ("queued", "starting", "running"):
+            elif action in ("extend", "rework", "rescope", "answer", "resume", "steer") and remote in lifecycle.PROCEEDING:
                 self._background.reopen_delegation(ident, request_id)
             elif remote in ("completed", "partial", "blocked", "timed_out", "cancelled", "capped", "infeasible"):
                 self._background.mark_delegation(ident, request_id, "returned")

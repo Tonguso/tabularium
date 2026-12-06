@@ -6,6 +6,7 @@ telegram.py (one line each) because the bot and inbox objects are created there.
 (AGENT_DIR, MEMORY_FILE, OPENAI_REASONING_EFFORT, bot, _inbox, ...) is an attribute AgentApp sets in its constructor."""
 from tabularium.core import roster
 from tabularium.core import reply_envelope
+from tabularium.records import lifecycle
 from tabularium.core.outcome import Failed
 from tabularium.core.wire_budget import IMAGE_ENCODED_CAP, encoded_size
 import base64
@@ -458,7 +459,7 @@ class SharedHandlers:
 
     def handle_stop_cmd(self, message):
         for task in self._background.status(message.chat.id):
-            if task["status"] in ("queued", "starting", "running"):
+            if task["status"] in lifecycle.PROCEEDING:
                 self._background.control(message.chat.id, task["id"], "cancel")
 
         chat_id = message.chat.id

@@ -350,14 +350,15 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                     # A steer that arrived mid-session. Saving it to history is not delivery: this live session was
                     # started with the old transcript and never re-reads history. It reaches the model inside this
                     # tool's result, the only channel into a running session (task 144, 2026-10-11).
-                    from tabularium.core.session_lifecycle import TaskWaiting
+                    from tabularium.core.session_lifecycle import ends_turn
                     try:
                         arrived = await caller.call(agent._background_boundary, messages, [], chat) or []
-                    except TaskWaiting as exc:
+                    except ends_turn() as exc:
                         events.put_nowait(exc)
-                        return {'content': [{'type': 'text', 'text': 'Not executed: waiting for the recorded decision.'}], 'isError': True}
+                        return {'content': [{'type': 'text', 'text': 'Not executed: this turn is ending.'}], 'isError': True}
                     if agent._abort_requested.pop(chat, False):
-                        raise RuntimeError('Stopped by user')
+                        events.put_nowait(RuntimeError('Stopped by user'))
+                        return {'content': [{'type': 'text', 'text': 'Stopped by user.'}], 'isError': True}
                     ident = 'route_'+uuid.uuid4().hex
                     result_block = {'type': 'tool_result', 'tool_use_id': ident,
                                     'content': 'Outcome unknown: tool started; inspect action receipts before retrying.', 'is_error': True}
@@ -370,6 +371,12 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                     activity['busy'] = True
                     try:
                         result = await caller.call(agent.execute_tool, schema['name'], dict(args or {}), chat)
+                    except ends_turn() as exc:        # stopped at the tool's own boundary: nothing ran
+                        events.put_nowait(exc)
+                        result_block['content'] = 'Not executed: this turn is ending.'
+                        agent.save_conversation(chat)
+                        uncertain = False
+                        return {'content': [{'type': 'text', 'text': 'Not executed: this turn is ending.'}], 'isError': True}
                     finally:
                         activity['busy'] = False
                         activity['at'] = time.time()
@@ -383,7 +390,7 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                     try:
                         if agent.BACKGROUND_TASK_ID:
                             agent._check_task_waiting(chat)
-                    except TaskWaiting as exc:
+                    except ends_turn() as exc:
                         events.put_nowait(exc)
                     content = []
                     for b in result if isinstance(result, list) else [{'type': 'text', 'text': str(result)}]:
@@ -557,8 +564,8 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
             return run_claude(agent, messages, chat, model, reminded=True, retry=next_retry[0])
         return result
     except Exception as exc:
-        from tabularium.core.session_lifecycle import TaskWaiting
-        if isinstance(exc, TaskWaiting):
+        from tabularium.core.session_lifecycle import ends_turn
+        if isinstance(exc, ends_turn()):
             raise
         # An expired/revoked login fails before any tool runs, so handing the turn to the next
         # route is safe. Previously "Failed to authenticate: OAuth session expired" fell through

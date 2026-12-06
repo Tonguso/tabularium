@@ -19,34 +19,63 @@ def listener():
     return roster.role_of('coordinator')
 
 
+def resolve_audio_devices(saved, devices, apis):
+    """Bind names and host API, never a previous boot's numeric device index."""
+    result = []
+    for direction in ('input', 'output'):
+        identity = saved[direction]
+        matches = [i for i, device in enumerate(devices)
+                   if device['name'] == identity['name'] and apis[device['hostapi']]['name'] == identity['api']
+                   and device['max_' + direction + '_channels'] > 0]
+        if len(matches) != 1:
+            raise ValueError(f"Saved {direction} device is missing or ambiguous. Reconnect it or supply an explicit --{direction}-device.")
+        result.append(matches[0])
+    if devices[result[0]]['hostapi'] != devices[result[1]]['hostapi']:
+        raise ValueError('Microphone and speaker must use the same audio host API.')
+    return tuple(result)
+
+
 class VoiceGate:
     def __init__(self, idle_seconds=45, clock=time.monotonic):
         self.clock, self.idle_seconds = clock, idle_seconds
         self.until = 0
         self.speaking = False
         self.error = None
+        self.followup, self.transcribing, self.epoch = False, False, 0
 
     @property
     def active(self):
-        return self.error is None and (self.speaking or self.clock() < self.until)
+        return self.error is None and not self.speaking and self.clock() < self.until
 
     @property
     def open(self):
         # A capture deadline stops new audio, not a transcription already in flight.
-        return self.error is None and (bool(self.until) or self.speaking)
+        return self.error is None and (bool(self.until) or self.transcribing)
 
     def wake(self):
         self.until = self.clock() + self.idle_seconds
+        self.followup, self.transcribing, self.speaking = False, False, False
+        self.epoch += 1
+
+    def reply_finished(self, speaker_verified):
+        if speaker_verified and self.error is None:
+            self.followup, self.transcribing = True, False
+            self.until = self.clock() + 20
+
+    def sleep(self):
+        self.until = 0
+        self.followup, self.transcribing = False, False
+        self.epoch += 1
 
     def heard(self, text):
-        if not self.open or not text.strip():
+        if not self.open or self.speaking or not text.strip():
             return None
         text = text.strip()
         if text.casefold().rstrip('.!。！') in ('stop listening', 'go to sleep', "that's all", '休息吧', '不用听了'):
-            self.until = 0
-            self.speaking = False
+            self.sleep()
             return None
-        self.wake()
+        self.until = 0
+        self.transcribing = False
         return text or None
 
 
@@ -159,13 +188,18 @@ class VoiceBridge:
                     self.state.lock.release()
                 if entry is None:
                     return
-                receipt = post(entry)
+                # The inbox row is the receipt. A lost HTTP response must not
+                # make accepted work depend on another successful network call.
+                rows = self._read("SELECT id,chat,payload FROM jobs WHERE json_extract(payload,'$.client_id')=? "
+                                  "AND json_extract(payload,'$.channel')='dashboard'", (entry['client_id'],), database='inbox')
+                receipt = {'job': rows[0]['id']} if rows else post(entry)
                 if not isinstance(receipt, dict) or type(receipt.get('job')) is not int:
                     raise ValueError('Dashboard did not return a durable inbox receipt; request remains queued locally.')
                 rows = self._read('SELECT chat,payload FROM jobs WHERE id=?', (receipt['job'],), database='inbox')
                 payload = json.loads(rows[0]['payload']) if rows else {}
                 if (payload.get('client_id') != entry['client_id'] or payload.get('text') != entry['text']
-                        or payload.get('channel') != 'dashboard'):
+                        or payload.get('channel') != 'dashboard'
+                        or (payload.get('decision_id') or None) != entry.get('decision_id')):
                     raise ValueError('Receipt does not match the saved voice request; it remains queued locally.')
                 self.state.lock.acquire()
                 try:
@@ -174,6 +208,7 @@ class VoiceBridge:
                     if entry.get('decision_id') == self.state.data.get('question'):
                         self.state.data['question'] = None
                     self.state.save()
+                    print('Voice request accepted as inbox job ' + str(receipt['job']) + '.', flush=True)
                 finally:
                     self.state.lock.release()
         finally:
@@ -187,7 +222,7 @@ class VoiceBridge:
             receipt = self.state.data.get('last_receipt', {})
             playback = self.state.data.get('playback') or {}
             if (waiting and waiting == receipt.get('client_id') == playback.get('request')
-                    and playback.get('status') in ('spoken', 'interrupted', 'failed')
+                    and playback.get('status') in ('spoken', 'text', 'interrupted', 'failed')
                     and not self.state.data['pending']):
                 rows = self._read('SELECT status FROM jobs WHERE id=?', (receipt['job'],), database='inbox')
                 if rows and rows[0]['status'] in ('done', 'failed', 'cancelled') and not self.replies():
@@ -211,9 +246,21 @@ class VoiceBridge:
         chat = self.state.data.get('last_receipt', {}).get('chat')
         if chat is None:
             return []
-        return self._read("SELECT id,coalesce(nullif(original,''),text) text,job,decision FROM outbox "
+        columns = self._read('PRAGMA table_info(outbox)')
+        modality = 'modality' if any(c['name'] == 'modality' for c in columns) else 'NULL AS modality'
+        rows = self._read("SELECT id,coalesce(nullif(original,''),text) text,job,decision,channel,status," + modality + " FROM outbox "
                           "WHERE id>? AND chat=? AND first=1 ORDER BY id LIMIT 20",
                           (self.state.data['cursor'], chat))
+        for row in rows:
+            if row['modality'] == 'text' and row['channel'] == 'telegram':
+                # Chunks are inserted in one transaction; the next first row
+                # bounds this message. Its first sent chunk is not full delivery.
+                chunks = self._read('SELECT status FROM outbox WHERE id>=? AND id<coalesce('
+                    '(SELECT min(id) FROM outbox WHERE first=1 AND id>?),'
+                    '(SELECT max(id)+1 FROM outbox))', (row['id'], row['id']))
+                statuses = {chunk['status'] for chunk in chunks}
+                row['status'] = 'failed' if 'failed' in statuses else 'pending' if 'pending' in statuses else row['status']
+        return rows
 
     def begin_playback(self, reply):
         self.state.lock.acquire()
@@ -227,7 +274,7 @@ class VoiceBridge:
             self.state.lock.release()
 
     def end_playback(self, status):
-        if status not in ('spoken', 'interrupted', 'failed'):
+        if status not in ('spoken', 'text', 'interrupted', 'failed'):
             raise ValueError('Unknown playback outcome')
         self.state.lock.acquire()
         try:

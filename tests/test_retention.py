@@ -2,6 +2,7 @@
 recent files are untouched."""
 import os, sqlite3, sys, tempfile, time, unittest, zipfile
 from pathlib import Path
+from datetime import datetime
 ROOT = Path(__file__).resolve().parents[1]
 from tabularium.ops import retention
 def touch(path, age_days, now, content=b"x" * 100):
@@ -57,16 +58,34 @@ class Retention(unittest.TestCase):
         self.assertEqual(sorted(zipfile.ZipFile(base / "archive" / "1.zip").namelist()), ["result.txt", "task_state/inbox.sqlite3"])
 
     def test_context_archive_zipped_by_month(self):
-        chat = self.root / "librarian" / "context_archive" / "123"
-        touch(chat / "old1.json", 35, self.now); touch(chat / "old2.json", 36, self.now)   # same month
-        touch(chat / "new.json", 3, self.now)
-        actions = retention.sweep_context_archives(self.root, self.now)
-        self.assertEqual(len(actions), 1)
-        zips = list(chat.glob("*.zip")); self.assertEqual(len(zips), 1)
-        self.assertEqual(sorted(zipfile.ZipFile(zips[0]).namelist()), ["old1.json", "old2.json"])
-        self.assertTrue((chat / "new.json").exists())
-        retention.sweep(self.root, self.now)
+        # Explicit calendar oracles: same month, adjacent months and a year boundary.
+        cases = [
+            (datetime(2026, 11, 15, 12), {'2026-10.zip': ['old1.json', 'old2.json']}),
+            (datetime(2026, 12, 6, 12), {'2026-10.zip': ['old2.json'], '2026-11.zip': ['old1.json']}),
+            (datetime(2027, 2, 5, 12), {'2026-12.zip': ['old2.json'], '2027-01.zip': ['old1.json']}),
+        ]
+        for index, (date, expected) in enumerate(cases):
+            now = date.timestamp()
+            case_root = self.root / str(index)
+            chat = case_root / 'librarian' / 'context_archive' / '123'
+            touch(chat / 'old1.json', 35, now)
+            touch(chat / 'old2.json', 36, now)
+            touch(chat / 'new.json', 3, now)
+            actions = retention.sweep_context_archives(case_root, now)
+            self.assertEqual(len(actions), len(expected), date)
+            self.assertEqual({p.name for p in chat.glob('*.zip')}, set(expected), date)
+            for name, contents in expected.items():
+                archive = zipfile.ZipFile(chat / name)
+                try:
+                    self.assertEqual(sorted(archive.namelist()), contents, (date, name))
+                finally:
+                    archive.close()
+            self.assertFalse((chat / 'old1.json').exists())
+            self.assertFalse((chat / 'old2.json').exists())
+            self.assertTrue((chat / 'new.json').exists())
+        retention.sweep(self.root, now)
         self.assertTrue(retention.LOG.exists())
+
 
 
 if __name__ == "__main__":

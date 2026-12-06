@@ -23,6 +23,7 @@ from pathlib import Path
 from tabularium.learning import learning
 
 from tabularium.learning import regression
+from tabularium.records import lifecycle
 CASES_FILE = "lesson_cases.json"
 RUNS = 3            # runs per arm in calibration
 CASE_REPAIRS = 2    # times the agent revises a refused case on the owner's go before the edit returns to him
@@ -395,7 +396,7 @@ def reconcile(store, now=None):
             if (calibration.get("grading") or {}).get("after", 0) > now:
                 continue
             tasks = [store.get(r["task"]) for r in calibration["runs"]]
-            if any(t["status"] in regression.ACTIVE or store.lease_busy(t["id"]) for t in tasks):
+            if any(t["status"] in lifecycle.IN_FLIGHT or store.lease_busy(t["id"]) for t in tasks):
                 continue
             case = record(row["key"], d, slot)
             grades = {"floor": [], "ceiling": []}
@@ -506,7 +507,7 @@ def close_repairs(store):
             task = store.get(c["repair_task"])
         except (KeyError, ValueError, TypeError):
             task = None
-        if task and (task["status"] in regression.ACTIVE or store.lease_busy(task["id"])):
+        if task and (task["status"] in lifecycle.IN_FLIGHT or store.lease_busy(task["id"])):
             continue
         said = ""
         if task and c.get("status") not in ("calibrated", "approved"):

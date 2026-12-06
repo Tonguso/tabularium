@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 from tabularium.learning import learning
 from tabularium.learning import regression
+from tabularium.records import lifecycle
 from tabularium.core.outcome import Refused
 
 OVERRIDES_ENV = "AGENT_SKILL_OVERRIDES"
@@ -55,7 +56,7 @@ def start(agent_root, chat, key, spec, store):
         raise ValueError("A trial is already running; finish its workers first.")
     if previous and previous.get('version') != 2:
         old_ids = [previous[n] for n in ('baseline', 'variant') if previous.get(n)]
-        if any(store.get(i)['status'] in regression.ACTIVE or store.lease_busy(i) for i in old_ids):
+        if any(store.get(i)['status'] in lifecycle.IN_FLIGHT or store.lease_busy(i) for i in old_ids):
             raise ValueError('Legacy trial workers still active; stop them before scheduling reviewed cases.')
     if not isinstance(spec, dict):
         raise ValueError("Select reviewed development_cases and heldout_cases; past-task replay is retired.")
@@ -356,7 +357,7 @@ def close_revisions(store):
             task = store.get(d['revision']['task'])
         except (KeyError, ValueError, TypeError):
             task = None
-        if task and (task['status'] in regression.ACTIVE or store.lease_busy(task['id'])):
+        if task and (task['status'] in lifecycle.IN_FLIGHT or store.lease_busy(task['id'])):
             continue
         said = ''
         if d.get('status') == 'proposed' and proposal_id(d.get('proposal') or {}) == d['revision'].get('proposal'):
@@ -387,7 +388,7 @@ def reconcile(store, send, now=None):
             continue
         if not record.get('done'):
             tasks = [store.get(r['task']) for r in record['runs']]
-            if any(t['status'] in regression.ACTIVE or store.lease_busy(t['id']) for t in tasks):
+            if any(t['status'] in lifecycle.IN_FLIGHT or store.lease_busy(t['id']) for t in tasks):
                 continue
             if (record.get('grading') or {}).get('after', 0) > now:
                 continue

@@ -29,7 +29,6 @@ from tabularium.core.outcome import Refused
 # request. Crash recovery now decides from the action records of the task itself (retry_interrupted).
 import re
 
-ACTIVE = ("queued", "starting", "running", "cancelling", "pausing")
 READ_ONLY_ACTIONS = frozenset({
     "read_file", "code_outline", "code_references", "search_archived", "read_memory", "skill", "task_checkpoint", "task_evidence",
     "list_images", "search_conversations", "read_conversation_excerpt", "list_research_reports",
@@ -367,7 +366,7 @@ class TaskStore:
                     raise ValueError("This task was superseded. Follow its recorded successor: " + task["note"])
                 if db.execute("SELECT 1 FROM decisions WHERE task=? AND state='pending'", (int(ident),)).fetchone():
                     raise ValueError("Task awaits a recorded decision. Use task_decision answer with the user's source quote.")
-                if task["status"] in ACTIVE:
+                if task["status"] in lifecycle.WORKING:
                     raise ValueError("Task is already active.")
                 # A finished task gets more work only by reopening it, by name (2026-10-21).
                 op = "reopen" if task["status"] == "finished" else "resume"
@@ -1149,7 +1148,7 @@ class TaskStore:
             if len(recent) < min(20, max(1, int(limit))):
                 recent.append({"tool": item.get("tool"), "status": status, "record": str(path),
                                "saved_at": path.stat().st_mtime})
-        task.update(worker_alive=self.lease_busy(ident) if task["status"] in ACTIVE else False,
+        task.update(worker_alive=self.lease_busy(ident) if task["status"] in lifecycle.WORKING else False,
                     action_counts=counts, recent_actions=recent,
                     result_file=str(folder / "result.txt") if (folder / "result.txt").exists() else None,
                     interpretation="finished action means the tool returned, not that its requested outcome succeeded. Read the record and verify artifacts; started-only actions have unknown outcomes.")
@@ -1576,7 +1575,7 @@ class TaskStore:
             self.delegate_poll_thread = threading.Thread(target=self.poll_waiting, daemon=True, name="delegate-poll")
             self.delegate_poll_thread.start()
         for ident, proc in list(self.processes.items()):
-            if proc.poll() is not None and self.get(ident)["status"] not in ACTIVE:
+            if proc.poll() is not None and self.get(ident)["status"] not in lifecycle.WORKING:
                 self.processes.pop(ident, None)
         with self.db() as db:
             active = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE status IN ('starting','running','cancelling','pausing')")]
@@ -1815,6 +1814,11 @@ def worker(ident, agent_dir, role, attempt=None):
                 store.move(ident, "stop", "needs_attention", "Stopped: repeated failed or refused tool calls; see the result.")
                 return
             agent.save_conversation(chat)
+            if store.get(ident)["status"] == "pausing":
+                # Paused for a release as the turn ended: no result is written and nothing is judged. Until 2026-12-06
+                # result.txt was written first and the finish move then refused the state, so a queued task carried
+                # the text of a turn that had been cut short.
+                raise TaskStopped()
             # No budget branch here since 2026-10-08: nothing pauses or caps a worker. Loops end in RunawayStop above;
             # cost is reported in the result and the awareness line.
             atomic_text(folder / "result.txt", result or "No final answer generated; inspect saved tool records.")

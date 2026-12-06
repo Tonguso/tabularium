@@ -389,6 +389,19 @@ class LessonCases(unittest.TestCase):
         self.assertIn("Apply, no trial adopts it as written", shown["returned"])
         self.assertFalse(shown["tried"])
 
+    def test_a_mending_paused_for_a_release_has_not_ended(self):
+        """2026-12-06: a release paused the mending task; "pausing" was not on the reader's own list of live
+        statuses, so the edit went back to the owner's list with the interrupted worker's words as its finding."""
+        key, case = self.refused_for_a_check_the_rule_does_not_decide()
+        task = case["repair_task"]
+        (self.store.directory(task) / "result.txt").write_text("I didn't finish: my tools stopped responding.", encoding="utf-8")
+        for status in ("pausing", "queued", "waiting_on_delegate"):         # paused, waiting for the new build, parked
+            put(self.store, task, status)
+            lesson_cases.reconcile(self.store)
+            lesson = learning.read(self.root, 1, key)
+            self.assertEqual((lesson.get("go_blocked"), lesson["case"].get("repair_task"), "auto_apply" in lesson), (None, task, True), status)
+            self.assertNotIn(key, [p["key"] for p in learning.proposals(self.root, 1)], status)
+
     def test_a_case_is_mended_a_bounded_number_of_times(self):
         key, case = self.refused_for_a_check_the_rule_does_not_decide()
         for revision in range(1, lesson_cases.CASE_REPAIRS + 1):
