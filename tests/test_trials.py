@@ -64,13 +64,14 @@ class Trials(unittest.TestCase):
     def ctx(self, ident):
         return json.loads((self.store.directory(ident) / 'context.json').read_text(encoding='utf-8'))
 
-    def settle(self, crash=False, new_wording_works=True):
+    def settle(self, crash=False, new_wording_works=True, wrote=None):
         for i, run in enumerate(self.record()['runs']):
             folder = self.store.directory(run['task'])
             out = folder / 'trial_output'
             out.mkdir(exist_ok=True)
             right = 'A' if run['case'] == 'dev' else 'B'
-            (out / 'result.txt').write_text(right if new_wording_works or run['arm'] == 'baseline' else 'WRONG', encoding='utf-8')
+            text = wrote(run) if wrote else right if new_wording_works or run['arm'] == 'baseline' else 'WRONG'
+            (out / 'result.txt').write_text(text, encoding='utf-8')
             (folder / 'result.txt').write_text('Claim: everything passed.', encoding='utf-8')
             put(self.store, run['task'], 'interrupted' if crash and i == 0 else 'finished', 'Worker error: test')
 
@@ -132,7 +133,7 @@ class Trials(unittest.TestCase):
         first = self.record()['outcomes'][0]
         self.assertFalse(first['grade']['passed'])
         self.assertEqual(first['status'], 'interrupted')
-        self.assertIn('INCONCLUSIVE', notices[0])
+        self.assertIn('could not be measured', notices[0])
 
     def test_not_graded_until_every_run_settles_and_delivery_retries(self):
         self.start()
@@ -199,6 +200,51 @@ class Trials(unittest.TestCase):
         self.assertIn('Its own trial passed: with the new wording 4 of 4', card['returned'])
         self.assertTrue(card['passed'])
         self.assertNotIn('task', learning.read(self.root, 1, self.key)['revision'])       # an agent's own trial starts no further round
+
+    def test_the_notice_is_sentences_for_the_owner_not_the_evidence_file(self):
+        """2026-12-08, the owner, at a notice of forty lines of token counts and file paths: [quote removed] The message was the run-by-run evidence file with one sentence on top."""
+        failed = self.fail_on_his_go()[0]
+        self.propose('Freeze membership at the rebalance date.')
+        learning._update(self.root, 1, self.key, lambda d: (d.pop('revision', None), d.update(auto_apply={'source_id': 7, 'quote': 'ok, approve it', 'at': 1})))
+        self.spec = dict(development_cases=['dev', 'held'], heldout_cases=[], repetitions=2, max_steps=12)
+        self.start(); self.settle()
+        applied = []
+        trials.reconcile(self.store, lambda c, t: applied.append(t))
+        self.assertTrue(applied[0].startswith(f"Skill edit {self.key} passed its trial and was applied to SKILL.md: with the new wording 4 of 4"))
+        for text, wording in ((failed, 'Freeze membership.'), (applied[0], 'Freeze membership at the rebalance date.')):
+            self.assertIn('The edit: ' + wording, text)                                    # what was tried, in its words
+            for evidence in ('input=', 'cached=', 'Output:', 'quality=', 'paired screening', 'Allowance', 'task_state'):
+                self.assertNotIn(evidence, text)
+            self.assertLess(len(text), 700)
+        self.assertIn('quality=', Path(self.record()['report']).read_text(encoding='utf-8'))   # the evidence is still kept
+
+    def own_and_another(self, wrote):
+        """A trial on the edit's own case and on another lesson's case of the same skill."""
+        own = f'{self.key}-case'
+        self.corpus += [dict(id=own, version=1, request='Save result.txt containing C.', oracle=dict(basis='C', reviewed_by='test author'),
+                             requirements=[dict(id='value', check=dict(kind='text', path='result.txt', expected='C'))])]
+        self.spec = dict(development_cases=[own, 'dev'], heldout_cases=[], repetitions=2, max_steps=12)
+        self.start(); self.settle(wrote=lambda run: wrote(run['case'] == own, run['arm'] == 'variant'))
+        trials.reconcile(self.store, lambda *a: True)
+        return self.record()
+
+    def test_an_edit_is_not_failed_for_a_test_the_current_skill_already_fails(self):
+        """2026-12-08: a trial runs every approved case of the skill, and an edit had to pass them all. Two of three
+        belonged to edits not yet in the skill, so the current skill failed them and no wording of a third edit could
+        pass: every edit to that skill failed its trial whatever it said."""
+        record = self.own_and_another(lambda own, new: 'C' if own and new else 'WRONG')     # the other case: failed by both
+        self.assertTrue(trials.clean_pass(record))
+        self.assertEqual(trials.tally(record), "on its own test the new wording met every check in 2 of 2 runs, the current wording in "
+                                               "0 of 2; of the skill's 1 other test, none came out worse")
+
+    def test_an_edit_that_fails_its_own_test_does_not_pass(self):
+        record = self.own_and_another(lambda own, new: 'WRONG' if own else 'A')
+        self.assertFalse(trials.clean_pass(record))
+
+    def test_an_edit_that_makes_another_test_worse_does_not_pass(self):
+        record = self.own_and_another(lambda own, new: 'C' if own else 'WRONG' if new else 'A')
+        self.assertFalse(trials.clean_pass(record))
+        self.assertIn("of the skill's 1 other test, 1 came out worse", trials.tally(record))
 
     def test_an_author_with_no_better_wording_says_so_on_the_card(self):
         self.fail_on_his_go()

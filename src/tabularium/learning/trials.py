@@ -268,27 +268,65 @@ def write_refusal(path):
 
 
 
+def by_case(record):
+    """What each case of a trial showed: the runs that met every check and the quality, with the new wording and
+    with the current one, and whether the case is the edit's own. A trial runs every approved case of the skill;
+    the others belong to other lessons, some of them not yet in the skill, so the current skill fails them and no
+    wording of this edit could pass them (2026-12-08: every edit to such a skill failed its trial). A trial on
+    chosen cases that include none of the edit's own is judged on all of them."""
+    from tabularium.learning import lesson_cases
+    key = Path(record['folder']).parent.name
+    mine = {lesson_cases.case_id(key, 'case'), lesson_cases.case_id(key, 'reserved')}
+    rows = []
+    for case in record.get('cases', []):
+        grades = {arm: [o.get('grade') or {} for o in record.get('outcomes', []) if o['case'] == case['id'] and o['arm'] == arm]
+                  for arm in ('baseline', 'variant')}
+        rows.append(dict(id=case['id'], own=case['id'] in mine,
+                         new=[bool(g.get('passed')) for g in grades['variant']], old=[bool(g.get('passed')) for g in grades['baseline']],
+                         new_quality=sum(g.get('quality', 0) for g in grades['variant']), old_quality=sum(g.get('quality', 0) for g in grades['baseline'])))
+    if not any(r['own'] for r in rows):
+        for r in rows:
+            r['own'] = True
+    return rows
+
+
+def worse(row):
+    return sum(row['new']) < sum(row['old']) or row['new_quality'] < row['old_quality']
+
+
 def clean_pass(record):
+    """The edit passes its own case in every run and leaves no case of the skill worse than the current wording does."""
     if record.get('scheduling_error') or not record.get('outcomes'):
         return False
     if any(r['status'] != 'finished' for r in record['outcomes']):
         return False
-    for case in record.get('cases', []):
-        cid = case['id']
-        base = [r['grade'] for r in record['outcomes'] if r['case'] == cid and r['arm'] == 'baseline']
-        var = [r['grade'] for r in record['outcomes'] if r['case'] == cid and r['arm'] == 'variant']
-        if not base or not var or not all(g.get('passed') for g in var):
-            return False
-        if sum(g.get('quality', 0) for g in var) < sum(g.get('quality', 0) for g in base):
-            return False
-    return True
+    rows = by_case(record)
+    return all(r['new'] and r['old'] and not worse(r) and (all(r['new']) or not r['own']) for r in rows)
 
 
 def tally(record):
     """How a finished trial came out, as the owner reads it."""
-    met = lambda arm: [bool((o.get('grade') or {}).get('passed')) for o in record.get('outcomes', []) if o.get('arm') == arm]
-    new, old = met('variant'), met('baseline')
-    return f"with the new wording {sum(new)} of {len(new)} runs met every check, with the current wording {sum(old)} of {len(old)}"
+    rows = by_case(record)
+    own, others = [r for r in rows if r['own']], [r for r in rows if not r['own']]
+    new, old = [x for r in own for x in r['new']], [x for r in own for x in r['old']]
+    if not others:
+        return f"with the new wording {sum(new)} of {len(new)} runs met every check, with the current wording {sum(old)} of {len(old)}"
+    return (f"on its own test the new wording met every check in {sum(new)} of {len(new)} runs, the current wording in {sum(old)} of {len(old)}; "
+            f"of the skill's {len(others)} other test{'s' if len(others) > 1 else ''}, {sum(map(worse, others)) or 'none'} came out worse")
+
+
+def notice(key, lesson, record, outcome):
+    """The one message a finished trial sends the owner: what was tried, how it came out, what happens next. The
+    run-by-run evidence (report.md) is on the edit's card and in the trial folder; until 2026-12-08 it was the message."""
+    p = lesson.get('proposal') or {}
+    wording = ' '.join((p.get('new_text') or '(delete) ' + str(p.get('current_text', ''))).split())
+    said = {'applied': f"passed its trial and was applied to {Path(p.get('method_path', 'SKILL.md')).name}: {tally(record)}.",
+            'revise': f"FAILED its trial and was not applied: {tally(record)}. Its author is writing a different wording; "
+                      "that comes to your list with this result beside it.",
+            'verdict': f"finished its trial: {tally(record)}. Nothing was applied; it is on your list for your verdict.",
+            'unmeasured': "was tried, but its trial could not be measured: a run did not finish or could not be graded. "
+                          "Nothing was applied; it is on your list."}[outcome]
+    return f"Skill edit {key} {said}\n\nThe edit: {wording[:300]}"
 
 
 def measured(record):
@@ -414,10 +452,8 @@ def reconcile(store, send, now=None):
             record['report'] = str(path)
             learning.set_trial(store.agent_dir, row['chat'], row['key'], record)
         auto = lesson_data.get('auto_apply')
-        report_body = Path(record['report']).read_text(encoding='utf-8')
         if auto and clean_pass(record):
-            method_name = Path((lesson_data.get('proposal') or {}).get('method_path', 'SKILL.md')).name
-            delivered = send(row['chat'], f"Skill edit {row['key']} passed its trial and was applied to {method_name}.\n\n{report_body}")
+            delivered = send(row['chat'], notice(row['key'], lesson_data, record, 'applied'))
             if delivered is False:
                 raise OSError('Lesson comparison was not delivered')
             record['notified'] = True
@@ -430,10 +466,7 @@ def reconcile(store, send, now=None):
             if auto:
                 learning._update(store.agent_dir, row['chat'], row['key'], lambda d: (d.pop('auto_apply', None), d.pop('case_requested', None)))
             again = bool(auto) and measured(record)      # his go, and the wording is what failed: its author writes another
-            if again:
-                report_body = (f"Skill edit {row['key']} FAILED its trial and was not applied: {tally(record)}. Its author is writing "
-                               f"a different wording; that comes to your list with this result beside it.\n\n{report_body}")
-            delivered = send(row['chat'], report_body)
+            delivered = send(row['chat'], notice(row['key'], lesson_data, record, 'revise' if again else 'verdict' if measured(record) else 'unmeasured'))
             if delivered is False:
                 raise OSError('Lesson comparison was not delivered')
             record['notified'] = True
