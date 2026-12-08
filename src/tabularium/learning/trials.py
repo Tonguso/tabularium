@@ -315,6 +315,48 @@ def tally(record):
             f"of the skill's {len(others)} other test{'s' if len(others) > 1 else ''}, {sum(map(worse, others)) or 'none'} came out worse")
 
 
+def summary(record, edit_of=None):
+    """A finished trial as the owner reads it on the edit's card: the verdict, what a pass is, the task each test
+    gives, and for every check what each run did with the current wording and with the new one. Until 2026-12-08
+    the card showed the evidence file (report.md), then counts with no account of the test or of a pass.
+    edit_of(lesson key) says where another test's own edit stands ('applied', 'proposed', 'retired'...)."""
+    words = lambda text, limit: ' '.join(str(text or '').replace('**', '').split()).lstrip('- ')[:limit].rstrip('.')
+    rows, attempts = by_case(record), sorted({o['attempt'] for o in record['outcomes']})
+    tests = []
+    for case, row in zip(record.get('cases', []), rows):
+        runs = {(o['arm'], o['attempt']): o for o in record['outcomes'] if o['case'] == case['id']}
+        def marks(arm, check):
+            """Per run: True met, False missed, None when the run did not finish or the check was not graded."""
+            out = []
+            for attempt in attempts:
+                run = runs.get((arm, attempt))
+                item = next((i for i in ((run or {}).get('grade') or {}).get('items', []) if i.get('id') == check), None)
+                out.append(None if not run or run['status'] != 'finished' or not item or item.get('status') not in ('passed', 'failed')
+                           else item['status'] == 'passed')
+            return out
+        checks = [dict(name=words(r.get('description') or r['id'], 160), current=marks('baseline', r['id']), new=marks('variant', r['id']))
+                  for r in case.get('requirements', [])]
+        test = dict(id=case['id'], own=row['own'], name=words(case.get('rule'), 110) or case['id'], task=words(case.get('request'), 260), checks=checks)
+        if not row['own']:
+            better = sum(row['new']) > sum(row['old']) or row['new_quality'] > row['old_quality']
+            test['outcome'] = 'worse' if worse(row) else 'better' if better else 'unchanged'
+            passing = lambda runs_met: 'passes' if runs_met and all(runs_met) else 'fails' if not any(runs_met) else 'passes in some runs'
+            test['note'] = (f"{passing(row['old'])} with both wordings" if passing(row['old']) == passing(row['new']) else
+                            f"{passing(row['old'])} with the current wording, {passing(row['new'])} with the new one")
+            origin = next(iter(case.get('lesson_from') or []), '')
+            stands = edit_of(origin) if edit_of and origin else ''
+            if stands and not all(row['old']):
+                test['note'] += {'proposed': '; its own edit is not applied yet', 'candidate': '; its own edit is not applied yet',
+                                 'retired': '; its own edit was dropped'}.get(stands, '')
+        tests.append(test)
+    own, others = [t for t in tests if t['own']], [t for t in tests if not t['own']]
+    every = f"each of the {len(attempts)} runs" if len(attempts) > 1 else 'the run'
+    return dict(verdict='passed' if clean_pass(record) else 'not passed' if measured(record) else 'not measured',
+                pass_means=(f"with the new wording, {every} meets every check of the edit's own test, and no other test of this skill comes out worse."
+                            if others else f"with the new wording, {every} meets every check of every test, and none scores lower than with the current wording."),
+                runs=len(attempts), own=own, others=others, evidence=record.get('report', ''))
+
+
 def notice(key, lesson, record, outcome):
     """The one message a finished trial sends the owner: what was tried, how it came out, what happens next. The
     run-by-run evidence (report.md) is on the edit's card and in the trial folder; until 2026-12-08 it was the message."""

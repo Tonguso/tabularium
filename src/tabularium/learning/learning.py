@@ -532,6 +532,10 @@ def proposals(root, chat):
     """Edits awaiting the owner's go, oldest first: what the dashboard shows and the weekly message carries."""
     from tabularium.learning import lesson_cases
     out = []
+
+    def stands(other):
+        try: return read(root, chat, other).get('status', '')
+        except ValueError: return ''
     for key, d in _lessons(root, chat, ('proposed',)):
         p = d.get('proposal') or {}
         if not p: continue
@@ -561,15 +565,15 @@ def proposals(root, chat):
             shown += '\n\nTAKEN OUT OF THE TRIAL CASE WHEN IT WAS MENDED: ' + '; '.join(
                 f"{r['id']} ({' '.join(str(r.get('description', '')).split())[:160]})" for r in case_obj['taken_out'])
         if block_reason: shown += '\n\nNO TRIAL POSSIBLE: ' + block_reason
-        if trial.get('notified') and trial.get('report'):
-            try: shown += '\n\nTRIAL DONE:\n' + Path(trial['report']).read_text(encoding='utf-8')[:3000]
-            except OSError: shown += '\n\nTRIAL DONE (report file missing).'
+        from tabularium.learning import trials
+        result = None
+        if trial.get('notified') and trial.get('outcomes'):
+            result = trials.summary(trial, stands)
         # Why an edit he has already answered is on his list again, in one sentence, and what his next answer does.
         # Until 2026-11-30 a returned edit looked exactly as it had before his go, its trial result at the end of a
         # long text: "the very same proposal comes up again".
         # A wording that failed the trial his go started went back to its author (trials.revise): what he sees now is
         # the different wording, said to be one, with the first and its result beside it (2026-12-01).
-        from tabularium.learning import trials
         returned, badge, tried = '', '', bool(trial.get('notified') and trial.get('outcomes'))
         passed = tried and trials.clean_pass(trial)
         second = bool(revision) and revision.get('proposal') != trials.proposal_id(p)
@@ -594,7 +598,7 @@ def proposals(root, chat):
                         " Apply, no trial adopts it as written; Draft a case first has the agent write a new test; Drop discards it.")
             badge = 'no trial'
         out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, at=p.get('at') or d.get('_updated', 0), shown=shown,
-                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge))
+                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge, trial=result))
     out.sort(key=lambda r: r['at'])
     return out
 
@@ -606,7 +610,7 @@ def awaiting_go(root, chat, limit=5):
     lines = [f"{len(rows)} skill edit(s) await your go. Say which keys to apply (a trial runs first unless you say no "
              "trial is needed) and which to drop."]
     for r in rows[:limit]:
-        lines.append(f"\n{r['key']} ({r['skill']}): {r['title']}\n{r['shown']}")
+        lines.append(f"\n{r['key']} ({r['skill']}): {r['title']}\n{r['shown']}" + (f"\n{r['returned']}" if r['returned'] else ''))
     if len(rows) > limit:
         lines.append(f"\n...and {len(rows) - limit} more, all on the dashboard.")
     return '\n'.join(lines)

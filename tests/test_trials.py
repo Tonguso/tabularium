@@ -218,6 +218,34 @@ class Trials(unittest.TestCase):
             self.assertLess(len(text), 700)
         self.assertIn('quality=', Path(self.record()['report']).read_text(encoding='utf-8'))   # the evidence is still kept
 
+    def test_the_card_shows_the_result_by_test_and_check_in_words(self):
+        """2026-12-08, the owner, at the evidence file on the edit's card: [quote removed]."""
+        """Then, at counts per test: "the user knows what is the expected outcome, what is the benchmark, what are the
+        outcomes of each trial, what would count as good outcome, what is the verdict"."""
+        other = learning.propose(self.root, 1, 'Keep the archive', 'message:7', 'basket_build')
+        self.corpus[0].update(rule='- **Keep the archive.** Never delete it.', lesson_from=[other])
+        self.corpus[0]['requirements'][0]['description'] = 'The saved value is the one asked for.'
+        record = self.own_and_another(lambda own, new: 'C' if own and new else 'WRONG')
+        card = self.card()
+        self.assertEqual(card['trial'], dict(
+            verdict='passed', runs=2, evidence=record['report'],
+            pass_means="with the new wording, each of the 2 runs meets every check of the edit's own test, and no other test of this skill comes out worse.",
+            own=[dict(id=f'{self.key}-case', own=True, name=f'{self.key}-case', task='Save result.txt containing C',
+                      checks=[dict(name='value', current=[False, False], new=[True, True])])],
+            others=[dict(id='dev', own=False, name='Keep the archive. Never delete it', task='Save result.txt containing A',
+                         checks=[dict(name='The saved value is the one asked for', current=[False, False], new=[False, False])],
+                         outcome='unchanged', note='fails with both wordings; its own edit is not applied yet')]))
+        for evidence in ('input=', 'cached=', 'quality=', 'paired screening', 'Allowance', 'TRIAL DONE'):   # the evidence file is not the card
+            self.assertNotIn(evidence, card['shown'])
+
+    def test_a_run_that_did_not_finish_is_shown_as_not_measured(self):
+        self.start(); self.settle(crash=True)
+        self.store.retry_interrupted()
+        trials.reconcile(self.store, lambda *a: True)
+        trial = self.card()['trial']
+        self.assertEqual(trial['verdict'], 'not measured')
+        self.assertIn(None, [m for t in trial['own'] for c in t['checks'] for m in c['current'] + c['new']])
+
     def own_and_another(self, wrote):
         """A trial on the edit's own case and on another lesson's case of the same skill."""
         own = f'{self.key}-case'

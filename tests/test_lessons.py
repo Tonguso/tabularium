@@ -166,9 +166,11 @@ class Lessons(unittest.TestCase):
         self.propose()
         learning.set_trial(self.root, 1, self.key, {"version": 2, "notified": False})
         self.assertEqual(learning.proposals(self.root, 1), [])
-        report = self.root / "report.md"; report.write_text("variant 3/4, baseline 1/4", encoding="utf-8")
-        learning.set_trial(self.root, 1, self.key, {"version": 2, "notified": True, "report": str(report)})
-        self.assertIn("TRIAL DONE:\nvariant 3/4", learning.proposals(self.root, 1)[0]["shown"])
+        runs = [dict(case="c", arm=arm, attempt=1, status="finished", grade=dict(passed=arm == "variant", quality=float(arm == "variant"), items=[]))
+                for arm in ("baseline", "variant")]
+        learning.set_trial(self.root, 1, self.key, {"version": 2, "notified": True, "folder": str(self.root / "t" / self.key / "x"),
+                                                    "cases": [dict(id="c")], "outcomes": runs})
+        self.assertEqual(learning.proposals(self.root, 1)[0]["trial"]["verdict"], "passed")
 
     def test_two_entries_saying_the_same_thing_are_offered_for_a_merge(self):
         learning.propose_change(self.root, 1, self.key, self.skill, "", "Freeze the membership list before the build.", SILENT)
