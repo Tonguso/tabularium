@@ -135,10 +135,18 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         "Subtitles by", "Amara.org", "感谢观看", "谢谢观看", "请点赞订阅",
     )
     VOICE_REPLY_HINT = (
-        "\n\n[You are replying to a voice message. Set modality to voice if the reply is conversational and works "
-        "heard aloud; set it to text if it contains anything better seen than heard — formulas, code, tables, lists, "
-        "precise figures, charts, or links. Long analysis is text; short chit-chat is voice. Text replies go to Telegram, voice replies to the PC speaker; both remain in shared history. For voice, follow your 'Speaking Aloud' rules — short, contractions, fragments, "
-        "varied rhythm, no lists or structure, rounded numbers. You are talking, not reading.]"
+        "\n\n[You are replying to a live voice message (one ongoing conversation shared across Telegram, the Tabularium "
+        "dashboard, and local voice). Choose `modality` by delivery fit:\n"
+        "- `voice` (spoken out loud on the PC speaker and recorded as text on the dashboard): casual chit-chat, greetings, "
+        "quick status updates, clarifying questions, yes/no confirmations, or short answers that work naturally by ear in "
+        "1–3 spoken sentences. Follow your 'Speaking Aloud' rules — natural spoken rhythm, contractions, rounded figures, "
+        "no Markdown, bullets, tables, or URLs.\n"
+        "- `text` (sent as readable text to Telegram AND recorded on the dashboard, with a brief spoken heads-up on PC): "
+        "charts/images, tables, lists of 3+ items, exact multi-number/financial figures, tickers/weights, code, shell "
+        "commands, file paths, formulas, links, or multi-paragraph analysis.\n"
+        "- `silent` (only on an open-mic voice follow-up when the transcript is clearly background side-speech addressed "
+        "to someone else in the room or a phone call rather than to you): set `modality` to `silent` and `reply` to "
+        "`\"(unaddressed side speech)\"` with `answers` covering the message ID so you stay quiet.]"
     )
     ADVISOR_SYSTEM = (
         "You are a rigorous senior advisor giving a second opinion on another assistant's plan or "
@@ -357,7 +365,10 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         channel = inbox.destination(chat_id, source, modality) if inbox is not None and hasattr(inbox, 'destination') else 'telegram'
         decision = getattr(text, 'decision_id', 0)
         job = getattr(getattr(inbox, 'local', None), 'job', None)        # the turn this message belongs to
-        if channel == 'dashboard':
+        if channel == 'silent':
+            self.outbox().put(chat_id, [str(text) or '(unaddressed side speech)'], decision=0, channel='voice', original=str(text) or '(unaddressed side speech)', job=job, modality='silent')
+            return True
+        if channel in ('dashboard', 'voice'):
             self.outbox().put(chat_id, [str(text)], decision=decision, channel=channel, original=str(text), job=job, modality=modality)
             return True
         reply_to = self.reply_target(chat_id, reply_to, text)
@@ -428,7 +439,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
     def maybe_speak(self, chat_id: int, text: str, from_voice: bool) -> None:
         """Speak the reply when appropriate: always in 'on', never in 'off',
         only for voice-originated turns in 'auto' (mirror)."""
-        if self._inbox.destination(chat_id) == "dashboard":
+        if self._inbox.destination(chat_id) in ("dashboard", "voice"):
             return
         mode = self.get_voice_mode(chat_id)
         if mode == "off":
@@ -967,7 +978,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": content})
             self.save_conversation(chat_id)
-            if self._inbox.destination(chat_id) != 'dashboard':
+            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
                 self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
@@ -993,7 +1004,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": content})
             self.save_conversation(chat_id)
-            if self._inbox.destination(chat_id) != 'dashboard':
+            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
                 self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:

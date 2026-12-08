@@ -97,9 +97,9 @@ class Outbox:
         """Queue the chunks of one message, then try to deliver this chat's queue now. Returns the Telegram ids of
         the chunks delivered in this call (empty when the connection is down: they stay queued). buttons: the last
         chunk carries Yes and No buttons that name `decision` (a parked action's ask)."""
-        if channel not in ('telegram', 'dashboard'):
+        if channel not in ('telegram', 'dashboard', 'voice'):
             raise ValueError('Unknown delivery channel')
-        if modality not in (None, 'text', 'voice'):
+        if modality not in (None, 'text', 'voice', 'silent'):
             raise ValueError('Unknown reply modality')
         now = time.time()
         chunks = [c for c in chunks if c]
@@ -109,7 +109,7 @@ class Outbox:
                 db.execute("INSERT INTO outbox(chat,text,reply_to,decision,first,created,channel,original,status,job,buttons,modality) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (chat, chunk, reply_to if i == 0 else None, decision or 0, int(i == 0), now, channel,
                      original if i == 0 or original is None else '',
-                     'sent' if channel == 'dashboard' else 'pending', job,
+                     'sent' if channel in ('dashboard', 'voice') else 'pending', job,
                      int(bool(buttons and decision and i == len(chunks) - 1)), modality))
             db.commit()
         finally:

@@ -32,9 +32,11 @@ _SCHEMA = {
         },
         "modality": {
             "type": "string",
-            "enum": ["text", "voice"],
-            "description": ("text, unless this turn answers a voice message with something that works heard aloud; "
-                            "then voice. Anything better seen than heard (code, tables, lists, figures, links) is text."),
+            "enum": ["text", "voice", "silent"],
+            "description": ("text, unless this turn answers a voice message with something that works heard aloud (voice), "
+                            "or an open-mic voice follow-up is clearly background side-speech addressed to someone else in "
+                            "the room rather than to you (silent). Anything better seen than heard (charts, code, tables, "
+                            "lists, exact figures, links) is text."),
         },
         "work": {
             "type": "string",
@@ -141,7 +143,7 @@ class Reply(str):
         self.answers = tuple(a for a in answers if type(a) is int and a != 0) if isinstance(answers, (list, tuple)) else ()
         self.request = request if request in ("done", "started", "asking", "blocked", "none") else "none"
         self.correction = tuple(correction) if isinstance(correction, (list, tuple)) and all(type(i) is int for i in correction) else ()
-        self.modality = modality if modality in ("text", "voice") else "text"
+        self.modality = modality if modality in ("text", "voice", "silent") else "text"
         self.work = work if work in WORK else "none"
         self.complete = complete
         self.task_outcome = task_outcome
@@ -384,9 +386,10 @@ def reply(value) -> Reply:
         except ValueError:
             raise ReplyMissing("The model's final answer was not in the declared reply format; nothing was sent.")
     text = value.get("reply") if isinstance(value, dict) else None
-    if not isinstance(text, str) or not text.strip():
+    modality = value.get("modality", "text") if isinstance(value, dict) else "text"
+    if not isinstance(text, str) or (not text.strip() and modality != "silent"):
         raise ReplyMissing("The model finished without a reply; nothing was sent.")
-    return Reply(text.strip(), value.get("modality", "text"), work=value.get("work", "none"),
+    return Reply(text.strip() or "(unaddressed side speech)", modality, work=value.get("work", "none"),
                  task_outcome=value.get("task_outcome", "none"), question=value.get("question", ""),
                  decision_id=value.get("decision_id", 0), decision_task_id=value.get("decision_task_id", 0), status_claims=value.get("status_claims", []),
                  correction=value.get("correction", []), answers=value.get("answers") or (),

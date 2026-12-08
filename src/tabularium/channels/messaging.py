@@ -97,16 +97,19 @@ def ready(directory, media=False):
 
 
 def decode(payload):
-    if payload.get('channel') not in ('dashboard', 'button'):
+    if payload.get('channel') not in ('dashboard', 'voice', 'button'):
         from telebot.types import Message
         return Message.de_json(payload)
     # 'button' is the owner's tap on Yes or No under an ask in Telegram: a verdict with the decision's identity
     from tabularium.channels.owner_telegram import OWNER_CHAT_ID, OWNER_USER_ID
+    ch = payload['channel']
+    if ch == 'dashboard' and str(payload.get('client_id') or '').startswith('voice-'):
+        ch = 'voice'
     return SimpleNamespace(chat=SimpleNamespace(id=OWNER_CHAT_ID, type='private'),
         from_user=SimpleNamespace(id=OWNER_USER_ID), message_id=payload['message_id'],
         date=payload['date'], text=payload['text'], caption=payload['text'], media_group_id=None,
         attachment=payload.get('attachment'),
-        reply_to_message=None, quote=None, channel=payload['channel'],
+        reply_to_message=None, quote=None, channel=ch,
         decision_id=payload.get('decision_id') or None, skill_edit=payload.get('skill_edit'), json=payload)
 
 
@@ -130,12 +133,20 @@ def conversation(directory, chat):
     outgoing = read_rows(folder/'outbox.sqlite3',
         f'SELECT * FROM outbox WHERE chat=?{first_only} ORDER BY id DESC LIMIT 100', (chat,))
     rows = []
+    voice_jobs = set()
     for row in incoming:
         payload = json.loads(row['payload'])
+        ch = payload.get('channel', 'telegram')
+        if ch == 'dashboard' and str(payload.get('client_id') or '').startswith('voice-'):
+            ch = 'voice'
+        if ch == 'voice':
+            voice_jobs.add(row['id'])
         rows.append(dict(id=f"in:{row['id']}", role='user', text=payload.get('text') or payload.get('caption') or '[Attachment]',
-            channel=payload.get('channel', 'telegram'), time=row['created'], status=row['status'],
+            channel=ch, time=row['created'], status=row['status'],
             client_id=payload.get('client_id'), attachment=payload.get('attachment'), decision_id=payload.get('decision_id', 0)))
     for row in outgoing:
+        if row.get('modality') == 'silent':
+            continue
         if row.get('original') is None:
             from tabularium.records.outbox import plain
             body = plain(row['text'])
@@ -143,7 +154,15 @@ def conversation(directory, chat):
             body = row['original']
         else:
             continue
+        out_ch = row.get('channel', 'telegram')
+        delivered_to = None
+        if row.get('job') in voice_jobs and out_ch == 'telegram':
+            out_ch = 'voice'
+            delivered_to = 'telegram'
+        elif row.get('job') in voice_jobs and out_ch == 'dashboard':
+            out_ch = 'voice'
         rows.append(dict(id=f"out:{row['id']}", role='assistant', text=body,
-            channel=row.get('channel', 'telegram'), time=row['created'], status=row['status'], decision_id=row['decision'] or 0))
+            channel=out_ch, delivered_to=delivered_to, modality=row.get('modality'),
+            time=row['created'], status=row['status'], decision_id=row['decision'] or 0))
     rows.sort(key=lambda row: (row['time'], row['id']))
-    return {'messages': rows, 'note': 'Recent saved messages. Older retained history is in Conversations.'}
+    return {'messages': rows, 'note': 'Recent saved messages across dashboard and voice (including voice replies routed to Telegram). Older retained history is in Conversations.'}

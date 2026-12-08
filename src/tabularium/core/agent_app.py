@@ -911,8 +911,16 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         chat_id = message.chat.id
         raw_text = message.text.strip() if message.text else ""
         reply_note, reply_image = self._reply_context(message)
-        source = f"[Incoming message {message.message_id}]\n" if getattr(message, "message_id", None) else ""
-        from_voice_bridge = str((getattr(message, "json", None) or {}).get("client_id") or "").startswith("voice-")
+        msg_channel = getattr(message, "channel", "") or "telegram"
+        if msg_channel == "dashboard" and str((getattr(message, "json", None) or {}).get("client_id") or "").startswith("voice-"):
+            msg_channel = "voice"
+        from_voice_bridge = (msg_channel == "voice")
+        msg_id = getattr(message, "message_id", None)
+        if msg_id:
+            tag = "voice message" if msg_channel == "voice" else ("dashboard message" if msg_channel == "dashboard" else "message")
+            source = f"[Incoming {tag} {msg_id}]\n"
+        else:
+            source = ""
         words = f"{source}{self._ts(message)} {reply_note}{raw_text}"
         notes = self._language_hint(raw_text) + (self.VOICE_REPLY_HINT if from_voice_bridge else "")
         if nudge:
@@ -941,15 +949,15 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             if note:
                 words, notes = self._turn_notes[chat_id]
                 self._turn_notes[chat_id] = (words, notes + note)
-            dashboard = getattr(message, 'channel', '') == 'dashboard'
-            if not dashboard:
+            local_channel = getattr(message, 'channel', '') in ('dashboard', 'voice') or str((getattr(message, 'json', None) or {}).get('client_id') or '').startswith('voice-')
+            if not local_channel:
                 self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return
             self.save_conversation(chat_id)
             self.send_message(chat_id, reply)
-            if not dashboard:
+            if not local_channel:
                 self.maybe_speak(chat_id, reply, from_voice=False)
         finally:
             lock.release()

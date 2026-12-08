@@ -97,14 +97,28 @@ const dashboardMedia = (() => {
       ready=data.ready;send.disabled=sending||!ready||!current?.csrf;dashboardMedia.controls(!!data.media_ready,sending||!!pending);
       document.getElementById('message-connection').textContent=ready?'Agent available':'Agent offline or awaiting Messaging release';
       document.getElementById('message-history-note').textContent=data.note;
-      const messages=data.messages.filter(m=>m.channel==='dashboard');
+      let lastVoiceTurn=false;
+      const normalized=data.messages.map(raw=>{
+        const m={...raw};
+        if(m.role==='user'){
+          if(m.channel==='voice'||String(m.client_id||'').startsWith('voice-')){
+            m.channel='voice';lastVoiceTurn=true;
+          }else{lastVoiceTurn=false;}
+        }else if(m.role==='assistant'&&lastVoiceTurn&&(m.channel==='dashboard'||m.channel==='telegram')){
+          if(m.channel==='telegram')m.delivered_to='telegram';
+          m.channel='voice';
+        }
+        return m;
+      });
+      const messages=normalized.filter(m=>m.channel==='dashboard'||m.channel==='voice');
       const signature=JSON.stringify([agent,messages,data.decisions,!!pending]);
       if(signature!==rendered){
         const nearEnd=list.scrollHeight-list.scrollTop-list.clientHeight<70;
         list.replaceChildren();
         for(const m of messages){
           const row=el('article',undefined,'message-row '+m.role);
-          row.append(el('div',(m.role==='user'?'You':agentName(agent))+' · '+m.channel+' · '+new Date(m.time*1000).toLocaleString()+' · '+m.status,'message-meta'),el('p',m.text,'message-body'));
+          const chLabel=m.delivered_to?(m.channel+' → '+m.delivered_to):m.channel;
+          row.append(el('div',(m.role==='user'?'You':agentName(agent))+' · '+chLabel+' · '+new Date(m.time*1000).toLocaleString()+' · '+m.status,'message-meta'),el('p',m.text,'message-body'));
           if(m.attachment)row.append(el('p','Attachment: '+m.attachment.name,'message-meta'));
           const d=m.role==='assistant'&&data.decisions.find(d=>d.id===m.decision_id);
           if(d){const answer=el('button','Reply to this question','button secondary');answer.disabled=!!pending;answer.onclick=()=>{if(pending)return;selected=d;draft[agent]={text:input.value,question:selected};showQuestion();input.focus();};row.append(answer);}

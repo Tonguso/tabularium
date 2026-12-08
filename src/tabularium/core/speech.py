@@ -32,7 +32,19 @@ def coordinator_profile(agent_dir, key):
     return SimpleNamespace(**values)
 
 
-def elevenlabs_request(config, text, output_format='opus_48000_128'):
+def speech_plain_text(text: str) -> str:
+    """Plain spoken prose with HTML tags, Markdown links, code spans, headings, and emphasis markers removed."""
+    import html
+    s = html.unescape(re.sub(r"<[^>]+>", "", text or ""))
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"(\*\*|__)(.*?)\1", r"\2", s)
+    s = re.sub(r"(?<!\w)(\*|_)(?!\s)(.+?)(?<!\s)\1(?!\w)", r"\2", s)
+    s = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", s)
+    return s.strip()
+
+
+def elevenlabs_request(config, text, output_format='opus_48000_128', stream=False):
     """Provider request shared by Telegram voice notes and the local speaker channel."""
     payload = dict(text=text, model_id=ELEVENLABS_TTS_MODEL,
                    voice_settings=dict(stability=0.5, similarity_boost=0.75, speed=0.95))
@@ -43,9 +55,13 @@ def elevenlabs_request(config, text, output_format='opus_48000_128'):
     elif english and not chinese:
         payload['language_code'] = 'en'
     voice_id = os.environ.get(config.voice_env or '', '') or config.tts_voice or 'c6SfcYrb2t09NHXiT80T'
-    return dict(url=f'https://api.elevenlabs.io/v1/text-to-speech/{voice_id}',
-                headers={'xi-api-key': os.environ.get('ELEVENLABS_API_KEY', '')},
-                params={'output_format': output_format}, json=payload, timeout=(10, 90))
+    endpoint = f'https://api.elevenlabs.io/v1/text-to-speech/{voice_id}' + ('/stream' if stream else '')
+    params = {'output_format': output_format}
+    req = dict(url=endpoint, headers={'xi-api-key': os.environ.get('ELEVENLABS_API_KEY', '')},
+               params=params, json=payload, timeout=(10, 90))
+    if stream:
+        req['stream'] = True
+    return req
 
 
 class Speech:

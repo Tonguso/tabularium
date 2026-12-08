@@ -19,6 +19,7 @@
 """
 from tabularium.paths import child_env as _child_env, home as _home
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -88,7 +89,7 @@ def supervisor_alive(root=None):
 def start_all():
     """The one entry point (start_all.bat): start the supervisor if it is not running (it then starts the agents and
     the dashboard), otherwise ask every agent to finish its work and restart on the current code."""
-    import subprocess, sys
+    import subprocess
     if supervisor_alive():
         request_restart()
         return "Agents already running: restart requested; each finishes its current work, then comes back on the current code."
@@ -166,7 +167,6 @@ def open_dashboard():
 
 
 def main(args):
-    import sys
     if args and args[0] == "open":
         print(open_dashboard())
     elif args and args[0] == "start_all":

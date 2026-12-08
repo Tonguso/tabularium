@@ -138,8 +138,11 @@ class RequestContext:
         if not self.BACKGROUND_TASK_ID and hasattr(self._inbox, 'turn_sources'):
             incoming = self._inbox.turn_sources(chat_id)
             if incoming:
+                def _src_channel(m):
+                    ch = m.get('channel', 'telegram')
+                    return 'voice' if ch == 'dashboard' and str(m.get('client_id') or '').startswith('voice-') else ch
                 live += '\n[Incoming messages: ' + json.dumps([
-                    {'id': m['message_id'], 'text': m['text']} for m in incoming], ensure_ascii=False) + ']'
+                    {'id': m['message_id'], 'channel': _src_channel(m), 'text': m['text']} for m in incoming], ensure_ascii=False) + ']'
         if burst:
             live = (live + "\n\n" + burst) if live else burst
         if live and attach:
@@ -190,7 +193,7 @@ class RequestContext:
         recall = getattr(self, "_recall", None)
         if recall is None:
             return ""
-        own = lambda m: re.sub(r"^\[Incoming message \d+\]\n", "", ConversationRecall.plain(m.get("content")) or "")
+        own = lambda m: re.sub(r"^\[Incoming (?:voice |dashboard )?message -?\d+\]\n", "", ConversationRecall.plain(m.get("content")) or "")
         last = next((i for i in range(len(window) - 1, -1, -1)
                      if window[i].get("role") == "user" and own(window[i]).strip()), None)
         if last is None:

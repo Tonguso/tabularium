@@ -47,12 +47,14 @@ class MediaTools:
     IMAGE_MODEL = "gpt-image-2"
 
     def _record_dashboard_media(self, chat_id: int, label: str) -> None:
-        """Record outbound media notices in Outbox when serving a dashboard turn so media is visible in Dashboard chat."""
+        """Record outbound media notices in Outbox when serving a dashboard or voice turn so media is visible in Dashboard chat."""
         try:
             inbox = getattr(self, "_inbox", None)
-            if inbox is not None and hasattr(inbox, "destination") and inbox.destination(chat_id) == "dashboard":
-                job = getattr(getattr(inbox, "local", None), "job", None)
-                self.outbox().put(chat_id, [label], channel="dashboard", original=label, job=job)
+            if inbox is not None and hasattr(inbox, "destination"):
+                dest = inbox.destination(chat_id)
+                if dest in ("dashboard", "voice"):
+                    job = getattr(getattr(inbox, "local", None), "job", None)
+                    self.outbox().put(chat_id, [label], channel=dest, original=label, job=job)
         except Exception:
             pass
 

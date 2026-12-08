@@ -246,14 +246,18 @@ class DurableInbox:
                 self.wake.set()
         return accept
 
-    def accept_dashboard(self, client_id, text, decision_id=None, skill_edit=None, attachment=None):
-        """Authenticated dashboard ingress. Signed IDs reserve legacy positive Telegram references.
+    def accept_dashboard(self, client_id, text, decision_id=None, skill_edit=None, attachment=None, channel='dashboard'):
+        """Authenticated local ingress (dashboard text/media or voice transcript). Signed IDs reserve legacy positive Telegram references.
 
         Absent is None, never 0: a question identity and 'no question asked' had the same value, so a verdict
         sent with decision_id 0 passed the check here and was then queued as ordinary chat (2026-11-19)."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         if not isinstance(client_id, str) or not 1 <= len(client_id) <= 100:
             raise ValueError('Invalid message identity')
+        if str(client_id).startswith('voice-') and channel == 'dashboard':
+            channel = 'voice'
+        if channel not in ('dashboard', 'voice'):
+            raise ValueError('Invalid local channel')
         if not isinstance(text, str) or (not text.strip() and attachment is None) or len(text) > 4000:
             raise ValueError('Write a message of 1-4000 characters')
         if decision_id is not None and (type(decision_id) is not int or decision_id < 1):
@@ -277,7 +281,7 @@ class DurableInbox:
         db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         try:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT id,message,payload FROM jobs WHERE chat=? AND json_extract(payload,'$.channel')='dashboard' AND json_extract(payload,'$.client_id')=?", (OWNER_CHAT_ID, client_id)).fetchone()
+            row = db.execute("SELECT id,message,payload FROM jobs WHERE chat=? AND json_extract(payload,'$.channel') IN ('dashboard','voice') AND json_extract(payload,'$.client_id')=?", (OWNER_CHAT_ID, client_id)).fetchone()
             if row:
                 old = json.loads(row[2])
                 # Rows written before 2026-11-19 stored 0 for 'no question'; it reads back as absent.
@@ -286,7 +290,7 @@ class DurableInbox:
                     raise ValueError('Message identity already used for different content')
                 return {'job': row[0], 'message_id': row[1]}
             now = time.time()
-            payload = {'channel': 'dashboard', 'client_id': client_id, 'text': text, 'date': now,
+            payload = {'channel': channel, 'client_id': client_id, 'text': text, 'date': now,
                        'decision_id': decision_id, 'skill_edit': skill_edit, 'attachment': attachment}
             cursor = db.execute('INSERT INTO jobs(chat,message,handler,payload,status,created) VALUES (?,NULL,?,?,?,?)',
                 (OWNER_CHAT_ID, 'handle_dashboard_media' if attachment else
@@ -323,9 +327,14 @@ class DurableInbox:
             row = db.execute('SELECT payload FROM jobs WHERE chat=? AND message=?', (chat, message_id)).fetchone()
             payload = json.loads(row[0]) if row else {}
             channel = payload.get('channel', 'telegram')
-            if (channel == 'dashboard' and str(payload.get('client_id', '')).startswith('voice-')
-                    and modality == 'text'):
-                return 'telegram'
+            if channel == 'dashboard' and str(payload.get('client_id', '')).startswith('voice-'):
+                channel = 'voice'
+            if channel == 'voice':
+                if modality == 'text':
+                    return 'telegram'
+                if modality == 'silent':
+                    return 'silent'
+                return 'voice'
             return channel
         finally:
             db.close()

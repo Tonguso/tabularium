@@ -1,7 +1,8 @@
-"""Local voice channel over the existing dashboard inbox and the coordinator's saved replies."""
+"""Local voice channel over the durable inbox and the coordinator's shared conversation."""
 import argparse
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -13,10 +14,69 @@ from urllib.request import Request, urlopen
 
 from tabularium.core import roster
 
+_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
+_URL_RE = re.compile(r'https?://|www\.', re.IGNORECASE)
+_PATH_RE = re.compile(r'(?:[A-Za-z]:\\|/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|\b\w+\.(?:py|js|ts|sql|json|toml|md|csv|xlsx|pdf|png)\b)')
+_LIST_LINE_RE = re.compile(r'^\s*(?:[-*•]|\d+[.)])\s+\S')
+_NUMBER_TOKEN_RE = re.compile(r'(?<![A-Za-z])\d+(?:[.,:]\d+)?%?(?![A-Za-z])')
+DISMISSAL_PHRASES = (
+    'stop listening',
+    'go to sleep',
+    "that's all",
+    'thats all',
+    '休息吧',
+    '不用听了',
+    '先这样',
+    '退下吧',
+)
+
 
 def listener():
-    """The agent the voice channel speaks to: this installation's coordinator (an error that says so when it has none)."""
+    """The agent the voice channel speaks to: this installation's coordinator."""
     return roster.role_of('coordinator')
+
+
+def spoken_telegram_notice(text):
+    """Short spoken heads-up when a voice turn's answer was routed to Telegram as text."""
+    if _CJK_RE.search(text or ''):
+        return '已经发到你的 Telegram 了。'
+    return "I've sent that to your Telegram."
+
+
+def needs_visual_text(text):
+    """True when a reply carries structured, dense, or visual content better read on Telegram than spoken."""
+    body = (text or '').strip()
+    if not body:
+        return True
+    if body.startswith('[Sent '):
+        return True
+    if len(body) > 420 or body.count('\n\n') >= 2:
+        return True
+    if '```' in body or '`' in body or '$$' in body or '\\[' in body or '\\frac' in body:
+        return True
+    if _URL_RE.search(body) or _PATH_RE.search(body):
+        return True
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    if sum(1 for ln in lines if '|' in ln) >= 2:
+        return True
+    if sum(1 for ln in lines if _LIST_LINE_RE.match(ln)) >= 2:
+        return True
+    if len(lines) >= 2 and sum(1 for ln in lines if _NUMBER_TOKEN_RE.search(ln)) >= 2:
+        return True
+    if len(_NUMBER_TOKEN_RE.findall(body)) >= 4:
+        return True
+    return False
+
+
+def _is_dismissal(text):
+    cleaned = re.sub(r'[\s.,!?;:。，！？；：]+$', '', (text or '').strip()).casefold()
+    if cleaned in DISMISSAL_PHRASES:
+        return True
+    for prefix in ('thanks', 'thank you', 'ok', 'okay', 'alright', '好的', '好', '行', '谢谢'):
+        for phrase in DISMISSAL_PHRASES:
+            if cleaned in (f'{prefix} {phrase}', f'{prefix}, {phrase}', f'{prefix}，{phrase}'):
+                return True
+    return False
 
 
 def resolve_audio_devices(saved, devices, apis):
@@ -36,8 +96,22 @@ def resolve_audio_devices(saved, devices, apis):
 
 
 class VoiceGate:
-    def __init__(self, idle_seconds=45, clock=time.monotonic):
-        self.clock, self.idle_seconds = clock, idle_seconds
+    """One request per wake.
+
+    - Asleep (`until == 0`): background speech never leaves the process.
+    - `wake()` opens `idle_seconds` for one request.
+    - `utterance_accepted()`: the local checks passed; capture closes while the utterance is transcribed.
+    - `utterance_dropped()`: it was not a request (noise, a filler, the wake phrase alone); the window reopens.
+    - `heard(text)`: the request leaves; capture stays closed while the coordinator works, however long.
+    - `reply_finished()`: the coordinator has just finished speaking; `followup_seconds` for one follow-up.
+    - While the coordinator is speaking (`speaking == True`), `active` is False so playback audio never
+      becomes a request; only the local wake phrase interrupts.
+    """
+
+    def __init__(self, idle_seconds=25, followup_seconds=8, clock=time.monotonic):
+        self.clock = clock
+        self.idle_seconds = idle_seconds
+        self.followup_seconds = followup_seconds
         self.until = 0
         self.speaking = False
         self.error = None
@@ -53,14 +127,26 @@ class VoiceGate:
         return self.error is None and (bool(self.until) or self.transcribing)
 
     def wake(self):
+        self.speaking = False
+        self.transcribing = False
+        self.followup = False
         self.until = self.clock() + self.idle_seconds
-        self.followup, self.transcribing, self.speaking = False, False, False
         self.epoch += 1
 
-    def reply_finished(self, speaker_verified):
-        if speaker_verified and self.error is None:
+    def utterance_accepted(self):
+        if self.error is None:
+            self.transcribing = True
+            self.until = 0
+
+    def utterance_dropped(self):
+        self.transcribing = False
+        if self.error is None:
+            self.until = self.clock() + (self.followup_seconds if self.followup else self.idle_seconds)
+
+    def reply_finished(self):
+        if self.error is None:
             self.followup, self.transcribing = True, False
-            self.until = self.clock() + 20
+            self.until = self.clock() + self.followup_seconds
 
     def sleep(self):
         self.until = 0
@@ -68,15 +154,15 @@ class VoiceGate:
         self.epoch += 1
 
     def heard(self, text):
-        if not self.open or self.speaking or not text.strip():
+        if not self.open or self.speaking or not text or not text.strip():
             return None
         text = text.strip()
-        if text.casefold().rstrip('.!。！') in ('stop listening', 'go to sleep', "that's all", '休息吧', '不用听了'):
+        if _is_dismissal(text):
             self.sleep()
             return None
-        self.until = 0
         self.transcribing = False
-        return text or None
+        self.until = 0
+        return text
 
 
 class VoiceState:
@@ -123,6 +209,20 @@ class VoiceBridge:
             self.state.data['cursor'] = (rows[0]['n'] or 0) if rows else 0
             self.state.save()
 
+    def write_health(self, mode, **extra):
+        path = self.state.path.parent / 'health.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {'pid': os.getpid(), 'updated': round(time.time(), 3), 'mode': mode, **extra}
+        output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode='w', encoding='utf-8')
+        try:
+            json.dump(payload, output, ensure_ascii=False)
+            output.flush()
+            output.close()
+            os.replace(output.name, path)
+        finally:
+            output.close()
+            Path(output.name).unlink(missing_ok=True)
+
     def activate(self):
         """A new listening conversation starts now, not at an old playback cursor."""
         self.state.lock.acquire()
@@ -150,7 +250,7 @@ class VoiceBridge:
         from tabularium.records.task_decisions import verdict
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise ValueError('Speak a nonempty request of at most 4000 characters; nothing was sent.')
-        entry = dict(client_id='voice-' + uuid.uuid4().hex, agent=self.agent, text=text.strip())
+        entry = dict(channel='voice', client_id='voice-' + uuid.uuid4().hex, agent=self.agent, text=text.strip())
         self.state.lock.acquire()
         try:
             question = self.state.data.get('question')
@@ -188,17 +288,18 @@ class VoiceBridge:
                     self.state.lock.release()
                 if entry is None:
                     return
-                # The inbox row is the receipt. A lost HTTP response must not
-                # make accepted work depend on another successful network call.
-                rows = self._read("SELECT id,chat,payload FROM jobs WHERE json_extract(payload,'$.client_id')=? "
-                                  "AND json_extract(payload,'$.channel')='dashboard'", (entry['client_id'],), database='inbox')
+                rows = self._read(
+                    "SELECT id,chat,payload FROM jobs WHERE json_extract(payload,'$.client_id')=? "
+                    "AND json_extract(payload,'$.channel') IN ('dashboard','voice')",
+                    (entry['client_id'],), database='inbox',
+                )
                 receipt = {'job': rows[0]['id']} if rows else post(entry)
                 if not isinstance(receipt, dict) or type(receipt.get('job')) is not int:
                     raise ValueError('Dashboard did not return a durable inbox receipt; request remains queued locally.')
                 rows = self._read('SELECT chat,payload FROM jobs WHERE id=?', (receipt['job'],), database='inbox')
                 payload = json.loads(rows[0]['payload']) if rows else {}
                 if (payload.get('client_id') != entry['client_id'] or payload.get('text') != entry['text']
-                        or payload.get('channel') != 'dashboard'
+                        or payload.get('channel') not in ('dashboard', 'voice')
                         or (payload.get('decision_id') or None) != entry.get('decision_id')):
                     raise ValueError('Receipt does not match the saved voice request; it remains queued locally.')
                 self.state.lock.acquire()
@@ -222,7 +323,7 @@ class VoiceBridge:
             receipt = self.state.data.get('last_receipt', {})
             playback = self.state.data.get('playback') or {}
             if (waiting and waiting == receipt.get('client_id') == playback.get('request')
-                    and playback.get('status') in ('spoken', 'text', 'interrupted', 'failed')
+                    and playback.get('status') in ('spoken', 'text', 'silent', 'interrupted', 'failed')
                     and not self.state.data['pending']):
                 rows = self._read('SELECT status FROM jobs WHERE id=?', (receipt['job'],), database='inbox')
                 if rows and rows[0]['status'] in ('done', 'failed', 'cancelled') and not self.replies():
@@ -248,16 +349,19 @@ class VoiceBridge:
             return []
         columns = self._read('PRAGMA table_info(outbox)')
         modality = 'modality' if any(c['name'] == 'modality' for c in columns) else 'NULL AS modality'
-        rows = self._read("SELECT id,coalesce(nullif(original,''),text) text,job,decision,channel,status," + modality + " FROM outbox "
-                          "WHERE id>? AND chat=? AND first=1 ORDER BY id LIMIT 20",
-                          (self.state.data['cursor'], chat))
+        rows = self._read(
+            "SELECT id,coalesce(nullif(original,''),text) text,job,decision,channel,status," + modality + " FROM outbox "
+            "WHERE id>? AND chat=? AND first=1 ORDER BY id LIMIT 20",
+            (self.state.data['cursor'], chat),
+        )
         for row in rows:
             if row['modality'] == 'text' and row['channel'] == 'telegram':
-                # Chunks are inserted in one transaction; the next first row
-                # bounds this message. Its first sent chunk is not full delivery.
-                chunks = self._read('SELECT status FROM outbox WHERE id>=? AND id<coalesce('
+                chunks = self._read(
+                    'SELECT status FROM outbox WHERE id>=? AND id<coalesce('
                     '(SELECT min(id) FROM outbox WHERE first=1 AND id>?),'
-                    '(SELECT max(id)+1 FROM outbox))', (row['id'], row['id']))
+                    '(SELECT max(id)+1 FROM outbox))',
+                    (row['id'], row['id']),
+                )
                 statuses = {chunk['status'] for chunk in chunks}
                 row['status'] = 'failed' if 'failed' in statuses else 'pending' if 'pending' in statuses else row['status']
         return rows
@@ -267,14 +371,16 @@ class VoiceBridge:
         try:
             self.state.data['cursor'] = reply['id']
             self.state.data['question'] = None
-            self.state.data['playback'] = dict(id=reply['id'], status='playing', decision=reply.get('decision'),
-                                               request=self.state.data.get('awaiting_reply'))
+            self.state.data['playback'] = dict(
+                id=reply['id'], status='playing', decision=reply.get('decision'),
+                request=self.state.data.get('awaiting_reply'),
+            )
             self.state.save()
         finally:
             self.state.lock.release()
 
     def end_playback(self, status):
-        if status not in ('spoken', 'text', 'interrupted', 'failed'):
+        if status not in ('spoken', 'text', 'silent', 'interrupted', 'failed'):
             raise ValueError('Unknown playback outcome')
         self.state.lock.acquire()
         try:
@@ -295,18 +401,24 @@ class VoiceBridge:
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Voice prototype. Say "Hey" and the name of the coordinator; "stop listening" ends the conversation.')
+    parser = argparse.ArgumentParser(
+        description='Local voice channel. Say "Hey" and the coordinator name, then one request.'
+    )
     parser.add_argument('--home', type=Path, required=True)
     parser.add_argument('--input-device', type=int)
     parser.add_argument('--output-device', type=int)
-    parser.add_argument('--idle-seconds', type=float, default=45)
+    parser.add_argument('--idle-seconds', type=float, default=25)
+    parser.add_argument('--followup-seconds', type=float, default=8)
     parser.add_argument('--wake-model', type=Path)
+    parser.add_argument('--log-file', type=Path)
     parser.add_argument('--devices', action='store_true')
+    parser.add_argument('--enrol', action='store_true', help="Record the owner's voice once; requests are then checked against it.")
+    parser.add_argument('--enrol-seconds', type=float, default=20)
     args = parser.parse_args()
-    os.environ['TABULARIUM_HOME'] = str(args.home.resolve())      # the roster read is this home's
-    from tabularium.channels.voice_livekit import run
+    os.environ['TABULARIUM_HOME'] = str(args.home.resolve())
+    from tabularium.channels.voice_livekit import enrol, run
     try:
-        run(args)
+        enrol(args) if args.enrol else run(args)
     except roster.RosterError as exc:
         raise SystemExit(str(exc))
 
