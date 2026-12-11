@@ -244,7 +244,15 @@ class CoordinatorApp(AgentApp):
                 return f"Review recorded as rejected on items {provisional_unmet}. Add brief_lesson naming how the brief should improve, then request rework."
             if provisional_unmet:
                 self._background.record_lesson(request_id, brief_lesson.strip())
-                _contract.append_lesson(request_id, (card or {}).get("agent", agent), brief_lesson, critical_unmet)
+                _contract.append_lesson(
+                    request_id,
+                    (card or {}).get("agent", agent),
+                    brief_lesson,
+                    critical_unmet,
+                    agent_root=self.AGENT_DIR,
+                    chat=chat_id,
+                    task_id=(idents[0] if idents else (card or {}).get("task")),
+                )
                 card = self._background.scorecard(request_id)
                 if resolved_worker:
                     from tabularium.learning import corrections as _corr

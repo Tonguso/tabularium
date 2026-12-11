@@ -5,8 +5,13 @@ No model-written recommendation and no automatic adoption.
 import hashlib
 import json
 import os
+import random
+import re
+import sqlite3
+import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from tabularium.learning import learning
 from tabularium.learning import regression
@@ -17,7 +22,30 @@ OVERRIDES_ENV = "AGENT_SKILL_OVERRIDES"
 TRIAL_DIR_ENV = "AGENT_TRIAL_DIR"
 READS_ENV = "AGENT_TRIAL_READS"
 LOCAL = {}
+_THREAD_OVERRIDES = threading.local()
 BLOCKED_TOOLS = {"send_email", "send_document", "send_photo", "speak", "delegate", "background_task", "lesson", "project_record", "remember", "log_activity", "desktop"}
+UNSEEN_N = 8
+UNSEEN_FAST_N = 4
+UNSEEN_MAX_AGE_DAYS = 120
+TIE_MARGIN = 1
+
+CRITIC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "case_specific": {"type": "boolean"},
+        "reusable_rule": {"type": "string"},
+        "specific_terms": {"type": "array", "items": {"type": "string"}},
+        "note": {"type": "string"},
+    },
+    "required": ["case_specific", "reusable_rule", "specific_terms", "note"],
+    "additionalProperties": False,
+}
+
+_COMMON_CAPS = frozenset({
+    "ALWAYS", "NEVER", "CHECK", "VERIFY", "BEFORE", "AFTER", "ONLY", "WHEN", "WITH", "FROM",
+    "JSON", "HTML", "HTTP", "HTTPS", "SQL", "CSV", "PDF", "UTF", "API", "URL", "CLI", "SKILL",
+    "TRUE", "FALSE", "NULL", "NONE", "TODO", "NOTE", "WARN", "PASS", "FAIL",
+})
 
 
 def proposal_id(proposal):
@@ -232,15 +260,40 @@ def read_refusal(path):
     return Refused("Trial reads are limited to the frozen skill and this run's outputs. Task inputs are in the request.")
 
 def overridden(path):
-    """The edited copy of a skill or memory file for this process, or None."""
-    mapping = json.loads(os.environ.get(OVERRIDES_ENV) or "{}")
-    if not mapping and not LOCAL:
+    """The edited copy of a skill or memory file for this process/thread, or None."""
+    thread_map = getattr(_THREAD_OVERRIDES, "mapping", None) or {}
+    raw = json.loads(os.environ.get(OVERRIDES_ENV) or "{}")
+    if not raw and not LOCAL and not thread_map:
         return None
     try:
-        key = str(Path(path).resolve())
+        key = os.path.normcase(str(Path(path).resolve()))
     except OSError:
         return None
-    return LOCAL.get(key) or mapping.get(key)
+    if thread_map:
+        t_norm = {os.path.normcase(k): v for k, v in thread_map.items()}
+        if key in t_norm:
+            return t_norm[key]
+    local_norm = {os.path.normcase(k): v for k, v in LOCAL.items()}
+    if key in local_norm:
+        return local_norm[key]
+    env_norm = {os.path.normcase(str(Path(k).resolve())): v for k, v in raw.items()}
+    return env_norm.get(key)
+
+
+from contextlib import contextmanager as _contextmanager
+
+
+@_contextmanager
+def override_map(mapping):
+    """Thread-safe temporary `{live_path: frozen_path}` override in this thread without racing across worker threads."""
+    prev_thread = dict(getattr(_THREAD_OVERRIDES, "mapping", None) or {})
+    normalized = {str(Path(k).resolve()): str(Path(v).resolve()) for k, v in (mapping or {}).items()}
+    merged = {**prev_thread, **normalized}
+    _THREAD_OVERRIDES.mapping = merged
+    try:
+        yield
+    finally:
+        _THREAD_OVERRIDES.mapping = prev_thread
 
 
 class local_override:
@@ -294,14 +347,220 @@ def worse(row):
     return sum(row['new']) < sum(row['old']) or row['new_quality'] < row['old_quality']
 
 
+def unseen_inconclusive(record) -> bool:
+    """True when >50% of unseen episodes diverged on the candidate arm while baseline stayed <=50%."""
+    unseen = record.get('unseen_replay')
+    if not isinstance(unseen, dict):
+        return False
+    cand_div = float(unseen.get('candidate_diverged_share') or 0.0)
+    base_div = float(unseen.get('baseline_diverged_share') or 0.0)
+    return cand_div > 0.5 and base_div <= 0.5
+
+
 def clean_pass(record):
-    """The edit passes its own case in every run and leaves no case of the skill worse than the current wording does."""
+    """The edit passes its own case in every run, leaves no skill case worse, and causes no unseen replay regression."""
     if record.get('scheduling_error') or not record.get('outcomes'):
         return False
     if any(r['status'] != 'finished' for r in record['outcomes']):
         return False
     rows = by_case(record)
-    return all(r['new'] and r['old'] and not worse(r) and (all(r['new']) or not r['own']) for r in rows)
+    if not all(r['new'] and r['old'] and not worse(r) and (all(r['new']) or not r['own']) for r in rows):
+        return False
+    unseen = record.get('unseen_replay')
+    if isinstance(unseen, dict):
+        if unseen_inconclusive(record):
+            return False
+        for mdata in (unseen.get('metrics') or {}).values():
+            if isinstance(mdata, dict) and mdata.get('significant') and float(mdata.get('mean_delta') or 0.0) > 0.0:
+                return False
+        judge = unseen.get('judge')
+        if isinstance(judge, dict) and judge.get('calibrated'):
+            if int(judge.get('losses') or 0) > int(judge.get('wins') or 0) + TIE_MARGIN:
+                return False
+    return True
+
+
+def sample_unseen_episodes(
+    agent_dir,
+    *,
+    lesson_key: str,
+    proposal_hash: str,
+    origin_ids=(),
+    source_created: float | None = None,
+    task_types=(),
+    tier: str = "text",
+    limit: int | None = None,
+    now: float | None = None,
+) -> list[dict]:
+    """Stratified seeded draw of unseen historical episodes excluding origin, prior exposures, look-ahead, and >120d stale."""
+    from tabularium.learning import replay
+
+    target_n = int(limit if limit is not None else (UNSEEN_N if tier == "code" else UNSEEN_FAST_N))
+    if target_n <= 0:
+        return []
+    ref_now = float(time.time() if now is None else now)
+    max_age = UNSEEN_MAX_AGE_DAYS * 86400.0
+    origins = {str(x) for x in (origin_ids or ())}
+    own_types = {str(t) for t in (task_types or ()) if t}
+
+    pool = []
+    for ep in replay.load_episodes(agent_dir):
+        eid = str(ep.get("episode_id") or "")
+        if not eid or eid in origins:
+            continue
+        exposed = [str(x) for x in (ep.get("exposed_to") or ())]
+        if any(x == lesson_key or x.startswith(f"{lesson_key}:") for x in exposed):
+            continue
+        created = float(ep.get("created") or 0.0)
+        if source_created is not None and created > float(source_created):
+            continue
+        if created and (ref_now - created) > max_age:
+            continue
+        pool.append(ep)
+
+    seed = int(hashlib.sha256(f"{lesson_key}:{proposal_hash}".encode("utf-8")).hexdigest()[:16], 16)
+    rng = random.Random(seed)
+    in_type = [ep for ep in pool if ep.get("task_type") in own_types] if own_types else []
+    out_type = [ep for ep in pool if ep.get("task_type") not in own_types] if own_types else list(pool)
+    rng.shuffle(in_type)
+    rng.shuffle(out_type)
+
+    if not own_types:
+        return out_type[:target_n]
+    half = target_n // 2
+    picked = in_type[:half] + out_type[: (target_n - half)]
+    picked_ids = {e["episode_id"] for e in picked}
+    if len(picked) < target_n:
+        remainder = [e for e in (in_type + out_type) if e["episode_id"] not in picked_ids]
+        picked.extend(remainder[: (target_n - len(picked))])
+    return picked
+
+
+def record_unseen_exposure(agent_dir, episode_ids, *, lesson_key: str, proposal_hash: str) -> None:
+    """Persist `lesson_key:proposal_hash` in `exposed_to` so revisions draw fresh unseen episodes."""
+    from tabularium.learning import replay
+
+    replay.update_episode_exposure(agent_dir, list(episode_ids), f"{lesson_key}:{proposal_hash}")
+
+
+def _extract_candidate_tokens(text: str) -> list[str]:
+    found: list[str] = []
+    # Filenames first so their stem/extension stay together
+    for m in re.finditer(r"\b[\w.-]+\.(?:py|md|json|csv|xlsx|txt|sql|zip|html)\b", text):
+        found.append(m.group(0))
+    # ISO dates
+    for m in re.finditer(r"\b20\d{2}-\d{2}-\d{2}\b", text):
+        found.append(m.group(0))
+    # Uppercase tickers / identifiers (2-6 uppercase letters)
+    for m in re.finditer(r"\b[A-Z]{2,6}\b", text):
+        tok = m.group(0)
+        if tok not in _COMMON_CAPS:
+            found.append(tok)
+    # Specific decimal figures
+    for m in re.finditer(r"\b\d+\.\d+%?\b", text):
+        found.append(m.group(0))
+    # Distinctive lowercase words
+    for w in sorted(learning.distinctive(text)):
+        found.append(w)
+    # Deduplicate preserving order
+    return list(dict.fromkeys(found))
+
+
+def deterministic_specificity(new_text: str, origin_texts: list[str], other_case_texts: list[str]) -> dict:
+    """Identify tokens in `new_text` that appear in `origin_texts` and in no `other_case_texts`."""
+    origin_blob = "\n".join(str(t or "") for t in (origin_texts or []))
+    other_blob = "\n".join(str(t or "") for t in (other_case_texts or []))
+    origin_low, other_low = origin_blob.lower(), other_blob.lower()
+
+    flagged_terms = []
+    for tok in _extract_candidate_tokens(str(new_text or "")):
+        if tok.isupper():
+            in_origin = bool(re.search(rf"\b{re.escape(tok)}\b", origin_blob))
+            in_other = bool(re.search(rf"\b{re.escape(tok)}\b", other_blob))
+        else:
+            t_low = tok.lower()
+            in_origin = t_low in origin_low
+            in_other = t_low in other_low
+        if in_origin and not in_other:
+            flagged_terms.append(tok)
+    return {"flagged": bool(flagged_terms), "origin_only_terms": flagged_terms}
+
+
+def evaluate_specificity(
+    agent_root,
+    chat: int,
+    key: str,
+    new_text: str,
+    *,
+    method_path=None,
+    critic_fn=None,
+    arm_provider: str = "anthropic",
+    critic_provider: str | None = None,
+) -> dict:
+    """Run deterministic + optional cross-provider model specificity critic before a proposal reaches the owner."""
+    from tabularium.learning import lesson_cases, replay
+
+    root = Path(agent_root).resolve()
+    lesson = learning.read(root, chat, key)
+    origin_texts = [str(lesson.get("title") or ""), str(lesson.get("content") or "")]
+    src = str(lesson.get("source") or "")
+    m_msg = re.match(r"message:(\d+)$", src)
+    if m_msg:
+        recall_db = root / "task_state" / "conversation_recall.sqlite3"
+        if recall_db.is_file():
+            with closing(sqlite3.connect(f"file:{recall_db.as_posix()}?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT text FROM messages WHERE id=?", (int(m_msg.group(1)),)).fetchone()
+                if row and row[0]:
+                    origin_texts.append(str(row[0]))
+    m_task = learning.TASK_SOURCE.search(src)
+    if m_task:
+        ctx_file = root / "task_state" / "background" / m_task.group(1) / "context.json"
+        if ctx_file.is_file():
+            try:
+                c_obj = json.loads(ctx_file.read_text(encoding="utf-8"))
+                origin_texts.extend([str(c_obj.get("request") or ""), str(c_obj.get("context") or "")])
+            except (OSError, ValueError):
+                pass
+
+    approved = lesson_cases.approved_cases(root)
+    other_cases = [
+        c for c in approved
+        if key not in (c.get("lesson_from") or ())
+        and (not method_path or str(c.get("skill") or "") in str(method_path))
+    ]
+    other_texts = [f"{c.get('request', '')}\n{c.get('context', '')}\n{c.get('rule', '')}" for c in other_cases]
+
+    det = deterministic_specificity(new_text, origin_texts, other_texts)
+    result = {
+        "case_specific": det["flagged"],
+        "reusable_rule": "",
+        "specific_terms": list(det["origin_only_terms"]),
+        "note": "Origin-only terms detected deterministically." if det["flagged"] else "No origin-only terms detected.",
+    }
+    if critic_fn is not None:
+        resolved_critic = critic_provider or replay.select_judge_provider(arm_provider)
+        replay.verify_cross_provider(arm_provider, resolved_critic)
+        prompt = json.dumps(
+            {
+                "proposed_edit": new_text,
+                "origin_summary": "\n".join(t for t in origin_texts if t)[:2000],
+                "unrelated_cases": [c.get("request", "") for c in other_cases[:3]],
+            },
+            ensure_ascii=False,
+        )
+        raw = critic_fn(prompt, CRITIC_SCHEMA)
+        if isinstance(raw, tuple):
+            raw = raw[0]
+        parsed = json.loads(raw)
+        merged_terms = list(dict.fromkeys([*result["specific_terms"], *(parsed.get("specific_terms") or [])]))
+        result = {
+            "case_specific": bool(result["case_specific"] or parsed.get("case_specific")),
+            "reusable_rule": str(parsed.get("reusable_rule") or ""),
+            "specific_terms": merged_terms,
+            "note": str(parsed.get("note") or result["note"]),
+            "critic_provider": resolved_critic,
+        }
+    return result
 
 
 def tally(record):

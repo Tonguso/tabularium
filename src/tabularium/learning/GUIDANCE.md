@@ -19,5 +19,7 @@ One flow for every lesson: record, show, apply on {owner}'s go, measure.
 4. Dockets: the runtime proposes membership for observations that look alike and opens a method review at three in
    sixty days. Confirm or reverse membership (lesson action=group / ungroup) and answer the review with one cause and
    one edit for the docket. Fold (lesson action=fold) absorbs ledger entries with measured checks into the prose.
-Skills are yours to change this way; runtime code is not: for a lesson that needs a code change, write the runtime
-report and leave the edit to the coding agents.
+Skills, ledger entries and delegation contracts are yours to change through text proposals (`Skill edit` / `Harness edit`);
+for a lesson whose root cause sits in runtime code outside the protected evaluation, approval and safety boundary, write a
+change spec and red regression test (`Harness edit <key>`), build and gate-verify it in an isolated engineer worktree on
+{owner}'s go, and release only on his `Harness release <key>: apply it` verdict (protected-boundary causes become a report for {owner}).

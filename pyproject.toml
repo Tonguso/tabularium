@@ -1,6 +1,6 @@
 [project]
 name = "tabularium"
-version = "0.8.0"
+version = "0.9.0"
 description = "An owner-judged agent framework: the records decide, not anyone's word."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -61,7 +61,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tabularium = ["templates/*", "tools/search_order.json", "learning/benchmark_cases.json", "learning/tabularium_bench.json",
+tabularium = ["templates/*", "tools/search_order.json", "learning/GUIDANCE.md", "learning/benchmark_cases.json", "learning/tabularium_bench.json",
               "dashboard/static/*", "dashboard/static/assets/*", "dashboard/android/**"]
 
 [tool.pytest.ini_options]

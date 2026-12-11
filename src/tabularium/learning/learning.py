@@ -218,15 +218,9 @@ def still_applies(method, p):
         raise ValueError('The passage this edit replaces is no longer in the skill as proposed; propose it again.')
 
 
-def _skill_file(root, method_path, allow_new_check=False):
-    root = Path(root).resolve()
-    method = Path(method_path)
-    method = (method if method.is_absolute() else root / method).resolve()
-    if allow_new_check and (is_check_script(root, method) or is_helper_script(root, method)):
-        return method
-    if not (method == root / 'SKILL.md' or method.is_relative_to(root / 'skills')) or not method.is_file():
-        raise ValueError('method_path must be an existing file under this agent\'s skills folder, or its SKILL.md.')
-    return method
+def _skill_file(root, method_path, allow_new_check=False, anchor=''):
+    from tabularium.learning import layers
+    return layers.target(root, method_path, anchor=anchor, allow_new_check=allow_new_check).path
 
 
 STOP = {'about', 'after', 'again', 'against', 'always', 'another', 'because', 'before', 'being', 'between', 'could',
@@ -423,10 +417,15 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
     check_script = is_check_script(root, method_path)
     helper_script = is_helper_script(root, method_path)
     code_script = check_script or helper_script
-    method = _skill_file(root, method_path, allow_new_check=code_script)
+    from tabularium.learning import layers
+    layer_info = layers.target(root, method_path, anchor=(current_text or (cause or {}).get('anchor') or ''), allow_new_check=code_script)
+    method = layer_info.path
+    is_json = method.suffix.lower() == '.json'
     text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip() and not current_text:
         raise ValueError('new_text is empty: nothing to add. A deletion quotes the passage that goes in current_text.')
+    if is_json and not current_text:
+        raise ValueError('JSON configuration edits must specify current_text to replace.')
     if current_text and text.count(current_text) != 1:
         raise ValueError('current_text must appear exactly once in the skill file; quote it exactly.')
     if check_script:
@@ -437,6 +436,12 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
         rendered = text.replace(current_text, new_text, 1) if current_text else new_text
         if rendered.strip():
             validate_helper_script(rendered)
+    elif is_json:
+        rendered = text.replace(current_text, new_text, 1)
+        try:
+            json.loads(rendered)
+        except ValueError as exc:
+            raise ValueError(f'Edited JSON file does not parse as valid JSON: {exc}') from exc
     else:
         old, new = len(' '.join(current_text.split())) if current_text else 0, len(' '.join(new_text.split()))
         if current_text and new > old:
@@ -445,12 +450,15 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
             raise ValueError(f'A lesson never lengthens a method: the replacement ({new} characters) is longer than the '
                              f'passage it replaces ({old}). Delete the rule that allowed the failure and write the right '
                              'one in its place, no longer; where the method is silent, add through the ledger (silent_at).')
-    cause = check_cause(method, text, cause, current_text, new_text, None if code_script else root)
+    cause = check_cause(method, text, cause, current_text, new_text, None if (code_script or is_json) else root)
     cause['file_sha256'] = _sha(method) if method.is_file() else ''
     explained = check_explains(root, chat, key, method, explains, rewrite=bool(current_text) or code_script, current_text=current_text or '')
-    if not code_script and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
+    if not code_script and not is_json and not current_text and len(ledger_entries(text)) >= LEDGER_CAP:
         raise ValueError(f'The ledger of {method.name} holds {LEDGER_CAP} entries: rewrite the rule the cause anchors, '
                          'or fold proven entries into the prose first.')
+
+    from tabularium.learning import trials as _trials
+    critic_verdict = _trials.evaluate_specificity(root, chat, key, new_text, method_path=method)
 
     def change(d):
         if d.get('status') not in ('candidate', 'proposed'):
@@ -460,8 +468,9 @@ def propose_change(root, chat, key, method_path, current_text, new_text, cause=N
         if d.get('trial'):
             d.setdefault('trial_history', []).append(d.pop('trial'))
         d['status'] = 'proposed'
-        d['proposal'] = {'method_path': str(method), 'current_text': current_text or '', 'new_text': new_text,
+        d['proposal'] = {'method_path': str(method), 'layer': layer_info.name, 'current_text': current_text or '', 'new_text': new_text,
                          'file_sha256': _sha(method) if method.is_file() else '', 'at': time.time(),
+                         'critic': critic_verdict,
                          **({'check_script': True} if check_script else {}),
                          **({'helper_script': True} if helper_script else {})}
         d['cause'] = cause; d['explains'] = explained
@@ -516,7 +525,7 @@ def record(root, chat, content, source, method_path, current_text, new_text, tas
     is not recorded (2026-11-01: 183 candidates had been recorded, and of the last 41 only 6 ever got as far as a
     draft; the owner: [quote removed]). The edit is checked before anything is saved."""
     check_script = is_check_script(root, method_path) or is_helper_script(root, method_path)
-    method = _skill_file(root, method_path, allow_new_check=check_script)
+    method = _skill_file(root, method_path, allow_new_check=check_script, anchor=current_text or '')
     text = method.read_text(encoding='utf-8') if method.is_file() else ''
     if not (new_text or '').strip(): raise ValueError('A lesson is recorded with its edit: new_text is empty.')
     if current_text and text.count(current_text) != 1:
@@ -548,10 +557,42 @@ def proposals(root, chat):
         skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
         if d.get('case_requested') and not trial.get('notified'): continue   # his choice: a case first; back with the trial
         c = d.get('cause') or {}
+        from tabularium.learning import layers as _layers
+        layer_name = p.get('layer') or _layers.infer_layer(root, method)
+        verdict_prefix = 'Harness release' if p.get('release_ready') else ('Skill edit' if layer_name in ('skill', 'identity_ledger') else 'Harness edit')
         shown = describe_cause(c, d.get('explains') or [key]) if c else ''
         shown += ((f"REPLACE:\n{p['current_text']}\nWITH:\n{p['new_text']}" if (p.get('new_text') or '').strip() else f"DELETE:\n{p['current_text']}")
                   if p.get('current_text') else f"ADD AT THE END:\n{p.get('new_text', '')}")
         if p.get('fold'): shown += '\nREMOVES ENTRIES: ' + ', '.join(p['fold'])
+        # Multi-skill or recurring post-verification warning (6.2): cause may sit below the skill layer
+        explained_skills = {skill}
+        for s_entry in (c.get('siblings') or []):
+            sp = Path(s_entry.get('method_path', ''))
+            if sp.name:
+                explained_skills.add(sp.relative_to(skills).as_posix() if sp.is_relative_to(skills) else sp.name)
+        for ek in (d.get('explains') or []):
+            if ek == key:
+                continue
+            try:
+                ed = read(root, chat, ek)
+            except ValueError:
+                continue
+            obs_sk = ed.get('observed_skill') or (ed.get('proposal') or {}).get('method_path') or ''
+            if obs_sk:
+                op = Path(obs_sk)
+                explained_skills.add(op.relative_to(skills).as_posix() if op.is_absolute() and op.is_relative_to(skills) else str(obs_sk))
+        below_skill_warn = len(explained_skills) > 1 or bool(d.get('hurt', 0) and d.get('helped', 0))
+        if below_skill_warn:
+            shown += '\n\nWARNING: cause may sit below the skill layer.'
+        critic_info = p.get('critic') or {}
+        if critic_info.get('case_specific'):
+            terms_txt = ', '.join(critic_info.get('specific_terms') or ())
+            shown += f"\n\nSPECIFICITY CRITIC: flagged origin-specific terms ({terms_txt})."
+        excluded_legacy = False
+        if method.resolve() == (Path(root).resolve() / 'SKILL.md') and p.get('current_text') and method.is_file():
+            if not _layers.in_lessons_section(method.read_text(encoding='utf-8', errors='replace'), p['current_text']):
+                excluded_legacy = True
+                shown += '\n\nEXCLUDED UNDER CURRENT LAYER REGISTRY: edits identity prose outside `## Lessons`.'
         has_cases = bool(lesson_cases.default_spec(root, chat, key, {}).get('development_cases'))
         case_obj = d.get('case') or {}
         case_state = case_obj.get('status')
@@ -597,7 +638,11 @@ def proposals(root, chat):
             returned = ("Back without a trial: " + ' '.join(block_reason.split())[:1200] +
                         " Apply, no trial adopts it as written; Draft a case first has the agent write a new test; Drop discards it.")
             badge = 'no trial'
-        out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, at=p.get('at') or d.get('_updated', 0), shown=shown,
+        if excluded_legacy:
+            badge = 'excluded (outside ## Lessons)'
+        out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, layer=layer_name, verdict_prefix=verdict_prefix,
+                        layer_warning=below_skill_warn, critic=p.get('critic'),
+                        at=p.get('at') or d.get('_updated', 0), shown=shown,
                         blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge, trial=result))
     out.sort(key=lambda r: r['at'])
     return out
@@ -628,6 +673,13 @@ def _bump_version(text):
 def render_change(text, key, p):
     if p.get('check_script') or p.get('helper_script'):
         return text.replace(p['current_text'], p['new_text'], 1) if p.get('current_text') else p['new_text']
+    if str(p.get('method_path', '')).lower().endswith('.json'):
+        edited = text.replace(p['current_text'], p['new_text'], 1)
+        try:
+            json.loads(edited)
+        except ValueError as exc:
+            raise ValueError(f'Edited JSON file does not parse as valid JSON: {exc}') from exc
+        return edited
     edited = text.replace(p['current_text'], p['new_text'], 1) if p['current_text'] else add_entry(text, key, p['new_text'], p['at'])
     for folded in p.get('fold', []):
         edited, _ = remove_entry(edited, folded)
@@ -660,7 +712,7 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
             d['trial_skipped'] = {'quote': quote, 'at': time.time(), 'reason': reason}
         p = d['proposal']
         check_script = bool(p.get('check_script') or p.get('helper_script'))
-        method = _skill_file(root, p['method_path'], allow_new_check=check_script)
+        method = _skill_file(root, p['method_path'], allow_new_check=check_script, anchor=p.get('current_text') or '')
         still_applies(method, p)
         text = method.read_text(encoding='utf-8') if method.is_file() else ''
         if p.get('fold') and _sha(method) != p['file_sha256']:
@@ -703,7 +755,7 @@ VERDICTS = ('apply it, no trial needed', 'apply it', 'drop it', 'draft a case fi
 # The owner's verdict typed by hand in Telegram. The dashboard's buttons do not come through here: they carry key
 # and verdict as fields on the message (2026-11-19), so a note he adds, or a second click folded into the same
 # bubble, cannot change what he decided.
-GO = re.compile(r"^Skill edit (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$")
+GO = re.compile(r"^(?:Skill edit|Harness edit|Harness release) (lesson-\w+): (" + "|".join(VERDICTS) + r")\.?\s*$")
 
 
 def settle_go(root, chat, key, verdict, source_id, quote, store):
@@ -711,6 +763,21 @@ def settle_go(root, chat, key, verdict, source_id, quote, store):
     paired trial from Lesson #1 onward (approving a calibrated case or driving background case calibration first when a
     TaskStore is present), auto-applying on a clean pass. A wording that fails the trial goes back to its author for a
     different one (trials.revise) and returns to his list as that; a case that cannot be calibrated returns as it is."""
+    rec_now = read(root, chat, key)
+    prop_now = rec_now.get('proposal') or {}
+    if prop_now.get('code_spec'):
+        from tabularium.learning import code_changes
+        if verdict == 'drop it':
+            out = code_changes.discard_code_release(root, chat, key, source_id, quote)
+            return f"Harness edit {key} retired. {out['note']}".strip()
+        if prop_now.get('release_ready') and str(quote).strip().startswith('Harness release '):
+            if verdict in ('apply it', 'apply it, no trial needed'):
+                rel = code_changes.apply_code_release(Path(root).resolve().parent, root, chat, key, source_id, quote)
+                return f"Harness release {key} merged and released ({str(rel.get('commit') or '')[:12]})."
+        if verdict in ('apply it', 'apply it, no trial needed'):
+            owner_said(root, chat, source_id, quote)
+            _update(root, chat, key, lambda d: d.update(spec_approved={'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}))
+            return f"Harness edit {key} approved for isolated worktree build and gate verification; release still requires your Harness release approval."
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()
@@ -903,6 +970,9 @@ TAGS = {'applied': 'APPLIED to the skill: on this task, check whether the failur
 
 def hints(root, chat, task_type='', limit=6, query=''):
     """Open lessons for the next task, ranked by relevance and balanced across applied vs proposed/candidate slots."""
+    from tabularium.core import policy as _policy
+    if not _policy.current().lesson_hints:
+        return ''
     rows = _lessons(root, chat, OPEN)
     if not rows or limit <= 0:
         return ''
@@ -1091,10 +1161,16 @@ def digest(root, chat, limit=5):
     gap = regression.route_gap(root)
     if gap:
         lines.append(gap)
-    # Curation of the ledger (ACE): retire what hurts, merge what repeats. Proposals only; the owner decides.
+    # Curation of the ledger (ACE): retire what hurts or never fires, merge what repeats. Proposals only; the owner decides.
     for key, d in entries:
         if d.get('hurt', 0) > d.get('helped', 0) and d.get('hurt', 0) >= 2:
             lines.append(f"- RETIRE? {key}: hurt {d['hurt']}, helped {d.get('helped', 0)}: {(d.get('title') or '')[:120]}")
+    try:
+        from tabularium.learning import pruning as _pruning
+        for cand in _pruning.retirement_candidates(root, chat):
+            lines.append(f"- {cand['card_title']} ({cand['evidence']}): {cand['title'][:120]}")
+    except Exception:
+        pass
     seen = set()
     for i, (k1, d1) in enumerate(entries):
         for k2, d2 in entries[i + 1:]:

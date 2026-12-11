@@ -90,11 +90,14 @@ agent is in [examples/minimal](examples/minimal/README.md).
   rather than the report (with a cross-provider adversarial disprover check when reviewing work from its own model
   family); what no check could confirm reaches you named as unproven. The reviewer is examined too: each week it reviews
   staged deliveries with one planted defect each, and the catches are counted.
-- **Owner-judged learning.** Agents turn your corrections into exact skill edits—or AST-screened Python validator
-  (`checks/*.py`) and helper (`scripts/*.py`) modules—and change nothing until you say so.
-  A prose proposal must delete the rule it blames rather than add beside it, name the designs considered, and account
-  for the same rule in the agent's other skills; it never lengthens a method. Your verdict from the dashboard settles at
-  once, and an approved edit is counted helped or hurt on later tasks.
+- **Owner-judged harness-wide learning.** Agents turn your corrections into exact skill edits, delegation-contract updates,
+  AST-screened Python validator (`checks/*.py`) and helper (`scripts/*.py`) modules, or red-tested runtime code specs—and
+  change nothing until you say so. A single layer registry (`learning/layers.py`) governs every target and enforces a
+  three-seam immutable `PROTECTED` boundary over evaluation, approval, safety rails, release machinery and storage schemas.
+  Proposals are screened by an origin-token specificity critic, trialled against frozen benchmark cases plus stratified
+  unseen historical episodes (`tabularium replay`, with strict canonicalised receipt divergence and step-prefix evaluation),
+  and—for code changes—built in fail-closed isolated Git worktrees, checked across four pre-release gates, released one
+  commit at a time on your `Harness release` verdict, and guarded for 24 hours by a local-fault LKG rollback watchdog.
 - **Memory that is tested.** One readable memory file per agent (pinned to the conversation seed so multi-turn prompt
   caches stay warm), writes that must quote you (`preference`, `decision`, `domain_fact`) and reject credentials, hybrid
   `FTS5` BM25 + bilingual concept + `float32` vector RRF search, bi-temporal shared work facts across non-private roles,
@@ -225,9 +228,9 @@ The code is one package, `src/tabularium/`; an installation's agents and records
 | `models/` | Provider routing, prompt-cached Anthropic/OpenAI/Gemini API & subscription routes, usage accounting |
 | `tools/` | First-class `mcp_client` (`[mcp_servers.<name>]`), web search, page reading, AST `code_intel` (`code_outline`, `code_references`), SEC filings, desktop, spreadsheets, video, knowledge archive |
 | `memory/` | The memory file, hybrid `FTS5` + bilingual + `float32` RRF recall (`semantic_index`), bi-temporal `work_facts`, weekly exam, consolidation |
-| `learning/` | Lessons, `checks/*.py` and `scripts/*.py` validators/helpers, trials, benchmark cases, corrections, specialist & disprover reviews |
-| `delegation/` | Briefs as contracts, in-process & CLI audited delegation (`steer`, `resume`, `inputs_from`), research and work clients |
-| `ops/` | Supervisor, release gate, retention, the operations snapshot, scorecards, the control commands |
+| `learning/` | Layer registry (`layers`), lessons, `checks/*.py` & `scripts/*.py`, offline episode & step-prefix `replay`, specificity-screened `trials`, gated self-code specs (`code_changes`), weekly `pruning`, benchmarks, corrections |
+| `delegation/` | Briefs as contracts, gated brief observations vs approved lessons, in-process & CLI audited delegation (`steer`, `resume`, `inputs_from`), research and work clients |
+| `ops/` | Supervisor, release gate with preserved LKG snapshots & `tabularium release rollback`, 24h local-fault probation `watchdog`, retention, scorecards, control commands |
 | `dashboard/` | The local web server with SSE `/api/stream`, its static page and the Android wrapper; it never commands an agent |
 | `agents/` | `build()` and the four role modules: coordinator, librarian, engineer, private |
 | `templates/` | What `tabularium init` writes: `SKILL.md`, `memory.md`, `agent.toml`, `routing.json`, `.env`, `POLICY.md` |
@@ -253,6 +256,8 @@ tabularium eval coordinator --k 3                                  # three passe
 tabularium eval coordinator --bench --k 3                          # 56-case full benchmark (50 Tabularium-Bench + 6 baseline)
 tabularium eval coordinator --bench --k 3 --ablate no-citation-gate # controlled causal ablation arm
 tabularium eval coordinator --matrix                               # Markdown ablation scoreboard with 95% bootstrap CIs
+tabularium replay extract coordinator                              # extract historical episodes into content-addressed store
+tabularium replay report coordinator                               # latest offline replay & divergence summary
 ```
 
 Results are written to `<home>/<agent>/evals/<timestamp>.json`, one file per run, with every requirement's verdict,
@@ -271,7 +276,7 @@ To cite the software, see `CITATION.cff`.
 
 ## Status
 
-Version 0.8. It runs daily, and it is not yet a drop-in product:
+Version 0.9. It runs daily, and it is not yet a drop-in product:
 
 - Cross-platform core, Windows desktop optional. The engine, supervisor, local browser mode (`127.0.0.1:8220`),
   `/openai connect` ChatGPT Plus/Pro OAuth sign-in (`POSIX0600:` on Linux/macOS, DPAPI on Windows), MCP client bridge,

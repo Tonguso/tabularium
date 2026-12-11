@@ -65,9 +65,12 @@ def guesses_refusal(guesses, verdict):
             + '; '.join(str(g)[:140] for g in real))
 
 
-def load_card(agent):
+def load_card(agent, cards_dir=None):
     """What the delegate can do: writable paths, tools, sources, limits. {} when no card exists."""
-    path = CARDS / f'{agent}.json'
+    from tabularium.learning.trials import overridden
+    base = Path(cards_dir) if cards_dir is not None else CARDS
+    raw_path = base / f'{agent}.json'
+    path = Path(overridden(raw_path) or raw_path)
     try:
         return json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -105,41 +108,78 @@ def path_refusal(agent, card, output_path='', *texts):
 # must make that call, not delegate by reflex. So the call is written down and priced.
 
 
-def append_lesson(request_id, agent, lesson, items_unmet, briefs_dir=None):
-    """Counter-examples accumulate where the coordinator reads before writing the next brief (deduplicated by request_id)."""
+def append_lesson(request_id, agent, lesson, items_unmet, briefs_dir=None, *, agent_root=None, chat=None, task_id=None):
+    """Record an unreviewed brief observation in `observations.md` (not read into future briefs) and enter a candidate lesson."""
     base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
     base.mkdir(parents=True, exist_ok=True)
-    path = base / 'lessons.md'
-    header = '# Brief lessons (written by ' + roster.called('coordinator') + ' at acceptance when a critical item was not met)\n\n'
-    new_line = f"- {time.strftime('%Y-%m-%d')} {agent} {request_id} (unmet items {items_unmet}): {' '.join(str(lesson).split())}"
+    path = base / 'observations.md'
+    header = '# Brief observations (recorded by ' + roster.called('coordinator') + ' at acceptance; promote approved rules to lessons.md via lesson trial)\n\n'
+    clean_lesson = ' '.join(str(lesson).split())
+    new_line = f"- {time.strftime('%Y-%m-%d')} {agent} {request_id} (unmet items {items_unmet}): {clean_lesson}"
     if not path.exists():
         path.write_text(header + new_line + '\n', encoding='utf-8')
-        return path
-    existing = path.read_text(encoding='utf-8').splitlines()
-    kept = []
-    replaced = False
-    needle = f" {request_id} "
-    for line in existing:
-        if line.startswith('- ') and needle in line:
-            if not replaced:
-                kept.append(new_line)
-                replaced = True
-        else:
-            kept.append(line)
-    if not replaced:
-        kept.append(new_line)
-    path.write_text('\n'.join(kept).rstrip('\n') + '\n', encoding='utf-8')
+    else:
+        existing = path.read_text(encoding='utf-8').splitlines()
+        kept = []
+        replaced = False
+        needle = f" {request_id} "
+        for line in existing:
+            if line.startswith('- ') and needle in line:
+                if not replaced:
+                    kept.append(new_line)
+                    replaced = True
+            else:
+                kept.append(line)
+        if not replaced:
+            kept.append(new_line)
+        path.write_text('\n'.join(kept).rstrip('\n') + '\n', encoding='utf-8')
+
+    resolved_root = Path(agent_root).resolve() if agent_root is not None else None
+    if resolved_root is None and len(base.resolve().parents) >= 4 and base.resolve().parts[-4:-1] == ('skills', 'work-delegation', 'references'):
+        cand_root = base.resolve().parents[3]
+        if (cand_root / 'task_state').is_dir():
+            resolved_root = cand_root
+    if resolved_root is not None:
+        from tabularium.channels.owner_telegram import OWNER_CHAT_ID
+        from tabularium.learning import learning
+        resolved_chat = OWNER_CHAT_ID if chat is None else chat
+        source = f"task:{int(task_id)}" if task_id is not None else str(request_id)
+        try:
+            learning.propose(
+                resolved_root,
+                resolved_chat,
+                f"Delegation brief observation ({agent}, {request_id}, unmet {items_unmet}): {clean_lesson}",
+                source,
+                "other",
+            )
+        except Exception:
+            pass
     return path
+
+
+def pending_lesson_migration(briefs_dir=None) -> list[dict]:
+    """List existing unmigrated lines in `lessons.md` so the owner can choose keep-as-guidance vs move-to-observations."""
+    base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
+    path = base / 'lessons.md'
+    if not path.is_file():
+        return []
+    return [
+        {"index": idx, "line": line}
+        for idx, line in enumerate(path.read_text(encoding='utf-8', errors='replace').splitlines())
+        if line.startswith('- ')
+    ]
 
 
 def retrieve_brief_guidance(agent: str, task_type: str, query: str, briefs_dir=None) -> str:
     """Contrastive retrieval (ExpeL-style): 1 closest accepted brief exemplar + up to 2 matching failure lessons."""
+    from tabularium.learning.trials import overridden
     from tabularium.memory.fts_index import rank_documents
     base = Path(briefs_dir) if briefs_dir is not None else BRIEFS
     search_q = f"{agent} {task_type} {query}".strip()
     blocks = []
 
-    lessons_path = base / 'lessons.md'
+    raw_lessons = base / 'lessons.md'
+    lessons_path = Path(overridden(raw_lessons) or raw_lessons)
     if lessons_path.is_file():
         l_docs = []
         for idx, line in enumerate(lessons_path.read_text(encoding='utf-8', errors='replace').splitlines()):
@@ -154,8 +194,9 @@ def retrieve_brief_guidance(agent: str, task_type: str, query: str, briefs_dir=N
     if acc_dir.is_dir():
         a_docs = []
         for p in sorted(acc_dir.glob('*.md'))[-60:]:
+            target_p = Path(overridden(p) or p)
             try:
-                txt = p.read_text(encoding='utf-8', errors='replace')
+                txt = target_p.read_text(encoding='utf-8', errors='replace')
             except OSError:
                 continue
             if f"agent: {agent}" in txt:

@@ -5,9 +5,13 @@ can disable one named mechanism at a time via `from_ablations(...)` (or `TABULAR
 so each design principle in the white paper can be measured by controlled causal ablation with
 paired bootstrap confidence intervals, with zero scattered ad-hoc environment checks.
 """
+from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 import os
 import random
+import threading
+
+_THREAD_POLICY = threading.local()
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,7 @@ class RuntimePolicy:
     verify_external_egress: bool = True
     pin_contract: bool = True
     hybrid_recall: bool = True
+    lesson_hints: bool = True
 
 
 ABLATIONS: dict[str, str] = {
@@ -33,6 +38,7 @@ ABLATIONS: dict[str, str] = {
     "no-egress-gate": "verify_external_egress",
     "no-contract-pin": "pin_contract",
     "no-hybrid-recall": "hybrid_recall",
+    "no-lesson-hints": "lesson_hints",
 }
 
 
@@ -48,11 +54,25 @@ def from_ablations(names) -> RuntimePolicy:
     return replace(RuntimePolicy(), **overrides) if overrides else RuntimePolicy()
 
 
+@contextmanager
+def ablation_scope(names):
+    """Thread-safe in-process `RuntimePolicy` override without mutating global `os.environ`."""
+    prev = getattr(_THREAD_POLICY, "policy", None)
+    _THREAD_POLICY.policy = from_ablations(names)
+    try:
+        yield _THREAD_POLICY.policy
+    finally:
+        _THREAD_POLICY.policy = prev
+
+
 def current(agent=None) -> RuntimePolicy:
     if agent is not None:
         explicit = getattr(agent, "policy", None)
         if isinstance(explicit, RuntimePolicy):
             return explicit
+    scoped = getattr(_THREAD_POLICY, "policy", None)
+    if isinstance(scoped, RuntimePolicy):
+        return scoped
     raw = os.environ.get("TABULARIUM_ABLATE", "").strip()
     return from_ablations(raw) if raw else RuntimePolicy()
 

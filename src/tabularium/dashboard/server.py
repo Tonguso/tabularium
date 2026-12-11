@@ -104,14 +104,23 @@ def task_store(name):
         return store
 
 
-def settle_skill_edit(agent_root, store, key, verdict, note=''):
-    from tabularium.learning import learning
+def settle_skill_edit(agent_root, store, key, verdict, note='', prefix=''):
+    from tabularium.learning import layers, learning
     from tabularium.memory.conversation_recall import ConversationRecall
     from tabularium.records.outbox import Outbox
     if not isinstance(key, str) or not re.match(r'^lesson-\w+$', key) or verdict not in learning.VERDICTS:
         raise ValueError('Invalid skill edit verdict')
+    chosen_prefix = prefix if prefix in ('Skill edit', 'Harness edit', 'Harness release') else ''
+    if not chosen_prefix:
+        try:
+            rec = learning.read(agent_root, OWNER_CHAT_ID, key)
+            prop = rec.get('proposal') or {}
+            layer = prop.get('layer') or (layers.infer_layer(agent_root, prop['method_path']) if prop.get('method_path') else 'skill')
+            chosen_prefix = 'Harness release' if prop.get('release_ready') else ('Skill edit' if layer in ('skill', 'identity_ledger') else 'Harness edit')
+        except Exception:
+            chosen_prefix = 'Skill edit'
     extra = (note or '').strip()
-    text = f'Skill edit {key}: {verdict}.' + (f'\n{extra}' if extra else '')
+    text = f'{chosen_prefix} {key}: {verdict}.' + (f'\n{extra}' if extra else '')
     if len(text) > 4000:
         raise ValueError('Note exceeds 4000 characters')
     msg_id = ConversationRecall(agent_root).note(OWNER_CHAT_ID, text, 'dashboard')
@@ -249,6 +258,16 @@ def state():
             agent['reviews']=dockets.reviews(ROOT/name,OWNER_CHAT_ID,task_store(name)) if roster.role(name).learns else []
         except Exception as exc:
             agent['reviews']=[]; agent['errors'].append('Docket register unreadable: '+str(exc)[:120])
+        try:
+            from tabularium.learning import replay as _replay
+            agent['replay']=_replay.latest_summary(ROOT/name)
+        except Exception:
+            agent['replay']=None
+        try:
+            from tabularium.learning import pruning as _pruning
+            agent['retirement_candidates']=_pruning.retirement_candidates(ROOT/name,OWNER_CHAT_ID) if roster.role(name).learns else []
+        except Exception:
+            agent['retirement_candidates']=[]
         # Questions and parked actions are asked in the chat and answered there (the owner, 2026-11-13: the to-do list is
         # for fundamental changes); the "Waiting on you" page carries skill edits only.
         # Foreground usage today (local day): what one message costs on average, so compaction is measurable.

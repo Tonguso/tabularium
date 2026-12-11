@@ -388,12 +388,47 @@ def release_step(children, job, submit):
             request['message'] = '; '.join(pending) or 'Waiting for fresh processes on the tested version'
             if release_complete(request, live_status(ROOT)['agents'], release.LOADED):
                 request.update(status='complete', message='Every component is healthy on the tested version')
+                try:
+                    wd = _load_watchdog(ROOT)
+                    lkg = release.read_lkg(ROOT)
+                    lesson_key = request.get('lesson_key')
+                    if not lesson_key and release.REPO is not None and lkg.get('commit'):
+                        _, l_commits = release.inspect_commits_since_lkg(release.REPO, lkg['commit'], request['tested']['commit'])
+                        if l_commits:
+                            lesson_key = l_commits[0]['lesson_key']
+                    if lesson_key and lkg.get('commit'):
+                        wd.start_probation(ROOT, lesson_key=lesson_key, release_target=request['tested'], lkg_target=lkg)
+                    elif not request.get('watchdog_rollback'):
+                        release.record_lkg(ROOT, request['tested'])
+                except Exception as exc:
+                    print(f"[supervisor] probation/lkg update failed: {type(exc).__name__}: {exc}")
         request['updated'] = time.time()
     except Exception as exc:
         request.update(status='failed', message=str(exc), updated=time.time())
         job = None
     atomic_json(path, request)
     return job
+
+
+def _load_watchdog(root: Path):
+    """Load `watchdog` from the preserved LKG snapshot when available so lesson releases cannot alter watchdog logic."""
+    import importlib.util
+
+    lkg = release.read_lkg(root)
+    lkg_commit = lkg.get("commit") or ""
+    if lkg_commit:
+        snap_file = Path(root) / release.SNAPSHOTS / lkg_commit / "src" / "tabularium" / "ops" / "watchdog.py"
+        if snap_file.is_file():
+            try:
+                spec = importlib.util.spec_from_file_location("tabularium_lkg_watchdog", snap_file)
+                if spec and spec.loader:
+                    mod = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(mod)
+                    return mod
+            except Exception:
+                pass
+    from tabularium.ops import watchdog
+    return watchdog
 
 
 def scheduler_owns_start():
@@ -509,6 +544,16 @@ def main():
             # The weekly memory exam is shown on the dashboard with its questions; it is not sent to Telegram
             # (the owner, 2026-10-24: [quote removed]).
         write_state(children, paused)
+        if not paused:
+            try:
+                wd = _load_watchdog(ROOT)
+                live_agents = live_status(ROOT, now=now)['agents']
+                for ch in children:
+                    if ch.name in live_agents:
+                        live_agents[ch.name]['crashes'] = list(ch.exits)
+                wd.step(ROOT, live_view=live_agents, now=now, notify_fn=notify_owner)
+            except Exception as exc:
+                print(f"[supervisor] watchdog step error: {type(exc).__name__}: {exc}")
         if not paused and requested.get('status') == 'draining' and not release.same_source(requested.get('tested'), release.LOADED):
             tester.shutdown(wait=True)
             handoff_supervisor(lock)

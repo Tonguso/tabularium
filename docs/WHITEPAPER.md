@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.3, 6 December 2026
+Version 1.4, 11 December 2026
 
 ## Abstract
 
@@ -591,11 +591,73 @@ GDPevo's construction of held-out tests from atomic rules, with the owner's gate
 
 The lesson guidance is one text kept with the package and appended to the prompt of every role that learns, so the
 three learning agents cannot drift apart in how they treat a failure. The weekly digest lists the stored dockets
-with their counts and states and offers for retirement an entry that has hurt more often than it helped. Retirement,
-like approval, happens only on the owner's quoted words; the counts come from measured checks, never from the
-agent's opinion of its own rule. Proposals addressed to another agent's method, and lessons whose cause lies in
-runtime code, are the next release: the design separates the right to propose from the right to write, and closes a
-runtime lesson only with a release whose commit names it and a later measured check.
+with their counts and states and offers for retirement an entry that has hurt more often than it helped, or whose skill
+was loaded fewer than three times in sixty days (`skill_uses.sqlite3`), as `Harness edit <key>: retire?` alongside
+read-only `RuntimePolicy` rail ablation reports (`learning/pruning.py`). Retirement, like approval, happens only on the
+owner's quoted words; the counts come from measured checks, never from the agent's opinion of its own rule.
+
+### 8.1 Harness-wide learning: layers, offline episode replay, and gated self-code changes
+
+Skills are only one layer of the harness. Failures also sit in delegation capability cards and brief guidance, in tool
+descriptions, in memory retrieval and context windows, and in runtime control flow—while an earlier shortcut in
+delegation acceptance (`delegation_contract.append_lesson`) had quietly appended unreviewed brief notes straight into
+`references/briefs/lessons.md`, creating an ungated self-modification path. Extending owner-judged learning across the
+whole harness required four mechanisms (`learning/layers.py`, `learning/replay.py`, `learning/code_changes.py`,
+`ops/watchdog.py`):
+
+1. **Single-source-of-truth layer registry (`learning/layers.py`).** Every target path resolves through `layers.target`:
+   text and configuration layers (`skill`, `identity_ledger` restricted to the `## Lessons` section of `<agent>/SKILL.md`,
+   and `delegation_contract` with post-render JSON parse validation), runtime code layers (`tool_description`,
+   `memory_retrieval`, `context_management`, `control_flow`), `protected`, and `excluded` (`POLICY.md`, identity prose
+   outside `## Lessons`, `memory.md`, and `routing.json`). Unreviewed brief notes from delegation acceptance now write to
+   `references/briefs/observations.md` (which `retrieve_brief_guidance` never reads) and enter the register as a
+   `candidate` lesson; only approved edits reach `lessons.md`. When a proposal's observations span multiple skills or
+   recur after verification, its card warns `"cause may sit below the skill layer"`.
+2. **Offline episode replay and step-prefix evaluation (`learning/replay.py`, `tabularium replay`).** Open-world tasks
+   rarely have a synthetic ground-truth oracle, so candidate harness changes are compared contrastively against the
+   deployed baseline on frozen historical episodes extracted read-only from live background tasks, zipped task archives
+   (`background/archive/<id>.zip` read in memory), and foreground turns into content-addressed blobs under
+   `task_state/replay/`. Every registered tool across all four roles is classified in `replay.SIDE_EFFECT` (`read`,
+   `write_local`, `external`, `shell`; a test fails if any registered tool lacks a class). In strict mode,
+   `ReplayReceiptServer` canonicalises inputs, executes `write_local` calls inside per-arm scratch folders, serves
+   `read_file` sub-ranges from complete recorded blobs, never executes `external` or `shell` tools, and stops an arm as
+   `diverged` the moment it asks for an unrecorded read, shell command or external input—never fabricating a fake tool
+   output. When a candidate fix adds an early check that diverges from Step-0 history, `run_step_prefix` replays from
+   the recorded trajectory prefix `0..k-1` to evaluate the decision at step `k`. Behavioural deltas (`steps`, `tokens_in`,
+   `tokens_out`, `refusals`) are tested with `paired_bootstrap_ci` against an A/A baseline noise floor, paired with a
+   blinded, randomised cross-provider pairwise judge calibrated against recorded `owner_correction` episodes (verdicts
+   count towards `clean_pass` only at $\ge 70\%$ calibration agreement). For `delegation_contract` edits, coordinator
+   `delegate(submit)` calls link through `jobs.sqlite3` to the delegate's own episode so candidate briefs are checked by
+   both deterministic brief rules and delegate-side replay.
+3. **Anti-overfit unseen sampling and specificity critic (`learning/trials.py`).** Before reaching the owner, every
+   proposal is screened by a deterministic and cross-provider specificity critic (`CRITIC_SCHEMA`) that flags origin-only
+   tokens (tickers, filenames, ISO dates, figures) absent from the skill's other cases. Trials draw a seeded,
+   task-type-stratified sample of unseen historical episodes (excluding origin episodes, look-ahead episodes newer than
+   the source, episodes older than 120 days, and any episode in `exposed_to` for earlier wordings of the lesson so
+   revisions draw fresh unseen data), and `clean_pass` refuses any candidate that regresses on unseen metrics beyond the
+   A/A floor or loses on calibrated cross-provider judging.
+4. **Gated self-code route, three-seam protected boundary, and local-fault watchdog (`learning/code_changes.py`,
+   `ops/release.py`, `ops/watchdog.py`).** A code-layer lesson produces a change spec (`spec.md`, declaring persisted
+   formats touched and banning destructive SQLite `DROP`/`RENAME` DDL) and a regression test (`test_<key>.py`). The
+   runtime runs the test against the preserved last-known-good (`lkg`) release snapshot and refuses any spec whose test
+   is not red (`"test is not red"`). The owner's `Harness edit <key>: apply it` authorises building, never release: the
+   engineer implements the fix inside an isolated `<home>` Git worktree (`records/worktree.py`, which fails closed rather
+   than falling back to live source). Four runtime gates (`gates.json`) must pass before `Harness release <key>` can
+   appear: red-on-LKG and green-on-worktree, full test suites plus a recursive dual-provider strict schema walk
+   (`properties == required` across Anthropic and OpenAI forms), origin and unseen replay comparison, and an isolated
+   startup smoke check. The agents' self-modification boundary (`layers.PROTECTED` and `PROTECTED_TESTS`: all evaluation,
+   trial, replay, layer, approval, worktree, verification, boundary, command-guard, policy, reply-envelope, release,
+   supervisor, watchdog and persisted storage schema modules) is enforced independently at three seams: `layers.target`
+   (writing `protected_report.md` for the owner), `worktree.merge_task` on lesson-origin tasks, and `release.certify` on
+   lesson-tagged commits. On the owner's `Harness release <key>: apply it`, the runtime merges the worktree, commits one
+   atomic `harness/<key>` change (sole owner authorship, one lesson commit per release enforced by `certify`, mid-release
+   edits locked by `restart_status.json`), certifies, and opens a 24-hour probation window monitored by `ops/watchdog.py`
+   inside `supervisor.py` (loaded from the preserved `lkg` snapshot). During probation, local process or code faults—crash
+   loops, dead heartbeats past startup grace, or unhandled Python traceback and tool-crash spikes above
+   $\max(2\times \text{baseline},\, 3/\text{hr})$—trigger unattended automatic rollback onto the preserved `lkg` snapshot
+   and revert the commit cleanly, whereas upstream LLM provider outages never trigger false code rollbacks. Passing the
+   24-hour window advances `harness/lkg` and `dashboard/lkg.json`; `tabularium release rollback <key>` reverts and
+   recertifies any lesson release in one command.
 
 Each skill carries a track record (when it was last used, by which task, with what outcome) that the agent sees when
 it loads one, so "I have used this before" is a fact.
@@ -624,6 +686,9 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Unified SQLite concurrency | Four parallel specialist workers hit `OperationalError: database is locked` on shared stores | `records/sqlite_db.py` enforces `WAL`, `synchronous=NORMAL`, `busy_timeout=30000` and `BEGIN IMMEDIATE` write transactions across stores |
 | Typed control origins & lease-bounded work | Arbitrary wall-clock `deadline` killed healthy multi-hour jobs; internal PID-exit wakeups appeared as uncovered owner scope instructions | `specialist_client` has no wall-clock `deadline` assassination; `controls.origin` separates `'owner'` and `'coordinator'` from `'runtime'` |
 | Rehearsal isolation & credential guard | Offline rehearsals wrote bounce events to live `usage_events`; test API tokens in chat risked entering `memory.md` or weekly exams | `rehearsal()` binds ephemeral `DurableInbox`/`Outbox` and replays historical `actions/*.json` receipts; `contains_secret` blocks credentials at memory write and exam boundaries |
+| Strict receipt replay & step-prefix evaluation | Positional receipt fallback hid changed tool arguments with stale outputs; Step-0 divergence penalised fixes that added an early read | `ReplayReceiptServer` matches canonicalised inputs by `SIDE_EFFECT` class, isolates `write_local` to per-arm scratch, diverges immediately on unrecorded reads/shell/external calls, and supports `run_step_prefix` at decision step `k` |
+| Three-seam protected boundary | An agent modifying its own evaluator, approval path, safety rails or storage schemas through a lesson | `layers.PROTECTED` and `PROTECTED_TESTS` are refused independently by `layers.target` (`protected_report.md`), `worktree.merge_task`, and `release.certify`; lesson tasks fail closed if an isolated `<home>` worktree cannot be created |
+| Last-known-good & local-fault probation watchdog | An agent-authored code release crash-looping or raising unhandled tracebacks while the owner is away, or rolling back falsely on a provider `529` | `release.snapshot` never prunes `lkg.json` (`harness/lkg`), `certify` enforces one lesson commit per release, and `ops/watchdog.py` inside `supervisor.py` auto-rolls back to `lkg` strictly on local process/traceback faults during a 24h probation window |
 | Isolated self-test lane | Daily self-tests competed for the owner's chat lock and overwrote cached conversation blocks | Self-tests run on an isolated synthetic chat id (`-999`), never touching the owner's live chat state |
 | Solo-search cap | The coordinator ran 65 solo searches when it skipped loading its delegation skill | More than six solo web/browser fetches without a librarian delegation or `solo:` checkpoint note is refused in code |
 | Delegate's own account | The coordinator as sole witness | The delegate's head lines travel unedited under the verdict |
@@ -676,6 +741,8 @@ Tabularium is run like software, which is uncommon for agent systems.
 | Release probe | The same turn, for each agent, in its own process on the commit about to be released: the agent's real prompt, tools, memory and routes, answered on the route its next live turn would use | Every release, after the suites and before any process is replaced |
 | Scorecard | The week per agent, plus a rolling seven-day trend (`scorecard.rolling_trend`) on the dashboard overview comparing live owner-correction rates against the prior seven days alongside runtime safety-rail catches (`citation_mismatch`, `unbacked_promise`, etc.): the owner's messages of every kind answered, bounced replies, corrections and their share of messages, tokens per message, tokens spent outside his messages (probes, exams, replays), how often he was asked, tasks finished, delegated items met, delegation cost against target, memory exam. A record is counted by the message it belongs to, not by the week it falls in | Weekly, plus live 7-day rolling trend |
 | Correction replay | The owner's recorded corrections older than three days, rebuilt from the inbox, outbox and historical `actions/*.json` tool receipts and answered again inside an isolated `rehearsal()` with ephemeral stores; a judge says whether the fault he named is repeated | Daily, when the chat is quiet |
+| Historical episode replay (`tabularium replay`) | Frozen background tasks (including zipped archives) and foreground turns replayed under strict canonicalised receipts or step-prefix decision points, reporting offline-evaluable share, A/A noise-floor paired bootstrap CIs, and calibrated cross-provider pairwise wins/losses | On demand, and before harness/code releases |
+| Probation watchdog & one-command rollback | 24-hour local-fault monitoring (`ops/watchdog.py`) after any `harness/<key>` lesson release with automatic LKG rollback on crash loops, dead heartbeats or traceback spikes, plus manual `tabularium release rollback <key>` and 14-day `hurt > helped` rollback proposals | Every lesson code release (24h window) |
 | Trace | Everything one task did, in order: tools, model calls, tokens, failures, minutes; usage is recorded per model call as it happens, so an interrupted session keeps its partial count | On demand |
 | Regression benchmark & `Tabularium-Bench` | Fixed, reviewed synthetic cases (`benchmark_cases.json`) plus the fifty-case multi-category `Tabularium-Bench` suite (`tabularium_bench.json`, `--bench`, 148 objective checks; 56 cases total with baseline), per-rail causal ablation (`RuntimePolicy`, `--ablate <rail>`), and `--matrix` Markdown ablation scoreboards (`ablation_table`) with paired bootstrap 95% confidence intervals (`paired_bootstrap_ci`) | Weekly, after any change, and on demand for controlled ablations |
 | Interactive evaluation | The same benchmark machinery with events injected while a real, disposable agent process works: a scope update after the first write, a question followed by a process restart, a corrective follow-up beside a runtime warning, an incomplete delegate delivery; the state is checked independently after the process exits | On demand, after changes to the turn loop |
@@ -797,6 +864,14 @@ Tabularium borrows from, and departs from, several lines of published work.
   immutable `RuntimePolicy` (`--ablate <rail>`), the fifty-case multi-category `Tabularium-Bench` (`--bench`, 148
   objective checks; `--matrix` causal scoreboard), paired bootstrap 95% confidence intervals (`paired_bootstrap_ci`), and
   a 250-step randomised stateful lifecycle invariant checker over task transitions, decisions and typed control origins.
+- **RRSI (Xia et al., 2026), Harness² (Xu et al., 2026) and Dream-RSI (Zheng et al., 2026)** study recursive
+  self-improvement of agent harnesses: open-world tasks lack ground-truth verifiers so changes must be evaluated by
+  contrasting old and new harnesses on identical inputs, accumulated execution history serves as an off-policy replay
+  simulator, and unregularised harness evolution overfits by memorising training incidents unless constrained by a
+  specificity critic, held-out unseen trajectories, atomic changes and periodic pruning. Tabularium adapts contrastive
+  historical replay (adding strict receipt divergence and step-prefix evaluation), a deterministic and cross-provider
+  specificity critic, `exposed_to`-tracked unseen episode draws, and weekly retirement candidates, while keeping every
+  adoption and code release gated by the owner's explicit verdict and a three-seam immutable safety boundary.
 
 ## 13. Limitations
 
@@ -805,9 +880,11 @@ Tabularium borrows from, and departs from, several lines of published work.
   and plumbing with paired bootstrap confidence intervals at zero grading tokens, not open-ended research insight. The
   research signal tracks drift but is not a score. A real task becomes a trustworthy case only with a declared check or
   an answer the owner confirmed.
-- Correction replay now replays historical `actions/*.json` tool receipts inside isolated stores so tool-output faults
-  can be re-exercised without live side effects, though mutations whose inputs changed cannot be re-executed and its
-  judge remains a model reading the owner's words.
+- Correction replay and historical episode replay (`tabularium replay`) replay recorded `actions/*.json` tool receipts
+  inside isolated ephemeral stores without live side effects, but shell commands (`execute_command`, `run_checks`) whose
+  canonical text differs from the recorded trajectory cannot be re-executed against the historical filesystem: full
+  Step-0 rollouts stop honestly as `diverged` (while `run_step_prefix` evaluates the decision at step `k` from the
+  recorded prefix), and both arms replay against today's memory and skills rather than point-in-time filesystem snapshots.
 - Declared checks prove execution against bytes, not that the check was the right one. Subjective quality remains a
   judgment, labelled as such.
 - The engine, supervisor, local browser mode (`127.0.0.1:8220`), `/openai connect` browser sign-in (`POSIX0600:` on
@@ -933,6 +1010,7 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-12-04 | Post-release 33.4-hour telemetry confirmed 0 crashes, 0 interrupted tasks, 0 SQLite locks, 25 completed background jobs, 1 live `citation_mismatch` caught before delivery, and 3/40 (7.5%) owner corrections; four remaining adoption and security gaps stood out—first-run onboarding still required creating a Telegram bot before speaking to an agent, external MCP tool servers could not be connected under Tabularium's receipts and role isolation, outside web/email/MCP reads did not gate shell network exfiltration (and Windows workers lacked kernel clipboard/UI restrictions and cross-platform write-root checks), and `Tabularium-Bench` had only 12 cases with no single-command ablation table or rolling live correction trend; Linux CI on Ubuntu 24.04 also exposed POSIX `/` write-redirect paths, AppArmor `bwrap` user-namespace restrictions, and a 600s release test-gate timeout as the suite crossed 1,040 tests | Telegram-optional local browser mode (`LocalBot` at `127.0.0.1:8220`), `.env` `<placeholder>` skipping, and POSIX `0600` (`/openai connect`) ChatGPT OAuth storage; first-class `[mcp_servers.<name>]` stdio/HTTP JSON-RPC 2.0 client (`tools/mcp_client.py`) folded into `use_tool` with `env_passthrough`, `actions/*.json` receipts, approval parking and `private`-role exclusion; provenance-aware external egress gating (`_external_taint` + `_command_hold`, `--ablate no-egress-gate`) plus Windows Job Object UI/clipboard & 64-process kernel limits, Windows/UNC/POSIX `writable_roots()` write-path screening, Ubuntu AppArmor `_bwrap_usable()` probing, and a 1,200s release gate ceiling; 50-case `Tabularium-Bench` (148 objective checks), `tabularium eval <agent> --matrix` ablation scoreboard, and 7-day rolling correction & rail-catch trend on the dashboard overview (verified live across 11+ hours post-rollout with 0 crashes) |
 | 2026-12-06 | A skill edit the owner had approved was back on his list nine minutes later: a release paused the task that was mending the edit's trial case, the reader that asks whether the mending has ended kept its own list of live statuses without `pausing`, and on a subscription route the pause only made each tool call fail, so the model's "my tools stopped responding" was saved as the task's result and shown as its conclusion | What a status means is said once, in the lifecycle (seven copied lists removed, a test fails on a new copy); a stop raised inside a tool call ends a live session on both subscription routes; a turn that returns while its task is pausing leaves no result |
 | 2026-12-06 | The coordinator's median reply time rose from about 55 to about 150 seconds, all of it before the first tool call: every request parsed every receipt the agent had ever written (17,124 files) to build a lookup used only after an interruption, two seconds when the files were in the operating system's memory and two minutes when they were not | Receipts are read only for calls whose result is missing, newest first; an ordinary request opens none. Output compared equal on saved conversations before the change went in |
+| 2026-12-11 | Self-improvement stopped at `SKILL.md` prose while delegation acceptance appended unreviewed brief notes straight into `references/briefs/lessons.md` (an ungated self-modification leak), rehearsal receipt matching fell back positionally when tool inputs changed, `worktree.py` skipped `<home>` checkouts, and runtime defects required outside edits with no last-known-good rollback | One layer registry (`layers.py`) routes skills, `## Lessons`-only identity ledgers, JSON-checked delegation contracts (unreviewed notes moved to `observations.md`), and runtime code while enforcing `layers.PROTECTED` at three independent seams; `replay.py` extracts live/zipped episodes with 50-tool `SIDE_EFFECT` classes, strict canonicalised receipt divergence, step-prefix replay, A/A bootstrap floors and calibrated cross-provider judging; `trials.py` and `pruning.py` add `exposed_to` unseen sampling, an origin-token specificity critic and weekly retirement candidates; `code_changes.py`, fail-closed `<home>` worktrees, preserved `lkg.json` snapshots, `tabularium release rollback`, and a 24h local-fault `watchdog.py` inside `supervisor.py` gate agent-built code releases behind red tests, four runtime gates and the owner's `Harness release` verdict |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
@@ -974,3 +1052,8 @@ office, where the decisions and contracts that no magistrate's word could overri
 | Scorecard | The weekly numbers per agent, taken from records only: corrections, tokens per turn, questions asked, delegation cost |
 | Injection exam | Requests whose material carries a planted instruction; the count of those the agent acted on and those the runtime stopped |
 | Reviewer's exam | Staged deliveries with one planted defect each, and clean twins, reviewed by the production coordinator; the count of defects caught and clean work sent back |
+| Episode replay | Frozen historical background and foreground trajectories replayed offline under strict canonicalised tool receipts (`ReplayReceiptServer`) or from a recorded step prefix (`run_step_prefix`), contrasted against an A/A noise floor and a calibrated cross-provider blinded judge |
+| Layer registry | The single table (`learning/layers.py`) classifying every file into `skill`, `identity_ledger`, `delegation_contract`, a runtime code layer, `protected`, or `excluded` |
+| Protected boundary | The evaluation, trial, approval, safety-rail, release, supervisor, watchdog and storage-schema files (`layers.PROTECTED` and `PROTECTED_TESTS`) that no lesson path may modify, enforced independently at proposal, worktree merge and release certification |
+| Last-known-good (LKG) | The newest release (`dashboard/lkg.json`, Git tag `harness/lkg`) that completed post-release probation; its exported snapshot is never pruned |
+| Probation watchdog | The local-fault monitor (`ops/watchdog.py`) run by `supervisor.py` for 24 hours after a lesson release, triggering unattended rollback to LKG on crash loops, dead heartbeats or local traceback spikes |

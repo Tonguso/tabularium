@@ -29,8 +29,8 @@ def _git(cwd: Path, *args, timeout: int = 30):
     )
 
 
-def find_git_repo(paths, home_dir: Path | None = None) -> Path | None:
-    """Return the shared Git repository root when `paths` resolve inside a non-home Git checkout."""
+def find_git_repo(paths, home_dir: Path | None = None, *, allow_home: bool = False) -> Path | None:
+    """Return the shared Git repository root when `paths` resolve inside a Git checkout (excluding `<home>` unless `allow_home`)."""
     if not paths:
         return None
     home_resolved = Path(home_dir).resolve() if home_dir else None
@@ -38,13 +38,15 @@ def find_git_repo(paths, home_dir: Path | None = None) -> Path | None:
     for raw in paths:
         p = Path(str(raw)).resolve()
         probe = p if p.is_dir() else p.parent
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
         if not probe.exists():
             continue
         res = _git(probe, "rev-parse", "--show-toplevel")
         if res.returncode != 0 or not res.stdout.strip():
             return None
         top = Path(res.stdout.strip()).resolve()
-        if home_resolved and top == home_resolved:
+        if home_resolved and top == home_resolved and not allow_home:
             return None
         if home_resolved and any(top == (home_resolved / d).resolve() for d in RUNTIME_DIRS | set(roster.agents())):
             return None
@@ -123,17 +125,32 @@ def _extract_allowed_paths(store, task_id: int) -> list[str]:
     return []
 
 
-def ensure_task_worktree(store, task_id: int, allowed_paths=None) -> dict | None:
-    """Create (or return existing) isolated detached git worktree for `task_id` when `allowed_paths` is in a Git repo."""
+def ensure_task_worktree(
+    store,
+    task_id: int,
+    allowed_paths=None,
+    *,
+    allow_home_sparse: bool = False,
+    lesson_origin: str | None = None,
+) -> dict | None:
+    """Create (or return existing) isolated detached git worktree for `task_id` when `allowed_paths` is in a Git repo.
+    Fails closed (`ValueError`) for `lesson_origin` tasks so lesson-driven code tasks never fall back to live source."""
     task_id = int(task_id)
     existing = load_info(store, task_id)
     if existing and existing.get("status") in ("active", "awaiting_owner") and Path(existing["worktree"]).is_dir():
         return existing
     if existing and existing.get("status") in ("merged", "discarded"):
         return None
+    ctx = store.task_context(task_id) if hasattr(store, "task_context") else {}
+    resolved_lesson = lesson_origin or ctx.get("lesson_origin")
+    if resolved_lesson:
+        allow_home_sparse = True
     paths = list(allowed_paths or _extract_allowed_paths(store, task_id))
-    repo = find_git_repo(paths, store.agent_dir.parent)
+    home_resolved = store.agent_dir.parent.resolve()
+    repo = find_git_repo(paths, home_resolved, allow_home=allow_home_sparse)
     if repo is None:
+        if resolved_lesson:
+            raise ValueError(f"Lesson code task {resolved_lesson} requires an isolated Git worktree; refusing live checkout fallback.")
         return None
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
     wt_dir = (store.agent_dir / "task_state" / "worktrees" / str(task_id)).resolve()
@@ -141,12 +158,17 @@ def ensure_task_worktree(store, task_id: int, allowed_paths=None) -> dict | None
         _git(repo, "worktree", "remove", "--force", str(wt_dir))
         shutil.rmtree(wt_dir, ignore_errors=True)
     wt_dir.parent.mkdir(parents=True, exist_ok=True)
+    is_home_repo = repo.resolve() == home_resolved
     add = _git(repo, "worktree", "add", "--detach", "--force", str(wt_dir), head)
     if add.returncode != 0:
+        if resolved_lesson:
+            raise ValueError(f"Could not create isolated worktree for lesson {resolved_lesson}: {add.stderr.strip()[:240]}")
         return None
-    # Carry any pre-existing uncommitted files into the isolated worktree and record their starting hashes.
+    # Carry any pre-existing uncommitted files (within checked-out sparse paths for home repo) into the isolated worktree.
     initial_state = {}
     for rel in _dirty_relpaths(repo):
+        if is_home_repo and not rel.replace("\\", "/").startswith(("src/", "tests/", "docs/")):
+            continue
         src = repo / rel
         dst = wt_dir / rel
         initial_state[rel] = _sha_or_none(src)
@@ -155,12 +177,25 @@ def ensure_task_worktree(store, task_id: int, allowed_paths=None) -> dict | None
             shutil.copy2(src, dst)
         elif dst.exists():
             dst.unlink(missing_ok=True)
+    if is_home_repo:
+        # Mirror tiny untracked suite fixtures so full `unittest discover -s tests` passes inside home worktrees too.
+        for pattern in ("*/evals/role_cases.json", "tools/roomkit/*.py", "tools/roomkit/examples/*.json"):
+            for src in repo.glob(pattern):
+                if src.is_file():
+                    rel = src.relative_to(repo).as_posix()
+                    dst = wt_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+                    initial_state[rel] = _sha_or_none(src)
     info = {
         "task_id": task_id,
         "repo": str(repo),
         "worktree": str(wt_dir),
         "base_commit": head,
         "initial_state": initial_state,
+        "allowed_paths": [str(Path(p).resolve()) for p in paths],
+        "lesson_origin": resolved_lesson,
+        "sparse_home": is_home_repo,
         "status": "active",
     }
     atomic_json(info_path(store, task_id), info)
@@ -286,7 +321,28 @@ def _base_file_bytes(repo: Path, base_commit: str, rel: str) -> bytes | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
-def merge_task(store, task_id: int) -> dict:
+def _release_locked(home_dir: Path) -> bool:
+    status_path = home_dir / "dashboard" / "restart_status.json"
+    if not status_path.is_file():
+        return False
+    try:
+        req = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return req.get("status") in ("queued", "testing", "draining")
+
+
+def _path_within_allowed(candidate: Path, allowed_paths: list[str]) -> bool:
+    cand_norm = os.path.normcase(str(candidate.resolve()))
+    for raw in allowed_paths:
+        a = Path(raw).resolve()
+        a_norm = os.path.normcase(str(a))
+        if cand_norm == a_norm or cand_norm.startswith(a_norm + os.sep):
+            return True
+    return False
+
+
+def merge_task(store, task_id: int, *, home_dir: Path | None = None) -> dict:
     """Apply verified changes from `task_id`'s isolated worktree into the live repository, then remove the worktree."""
     info = load_info(store, int(task_id))
     if not info or info.get("status") not in ("active", "awaiting_owner"):
@@ -294,6 +350,9 @@ def merge_task(store, task_id: int) -> dict:
     repo, wt = Path(info["repo"]), Path(info["worktree"])
     if not wt.is_dir():
         return {"merged": False, "files": []}
+    resolved_home = Path(home_dir).resolve() if home_dir is not None else store.agent_dir.parent.resolve()
+    if (repo.resolve() == resolved_home or info.get("lesson_origin")) and _release_locked(resolved_home):
+        raise ValueError("Cannot merge worktree while a release is in flight (locked by restart_status.json).")
     initial_state = info.get("initial_state") or {}
     base_commit = info["base_commit"]
     candidates = set(_dirty_relpaths(wt)) | set(_committed_relpaths(wt, base_commit)) | set(initial_state.keys())
@@ -341,6 +400,18 @@ def merge_task(store, task_id: int) -> dict:
             if mres.returncode != 0:
                 raise ValueError(f"Merge conflict on {rel}: concurrent overlapping edits; worktree kept at {wt}.")
             to_write[rel] = mres.stdout
+
+    ctx = store.task_context(int(task_id)) if hasattr(store, "task_context") else {}
+    lesson_origin = info.get("lesson_origin") or ctx.get("lesson_origin")
+    if lesson_origin:
+        from tabularium.learning import layers
+
+        allowed_list = list(info.get("allowed_paths") or _extract_allowed_paths(store, int(task_id)))
+        for rel in sorted(set(to_write.keys()) | set(to_delete)):
+            if layers.is_protected_path(rel, repo_root=repo) or Path(rel).name.lower() in layers.EXCLUDED_FILENAMES:
+                raise ValueError(f"Refusing lesson merge ({lesson_origin}): {rel} is in layers.PROTECTED or EXCLUDED.")
+            if allowed_list and not _path_within_allowed(repo / rel, allowed_list):
+                raise ValueError(f"Refusing lesson merge ({lesson_origin}): {rel} is outside allowed_paths.")
 
     applied = []
     for rel, data in to_write.items():

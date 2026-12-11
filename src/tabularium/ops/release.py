@@ -8,9 +8,12 @@ from tabularium.paths import PACKAGE, child_env, home as _home
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
+import time
+import uuid
 from pathlib import Path
 
 MARKER = "RELEASE.json"           # written beside the package in a snapshot: the release identity it was exported as
@@ -157,10 +160,51 @@ def archive(commit_id):
     return out.stdout
 
 
+LKG_TAG = "harness/lkg"
+LESSON_KEY_RE = re.compile(r"\b(lesson-[A-Za-z0-9_]+)\b")
+
+
+def lkg_path(root=None) -> Path:
+    return Path(root or ROOT) / "dashboard" / "lkg.json"
+
+
+def read_lkg(root=None) -> dict:
+    path = lkg_path(root)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def record_lkg(root, target: dict, *, tag: str = LKG_TAG) -> dict:
+    """Persist last-known-good release in `dashboard/lkg.json` and move Git tag `harness/lkg` to `target['commit']`."""
+    from tabularium.core.agent_runtime import atomic_json
+
+    base_root = Path(root or ROOT)
+    payload = {
+        "commit": str(target.get("commit") or ""),
+        "digest": str(target.get("digest") or ""),
+        "since": time.time(),
+        "tag": tag,
+    }
+    atomic_json(lkg_path(base_root), payload)
+    if REPO is not None and payload["commit"]:
+        subprocess.run(
+            ["git", "-C", str(REPO), "tag", "-f", tag, payload["commit"]],
+            capture_output=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    return payload
+
+
 def snapshot(target, root=None):
     """The exported package of release `target` (commit and digest), under <home>/.release/<commit>/src: what every
     component and worker runs. Exported once, from the commit, with the identity written beside the package; the
-    export of the same release is reused; snapshots beyond KEEP_SNAPSHOTS go. None without a checkout (an installed
+    export of the same release is reused; snapshots beyond KEEP_SNAPSHOTS go (never pruning the LKG snapshot). None without a checkout (an installed
     package runs itself). Until 2026-11-12 every process imported the package from the working tree, so an edit on
     disk reached running agents through their lazy imports and every new worker before any test or commit (the
     themes->dockets rename on disk broke the docket loop in every agent for two hours)."""
@@ -180,9 +224,12 @@ def snapshot(target, root=None):
     (tmp / "src" / "tabularium" / MARKER).write_text(json.dumps(target), encoding="utf-8")
     shutil.rmtree(base, ignore_errors=True)
     os.replace(tmp, base)
+    lkg_commit = read_lkg(root).get("commit") or ""
     kept = sorted((p for p in base.parent.iterdir() if p.is_dir() and not p.name.endswith(".tmp")),
                   key=lambda p: p.stat().st_mtime, reverse=True)
     for old in kept[KEEP_SNAPSHOTS:]:
+        if old.name == lkg_commit:
+            continue
         if not in_use(old):
             shutil.rmtree(old, ignore_errors=True)
     return base / "src"
@@ -218,7 +265,12 @@ def test_version(root, target):
     python = str(Path(sys.executable).with_name('python.exe')) if sys.platform == 'win32' else sys.executable
     settings = config.settings_keys(root)
     env = {k: v for k, v in child_env(REPO).items() if k not in settings}
-    env['TABULARIUM_ROSTER'] = str(REPO / 'tests' / 'roster.json')     # the suites' own cast, never this home's
+    repo_src = str((REPO / 'src').resolve())
+    if (REPO / 'src').is_dir():
+        rest_py = [p for p in env.get('PYTHONPATH', '').split(os.pathsep) if p and p != repo_src]
+        env['PYTHONPATH'] = os.pathsep.join([repo_src, *rest_py])
+    if (REPO / 'tests' / 'roster.json').is_file():
+        env['TABULARIUM_ROSTER'] = str(REPO / 'tests' / 'roster.json')     # the suites' own cast, never this home's
     for directory in suites(REPO):
         result = subprocess.run([python, '-B', '-X', 'utf8', '-m', 'unittest', 'discover', '-s', str(REPO/directory)],
                                 capture_output=True, timeout=1200, encoding='utf-8', errors='replace', env=env, cwd=str(REPO),
@@ -284,12 +336,219 @@ def prove(root, target, agents):
         raise RuntimeError('A real turn failed on this release; see logs/release-tests.log. ' + '; '.join(failed)[:600])
 
 
+def _git_lines(repo_dir: Path, *args: str) -> list[str]:
+    out = subprocess.run(
+        ["git", "-c", "core.quotepath=false", "-C", str(repo_dir), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return [line.strip() for line in out.stdout.splitlines() if line.strip()] if out.returncode == 0 else []
+
+
+def inspect_commits_since_lkg(repo_dir: Path, lkg_commit: str, target_commit: str) -> tuple[list[dict], list[dict]]:
+    """Return `(all_commits, lesson_commits)` in `lkg_commit..target_commit` (oldest first)."""
+    if not lkg_commit or not target_commit or lkg_commit == target_commit:
+        return [], []
+    anc = subprocess.run(
+        ["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", lkg_commit, target_commit],
+        capture_output=True,
+        timeout=15,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if anc.returncode != 0:
+        return [], []
+    raw_commits = list(reversed(_git_lines(repo_dir, "log", "--format=%H|%s", f"{lkg_commit}..{target_commit}")))
+    parsed: list[dict] = []
+    reverted_keys: set[str] = set()
+    for line in raw_commits:
+        sha, _, subject = line.partition("|")
+        if subject.lower().startswith("revert "):
+            m_rev = LESSON_KEY_RE.search(subject)
+            rev_key = m_rev.group(1) if m_rev else None
+            if rev_key:
+                reverted_keys.add(rev_key)
+            parsed.append({"commit": sha, "subject": subject, "lesson_key": None, "revert_of": rev_key, "files": []})
+            continue
+        tags = _git_lines(repo_dir, "tag", "--points-at", sha, "harness/lesson-*")
+        key = None
+        if tags:
+            key = tags[0].split("/", 1)[1]
+        else:
+            m = LESSON_KEY_RE.search(subject)
+            if m and subject.lower().startswith("harness "):
+                key = m.group(1)
+        files = _git_lines(repo_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", sha)
+        parsed.append({"commit": sha, "subject": subject, "lesson_key": key, "revert_of": None, "files": files})
+
+    all_commits = [
+        c for c in parsed
+        if not (c.get("lesson_key") in reverted_keys or c.get("revert_of") in reverted_keys)
+    ]
+    lesson_commits = [c for c in all_commits if c.get("lesson_key")]
+    return all_commits, lesson_commits
+
+
+def _enforce_lesson_release_rules(root, target) -> None:
+    """Enforce R3 (at most one lesson commit since LKG, unmixed) and Seam C (`layers.PROTECTED` untouched)."""
+    if REPO is None or not target or not target.get("commit"):
+        return
+    lkg = read_lkg(root)
+    if not lkg.get("commit"):
+        return
+    all_commits, lesson_commits = inspect_commits_since_lkg(REPO, lkg["commit"], target["commit"])
+    if not lesson_commits:
+        return
+    keys = [c["lesson_key"] for c in lesson_commits]
+    if len(lesson_commits) > 1:
+        raise RuntimeError(
+            f"Refusing release (R3 one-change rule): multiple lesson commits since LKG ({', '.join(keys)})."
+        )
+    if len(all_commits) > 1:
+        raise RuntimeError(
+            f"Refusing release (R3 one-change rule): lesson commit {keys[0]} is mixed with other commits since LKG."
+        )
+    from tabularium.learning import layers
+
+    for changed in lesson_commits[0]["files"]:
+        if layers.is_protected_path(changed, repo_root=REPO) or Path(changed).name.lower() in layers.EXCLUDED_FILENAMES:
+            raise RuntimeError(
+                f"Refusing release: lesson commit {keys[0]} touches PROTECTED file {changed}."
+            )
+
+
 def certify(root, target, agents):
-    """What a release shows before any process is replaced: the suites pass on its source, and each agent answers
-    one real turn on it."""
+    """What a release shows before any process is replaced: lesson safety rules hold, the suites pass on its source,
+    and each agent answers one real turn on it."""
+    _enforce_lesson_release_rules(root, target)
     tested = test_version(root, target)
     prove(root, tested, agents)
     return tested
+
+
+def _owner_git_identity(repo_dir: Path) -> tuple[str, str]:
+    from tabularium.core import roster
+
+    name = roster.owner()
+    email_lines = _git_lines(repo_dir, "config", "user.email")
+    email = email_lines[0] if email_lines else "owner@example.com"
+    return name, email
+
+
+def find_lesson_commit(repo_dir: Path, lesson_key: str) -> str | None:
+    tag_ref = f"harness/{lesson_key}"
+    tagged = _git_lines(repo_dir, "rev-list", "-n", "1", tag_ref)
+    if tagged:
+        return tagged[0]
+    matched = _git_lines(repo_dir, "log", "--grep", lesson_key, "-n", "1", "--format=%H")
+    return matched[0] if matched else None
+
+
+def rollback(
+    root,
+    lesson_key: str,
+    *,
+    agents=None,
+    coordinator_dir: Path | None = None,
+    chat: int | None = None,
+) -> dict:
+    """Revert `lesson_key`'s commit with the owner as sole author (no co-author trailers), certify, and queue restart."""
+    from tabularium.core import roster
+    from tabularium.core.agent_runtime import atomic_json
+
+    base_root = Path(root or ROOT).resolve()
+    if REPO is None:
+        raise RuntimeError("No Git checkout available for rollback.")
+    sha = find_lesson_commit(REPO, lesson_key)
+    if not sha:
+        raise ValueError(f"No commit found for lesson {lesson_key!r}.")
+
+    owner_name, owner_email = _owner_git_identity(REPO)
+    rev = subprocess.run(
+        ["git", "-C", str(REPO), "revert", "--no-commit", sha],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if rev.returncode != 0:
+        subprocess.run(
+            ["git", "-C", str(REPO), "revert", "--abort"],
+            capture_output=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        raise RuntimeError(f"git revert failed for {lesson_key}: {rev.stderr.strip()[:300]}")
+
+    msg = f"Revert {lesson_key}: rollback harness lesson change"
+    com = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(REPO),
+            "-c",
+            f"user.name={owner_name}",
+            "-c",
+            f"user.email={owner_email}",
+            "commit",
+            f"--author={owner_name} <{owner_email}>",
+            "-m",
+            msg,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if com.returncode != 0:
+        raise RuntimeError(f"git commit of revert failed for {lesson_key}: {com.stderr.strip()[:300]}")
+
+    new_target = identity(REPO)
+    agent_list = list(roster.agents()) if agents is None else list(agents)
+    tested = certify(base_root, new_target, agent_list)
+    snapshot(tested, base_root)
+    record_lkg(base_root, tested)
+    atomic_json(
+        base_root / "dashboard" / "restart_status.json",
+        {
+            "id": uuid.uuid4().hex,
+            "status": "draining",
+            "requested": time.time(),
+            "updated": time.time(),
+            "target": tested,
+            "tested": tested,
+            "components": [*roster.agents(), "dashboard"],
+            "rollback_of": lesson_key,
+        },
+    )
+    if coordinator_dir is not None and chat is not None:
+        try:
+            from tabularium.learning import learning
+
+            learning._update(coordinator_dir, chat, lesson_key, lambda d: d.update(status="rolled_back", rolled_back_at=time.time()))
+        except Exception:
+            pass
+    return {"rolled_back": True, "lesson_key": lesson_key, "reverted_commit": sha, "release": tested}
+
+
+def cli_main(home_dir: Path, argv: list[str]) -> str:
+    """CLI handler for `tabularium release rollback <lesson-key>`."""
+    if len(argv) == 2 and argv[0] == "rollback":
+        from tabularium.channels.owner_telegram import OWNER_CHAT_ID
+        from tabularium.core import roster
+
+        coord = roster.role_of("coordinator")
+        coord_dir = (Path(home_dir) / coord.name) if coord else None
+        out = rollback(home_dir, argv[1], coordinator_dir=coord_dir, chat=OWNER_CHAT_ID)
+        return f"Rolled back {out['lesson_key']} ({out['reverted_commit'][:12]}) -> {out['release']['commit'][:12]}"
+    return "usage: tabularium release rollback <lesson-key>"
 
 
 # Capture actual disk identity at first import, never a version claimed by the launcher.

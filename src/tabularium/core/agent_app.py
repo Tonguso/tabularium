@@ -389,16 +389,17 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             self._tool_scope = previous
 
     @contextmanager
-    def rehearsal(self, names, *, receipts: list[dict] | None = None):
+    def rehearsal(self, names, *, receipts: list[dict] | None = None, strict_server=None):
         """A turn run to be read, never delivered (the memory exam, the replay of a correction): only `names` exist,
         `self._inbox` and `self._outbox` bind to an ephemeral temporary store so zero bounce or usage rows pollute
-        production databases, and optional historical `receipts` answer tool calls deterministically without side effects."""
+        production databases, and optional historical `receipts` or `strict_server` answer tool calls deterministically without side effects."""
         import tempfile as _tempfile
         from tabularium.core.agent_runtime import DurableInbox
         from tabularium.records.outbox import Outbox
         prev_inbox = getattr(self, "_inbox", None)
         prev_outbox = getattr(self, "_outbox", None)
         prev_receipts = getattr(self, "_rehearsal_receipts", None)
+        prev_strict = getattr(self, "_rehearsal_strict_server", None)
         with _tempfile.TemporaryDirectory() as tmp_dir, self.tool_scope(names):
             eph_inbox = DurableInbox(tmp_dir, lambda *a: None)
             eph_outbox = Outbox(tmp_dir, lambda: None)
@@ -406,10 +407,12 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             self._outbox = eph_outbox
             self._rehearsing = True
             self._rehearsal_receipts = list(receipts) if receipts else None
+            self._rehearsal_strict_server = strict_server
             try:
                 yield
             finally:
                 self._rehearsing = False
+                self._rehearsal_strict_server = prev_strict
                 self._rehearsal_receipts = prev_receipts
                 self._inbox = prev_inbox
                 self._outbox = prev_outbox
@@ -603,6 +606,9 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         canned = scripted(self, name, inputs)                  # a trial fixture answers instead of the live tool
         if canned is not None:
             return canned
+        strict_server = getattr(self, "_rehearsal_strict_server", None)
+        if strict_server is not None and name not in ("read_memory", "skill", "use_tool"):
+            return strict_server.handle(name, inputs)
         reh_receipts = getattr(self, "_rehearsal_receipts", None)
         if reh_receipts and name not in ("read_memory", "skill"):
             for idx, rec in enumerate(reh_receipts):

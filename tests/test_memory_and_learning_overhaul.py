@@ -162,9 +162,11 @@ class MemoryAndLearningOverhaulTests(unittest.TestCase):
         bdir = self.workspace / "briefs"
         dc.append_lesson("coordinator-cal-101", "cal", "First draft of lesson.", [2], briefs_dir=bdir)
         dc.append_lesson("coordinator-cal-101", "cal", "Refined lesson: demo key returns 401 outside US.", [2, 3], briefs_dir=bdir)
-        lines = [l for l in (bdir / "lessons.md").read_text(encoding="utf-8").splitlines() if "coordinator-cal-101" in l]
+        lines = [l for l in (bdir / "observations.md").read_text(encoding="utf-8").splitlines() if "coordinator-cal-101" in l]
         self.assertEqual(len(lines), 1)
         self.assertIn("Refined lesson", lines[0])
+        # Only approved brief lessons in `lessons.md` enter future brief guidance (harness self-improvement §6.4a)
+        (bdir / "lessons.md").write_text("# Brief lessons\n\n" + lines[0] + "\n", encoding="utf-8")
 
         acc = bdir / "accepted"
         acc.mkdir(parents=True, exist_ok=True)
@@ -186,9 +188,10 @@ class MemoryAndLearningOverhaulTests(unittest.TestCase):
         con.commit()
         con.close()
 
-        skill = self.coordinator_dir / "SKILL.md"
+        skill = self.coordinator_dir / "skills" / "ops" / "SKILL.md"
+        skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(
-            '---\nname: coordinator\nmetadata:\n  version: "1.0.0"\n---\n\n'
+            '---\nname: ops\nmetadata:\n  version: "1.0.0"\n---\n\n'
             "## Portal UI\n- Click the default portal button immediately.\n\n"
             "## Quant Signals\n- Score signals by predictive forward return IC.\n",
             encoding="utf-8",

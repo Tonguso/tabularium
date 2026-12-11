@@ -8,6 +8,8 @@
     tabularium [--home PATH] supervisor             the process that owns the agents and the dashboard
     tabularium [--home PATH] status | restart [agent ...] | start | open
     tabularium [--home PATH] eval <agent> [...] | lessons [agent ...] | exam | review | corrections
+    tabularium [--home PATH] replay <extract|run|report> <agent> [run_id]
+    tabularium [--home PATH] release rollback <lesson-key>
     tabularium [--home PATH] worker <task> --agent DIR --role AGENT [--attempt ID]     (started by the task store)
 
 The home folder is --home, else TABULARIUM_HOME, else the current directory. Its .env is loaded before anything else
@@ -172,6 +174,12 @@ def main(argv=None):
         message = probe(rest)
         if message:
             sys.exit(message)
+    elif command == "replay":
+        from tabularium.learning import replay
+        print(replay.cli_main(home, rest))
+    elif command == "release":
+        from tabularium.ops import release
+        print(release.cli_main(home, rest))
     elif command in LEGACY:
         from tabularium.ops import agent_control
         agent_control.main(["start_all" if command == "start" else command] + rest)
