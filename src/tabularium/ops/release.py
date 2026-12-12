@@ -248,6 +248,42 @@ def current(root=None):
     return identity()
 
 
+ACTIVE = ("queued", "testing", "draining")
+
+
+def request(root=None) -> dict:
+    """The release record, {} when there is none or it cannot be read."""
+    try:
+        data = json.loads((Path(root or ROOT) / "dashboard" / "restart_status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def in_flight(root=None) -> bool:
+    return request(root).get("status") in ACTIVE
+
+
+def queue(root, target, **labels) -> dict:
+    """Ask for a release of `target`: the one way any release begins, whoever asks (an author, an approved lesson, a
+    rollback). The record is written as 'queued' and from there only the supervisor advances it: it tests the
+    source, drains, starts and verifies. `labels` say what the release is (lesson_key, rollback_of). A second
+    request for the release already in flight returns that one; any other is refused until it ends."""
+    from tabularium.core import roster
+    from tabularium.core.agent_runtime import atomic_json
+
+    base = Path(root or ROOT)
+    prior = request(base)
+    if prior.get("target") and prior.get("status") in ACTIVE:
+        if prior["target"] == target:
+            return prior
+        raise RuntimeError("A release is already active; finish it before requesting another")
+    record = {"id": uuid.uuid4().hex, "agent": "all", "status": "queued", "target": target,
+              "components": [*roster.agents(), "dashboard"], "updated": time.time(), **labels}
+    atomic_json(base / "dashboard" / "restart_status.json", record)
+    return record
+
+
 def same_source(a, b):
     return bool(a and b and a.get('digest') and a.get('digest') == b.get('digest'))
 
@@ -393,31 +429,24 @@ def inspect_commits_since_lkg(repo_dir: Path, lkg_commit: str, target_commit: st
 
 
 def _enforce_lesson_release_rules(root, target) -> None:
-    """Enforce R3 (at most one lesson commit since LKG, unmixed) and Seam C (`layers.PROTECTED` untouched)."""
+    """One lesson change is on probation at a time, and none touches `layers.PROTECTED`. Other authors' commits may
+    ride in the same release or follow during the probation: a rollback reverts the lesson's own commit, so it does
+    not need the release to hold nothing else."""
     if REPO is None or not target or not target.get("commit"):
         return
     lkg = read_lkg(root)
     if not lkg.get("commit"):
         return
-    all_commits, lesson_commits = inspect_commits_since_lkg(REPO, lkg["commit"], target["commit"])
-    if not lesson_commits:
-        return
-    keys = [c["lesson_key"] for c in lesson_commits]
+    _, lesson_commits = inspect_commits_since_lkg(REPO, lkg["commit"], target["commit"])
     if len(lesson_commits) > 1:
-        raise RuntimeError(
-            f"Refusing release (R3 one-change rule): multiple lesson commits since LKG ({', '.join(keys)})."
-        )
-    if len(all_commits) > 1:
-        raise RuntimeError(
-            f"Refusing release (R3 one-change rule): lesson commit {keys[0]} is mixed with other commits since LKG."
-        )
+        keys = [c["lesson_key"] for c in lesson_commits]
+        raise RuntimeError(f"Refusing release: more than one lesson commit since the last known good release ({', '.join(keys)}).")
     from tabularium.learning import layers
 
-    for changed in lesson_commits[0]["files"]:
-        if layers.is_protected_path(changed, repo_root=REPO) or Path(changed).name.lower() in layers.EXCLUDED_FILENAMES:
-            raise RuntimeError(
-                f"Refusing release: lesson commit {keys[0]} touches PROTECTED file {changed}."
-            )
+    for lesson in lesson_commits:
+        for changed in lesson["files"]:
+            if layers.is_protected_path(changed, repo_root=REPO) or Path(changed).name.lower() in layers.EXCLUDED_FILENAMES:
+                raise RuntimeError(f"Refusing release: lesson commit {lesson['lesson_key']} touches PROTECTED file {changed}.")
 
 
 def certify(root, target, agents):
@@ -447,107 +476,68 @@ def find_lesson_commit(repo_dir: Path, lesson_key: str) -> str | None:
     return matched[0] if matched else None
 
 
-def rollback(
-    root,
-    lesson_key: str,
-    *,
-    agents=None,
-    coordinator_dir: Path | None = None,
-    chat: int | None = None,
-) -> dict:
-    """Revert `lesson_key`'s commit with the owner as sole author (no co-author trailers), certify, and queue restart."""
+def _git_done(repo_dir: Path, *args, timeout=60):
+    return subprocess.run(["git", "-C", str(repo_dir), *args], capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def commit_as_owner(repo_dir: Path, message: str, *paths) -> None:
+    """One commit, the owner its sole author. With `paths`, only those files are committed, whatever else is staged."""
+    name, email = _owner_git_identity(repo_dir)
+    done = _git_done(repo_dir, "-c", f"user.name={name}", "-c", f"user.email={email}", "commit",
+                     f"--author={name} <{email}>", "-m", message, *(("--", *paths) if paths else ()))
+    if done.returncode != 0:
+        raise RuntimeError(f"git commit failed: {(done.stderr or done.stdout).strip()[:300]}")
+
+
+def rollback(root, lesson_key: str, *, checkout=None, chat: int | None = None) -> dict:
+    """Take a lesson's code change back: revert its commit, the owner as author, and queue an ordinary release of the
+    result. The supervisor tests and deploys it like any release; nothing is drained or started from here. Used by
+    `tabularium release rollback <key>` and by the watchdog, so there is one rollback.
+
+    Refused, with nothing changed, when another release is in flight, when something is already staged (the revert
+    would be committed together with it), or when the revert does not apply cleanly."""
     from tabularium.core import roster
-    from tabularium.core.agent_runtime import atomic_json
 
     base_root = Path(root or ROOT).resolve()
-    if REPO is None:
+    repo_dir = Path(checkout) if checkout else REPO
+    if repo_dir is None:
         raise RuntimeError("No Git checkout available for rollback.")
-    sha = find_lesson_commit(REPO, lesson_key)
+    if in_flight(base_root):
+        raise RuntimeError("A release is in flight; roll back once it has ended.")
+    sha = find_lesson_commit(repo_dir, lesson_key)
     if not sha:
         raise ValueError(f"No commit found for lesson {lesson_key!r}.")
-
-    owner_name, owner_email = _owner_git_identity(REPO)
-    rev = subprocess.run(
-        ["git", "-C", str(REPO), "revert", "--no-commit", sha],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
+    if _git_done(repo_dir, "diff", "--cached", "--quiet").returncode != 0:
+        raise RuntimeError("Changes are staged in the checkout; commit or unstage them, then roll back.")
+    rev = _git_done(repo_dir, "revert", "--no-commit", sha)
     if rev.returncode != 0:
-        subprocess.run(
-            ["git", "-C", str(REPO), "revert", "--abort"],
-            capture_output=True,
-            timeout=15,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        _git_done(repo_dir, "revert", "--abort", timeout=15)
         raise RuntimeError(f"git revert failed for {lesson_key}: {rev.stderr.strip()[:300]}")
+    try:
+        commit_as_owner(repo_dir, f"Revert {lesson_key}: rollback harness lesson change")
+    except RuntimeError:
+        _git_done(repo_dir, "revert", "--abort", timeout=15)
+        raise
+    queued = queue(base_root, identity(repo_dir), rollback_of=lesson_key)
 
-    msg = f"Revert {lesson_key}: rollback harness lesson change"
-    com = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(REPO),
-            "-c",
-            f"user.name={owner_name}",
-            "-c",
-            f"user.email={owner_email}",
-            "commit",
-            f"--author={owner_name} <{owner_email}>",
-            "-m",
-            msg,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if com.returncode != 0:
-        raise RuntimeError(f"git commit of revert failed for {lesson_key}: {com.stderr.strip()[:300]}")
-
-    new_target = identity(REPO)
-    agent_list = list(roster.agents()) if agents is None else list(agents)
-    tested = certify(base_root, new_target, agent_list)
-    snapshot(tested, base_root)
-    record_lkg(base_root, tested)
-    atomic_json(
-        base_root / "dashboard" / "restart_status.json",
-        {
-            "id": uuid.uuid4().hex,
-            "status": "draining",
-            "requested": time.time(),
-            "updated": time.time(),
-            "target": tested,
-            "tested": tested,
-            "components": [*roster.agents(), "dashboard"],
-            "rollback_of": lesson_key,
-        },
-    )
-    if coordinator_dir is not None and chat is not None:
-        try:
-            from tabularium.learning import learning
-
-            learning._update(coordinator_dir, chat, lesson_key, lambda d: d.update(status="rolled_back", rolled_back_at=time.time()))
-        except Exception:
-            pass
-    return {"rolled_back": True, "lesson_key": lesson_key, "reverted_commit": sha, "release": tested}
+    coordinator = roster.by_role("coordinator")
+    if coordinator is not None and (base_root / coordinator.name / "task_state").is_dir():
+        from tabularium.learning import learning
+        if chat is None:
+            from tabularium.channels.owner_telegram import OWNER_CHAT_ID as chat
+        if any(key == lesson_key for key, _ in learning._lessons(base_root / coordinator.name, chat, ("applied", "verified"))):
+            learning._update(base_root / coordinator.name, chat, lesson_key,
+                             lambda d: d.update(status="rolled_back", rolled_back_at=time.time()))
+    return {"rolled_back": True, "lesson_key": lesson_key, "reverted_commit": sha, "release": queued["target"]}
 
 
 def cli_main(home_dir: Path, argv: list[str]) -> str:
     """CLI handler for `tabularium release rollback <lesson-key>`."""
     if len(argv) == 2 and argv[0] == "rollback":
-        from tabularium.channels.owner_telegram import OWNER_CHAT_ID
-        from tabularium.core import roster
-
-        coord = roster.role_of("coordinator")
-        coord_dir = (Path(home_dir) / coord.name) if coord else None
-        out = rollback(home_dir, argv[1], coordinator_dir=coord_dir, chat=OWNER_CHAT_ID)
-        return f"Rolled back {out['lesson_key']} ({out['reverted_commit'][:12]}) -> {out['release']['commit'][:12]}"
+        out = rollback(home_dir, argv[1])
+        return (f"Reverted {out['lesson_key']} ({out['reverted_commit'][:12]}); release of {out['release']['commit'][:12]} "
+                "queued: the supervisor tests it, then the agents come back on it.")
     return "usage: tabularium release rollback <lesson-key>"
 
 

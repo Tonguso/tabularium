@@ -94,6 +94,32 @@ def _seed_owner_msg(root: Path, chat_id: int, msg_id: int, text: str) -> None:
     del recall
 
 
+class _NeverDone:
+    def done(self):
+        return False
+
+
+def _request(home: Path) -> dict:
+    return json.loads((home / "dashboard" / "restart_status.json").read_text(encoding="utf-8"))
+
+
+def _end_release(home: Path) -> None:
+    """Stand in for the supervisor finishing the release in flight."""
+    record = _request(home)
+    record["status"] = "complete"
+    (home / "dashboard" / "restart_status.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def _supervisor_takes(test, home: Path) -> None:
+    """The record as written is one the supervisor's own step advances: a record it cannot process is marked failed,
+    and a failed release starts nothing (a rollback that wrote its own half-made record stopped every agent)."""
+    from tabularium.ops import supervisor
+
+    with mock.patch.object(supervisor, "ROOT", home):
+        supervisor.release_step([], None, lambda *a, **kw: _NeverDone())
+    test.assertEqual(_request(home)["status"], "testing", _request(home).get("message"))
+
+
 class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -302,6 +328,14 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "lesson-c1.*lesson-c2|multiple lesson"):
                 release.certify(self.home, multi_target, [])
 
+            # One lesson commit beside another author's commit since last-known-good is an ordinary release
+            _git(self.home, "reset", "--hard", lkg_id["commit"])
+            for name, message in (("sample_calc.py", "Harness lesson-solo: one lesson"), ("other.py", "An author's own change")):
+                (self.home / "src" / "tabularium" / "tools" / name).write_text(f"# {message}\n", encoding="utf-8")
+                _git(self.home, "add", f"src/tabularium/tools/{name}")
+                _git(self.home, "commit", "-m", message)
+            release._enforce_lesson_release_rules(self.home, release.identity(self.home))
+
             # R7: release lock in restart_status.json ('draining') refuses merge_task
             (self.home / "dashboard" / "restart_status.json").write_text(
                 json.dumps({"id": "rel-1", "status": "draining", "target": multi_target, "tested": multi_target}),
@@ -392,6 +426,11 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 smoke_runner=lambda wt: code_changes.default_import_smoke(wt, ("tabularium.tools.sample_calc",)),
             )
             self.assertFalse(bad_gates["all_passed"])
+            with self.assertRaisesRegex(ValueError, "has not approved its change spec"):
+                code_changes.prepare_release_card(self.coord_dir, 1, key, task_id=tid, engineer_dir=self.eng_dir)
+            spec_yes = f"Harness edit {key}: apply it."
+            _seed_owner_msg(self.coord_dir, 1, 11, spec_yes)
+            learning.settle_go(self.coord_dir, 1, key, "apply it", 11, spec_yes, store=None)
             with self.assertRaisesRegex(ValueError, "gates"):
                 code_changes.prepare_release_card(self.coord_dir, 1, key, task_id=tid, engineer_dir=self.eng_dir)
 
@@ -401,12 +440,23 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (wt_root / "tests" / f"test_{key.replace('-', '_')}.py").write_text(red_test, encoding="utf-8")
+            unreplayed = code_changes.run_code_gates(
+                self.home,
+                self.coord_dir,
+                1,
+                key,
+                worktree_dir=wt_root,
+                smoke_runner=lambda wt: code_changes.default_import_smoke(wt, ("tabularium.tools.sample_calc",)),
+            )
+            self.assertFalse(unreplayed["replay"]["ok"], "a replay that was not run counted as clean")
+            self.assertFalse(unreplayed["all_passed"])
             gates = code_changes.run_code_gates(
                 self.home,
                 self.coord_dir,
                 1,
                 key,
                 worktree_dir=wt_root,
+                replay_runner=lambda wt: {"ok": True, "note": "scripted"},
                 smoke_runner=lambda wt: code_changes.default_import_smoke(wt, ("tabularium.tools.sample_calc",)),
             )
             self.assertTrue(gates["all_passed"], f"Gates failed: {gates}")
@@ -419,9 +469,26 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             # 5.7 & 5.8 Owner approves Harness release -> merges, commits with owner as sole author & no co-author trailer, tags harness/<key>
             verdict_txt = f"Harness release {key}: apply it."
             _seed_owner_msg(self.coord_dir, 1, 12, verdict_txt)
-            with mock.patch.object(release, "prove", lambda *a, **kw: None):
+            # Another author's staged work is in the index when the lesson is released: it is not in the lesson's commit
+            (self.home / "src" / "tabularium" / "tools" / "someone_elses.py").write_text("# staged by another author\n", encoding="utf-8")
+            _git(self.home, "add", "src/tabularium/tools/someone_elses.py")
+            # The release is asked for from a process that runs a snapshot (an agent, the dashboard): it has no checkout
+            with mock.patch.object(release, "REPO", None), mock.patch.object(release, "certify", side_effect=AssertionError("tested outside the supervisor")):
                 rel_out = code_changes.apply_code_release(self.home, self.coord_dir, 1, key, 12, verdict_txt)
             self.assertIn(key, rel_out["commit_message"])
+            committed = _git(self.home, "show", "--name-only", "--format=", "HEAD").stdout.split()
+            self.assertNotIn("src/tabularium/tools/someone_elses.py", committed)
+            self.assertIn("A  src/tabularium/tools/someone_elses.py", _git(self.home, "status", "--porcelain").stdout)
+            queued = _request(self.home)
+            self.assertEqual((queued["status"], queued["lesson_key"]), ("queued", key))
+            self.assertEqual(queued["target"]["commit"], _git(self.home, "rev-parse", "HEAD").stdout.strip())
+            self.assertFalse((self.home / "dashboard" / "probation.json").exists(), "probation opened before the release was live")
+            _supervisor_takes(self, self.home)
+            with self.assertRaisesRegex(RuntimeError, "in flight"):
+                release.rollback(self.home, key, chat=1)
+            _end_release(self.home)
+            _git(self.home, "reset", "-q", "--", "src/tabularium/tools/someone_elses.py")
+            (self.home / "src" / "tabularium" / "tools" / "someone_elses.py").unlink()
             log_meta = _git(self.home, "log", "-1", "--format=%an|%B").stdout
             self.assertTrue(log_meta.startswith(f"{roster.owner()}|"))
             self.assertNotIn("co-authored-by", log_meta.lower())
@@ -435,9 +502,11 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             # File still has the released code until rollback command runs
             self.assertIn("price / factor", (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").read_text(encoding="utf-8"))
 
-            with mock.patch.object(release, "prove", lambda *a, **kw: None):
-                rb = release.rollback(self.home, key, agents=[], coordinator_dir=self.coord_dir, chat=1)
+            rb = release.rollback(self.home, key, chat=1)
             self.assertTrue(rb["rolled_back"])
+            self.assertEqual((_request(self.home)["status"], _request(self.home)["rollback_of"]), ("queued", key))
+            _supervisor_takes(self, self.home)
+            self.assertEqual(learning.read(self.coord_dir, 1, key)["status"], "rolled_back")
             self.assertIn("price * factor", (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").read_text(encoding="utf-8"))
             rb_log = _git(self.home, "log", "-1", "--format=%an|%B").stdout
             self.assertTrue(rb_log.startswith(f"{roster.owner()}|"))
@@ -475,15 +544,43 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 **healthy_view,
                 self.coord_name: {"running": False, "health_fresh": False, "crashes": [t0 + 10, t0 + 20, t0 + 30]},
             }
+            # Not a fault: a component seen down or silent on one look, with no crash loop (a restart, a reboot, a
+            # long tool call), however long after the release
+            down_view = {**healthy_view, self.coord_name: {"running": False, "health_fresh": False, "crashes": [t0 + 5000]}}
+            self.assertEqual(watchdog.step(self.home, live_view=down_view, now=t0 + 5001, notify_fn=notifications.append)["action"], "monitoring")
+            # Not judged at all while a release is in flight: the release decides what runs
+            (self.home / "dashboard" / "restart_status.json").write_text(json.dumps({"status": "testing", "target": cand_id}), encoding="utf-8")
+            self.assertEqual(watchdog.step(self.home, live_view=crash_view, now=t0 + 35, notify_fn=notifications.append)["action"], "waiting_for_release")
+            (self.home / "dashboard" / "restart_status.json").unlink()
+            # A rollback that cannot be made (another author has work staged) is reported once and changes nothing
+            (self.home / "src" / "tabularium" / "tools" / "staged.py").write_text("# staged\n", encoding="utf-8")
+            _git(self.home, "add", "src/tabularium/tools/staged.py")
+            head_before = _git(self.home, "rev-parse", "HEAD").stdout
+            stuck = watchdog.step(self.home, live_view=crash_view, now=t0 + 35, notify_fn=notifications.append)
+            self.assertEqual(stuck["action"], "rollback_failed")
+            self.assertEqual(_git(self.home, "rev-parse", "HEAD").stdout, head_before)
+            self.assertFalse((self.home / "dashboard" / "restart_status.json").exists())
+            self.assertEqual(watchdog.step(self.home, live_view=crash_view, now=t0 + 40, notify_fn=notifications.append)["action"], "idle")
+            self.assertEqual(len(notifications), 1)
+            self.assertIn("tabularium release rollback lesson-w1", notifications[0])
+            _git(self.home, "reset", "-q", "--", "src/tabularium/tools/staged.py")
+            (self.home / "src" / "tabularium" / "tools" / "staged.py").unlink()
+
+            watchdog.start_probation(self.home, lesson_key="lesson-w1", release_target=cand_id, lkg_target=lkg_id, now=t0)
             res_a = watchdog.step(self.home, live_view=crash_view, now=t0 + 35, notify_fn=notifications.append)
             self.assertEqual(res_a["action"], "rolled_back")
             self.assertEqual(res_a["reason_kind"], "crash_loop")
             rb_record = json.loads((self.home / "logs" / "watchdog_rollback.json").read_text(encoding="utf-8"))
             self.assertEqual(rb_record["lkg"]["commit"], lkg_id["commit"])
-            restart_req = json.loads((self.home / "dashboard" / "restart_status.json").read_text(encoding="utf-8"))
-            self.assertEqual(restart_req["tested"]["commit"], lkg_id["commit"])
-            self.assertEqual(restart_req["status"], "draining")
-            self.assertTrue(any("lesson-w1" in n for n in notifications))
+            # The rollback is the lesson's commit reverted and an ordinary release asked for: nothing is drained here
+            self.assertIn("price * factor", (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").read_text(encoding="utf-8"))
+            restart_req = _request(self.home)
+            self.assertEqual((restart_req["status"], restart_req["rollback_of"]), ("queued", "lesson-w1"))
+            self.assertEqual(restart_req["target"]["commit"], _git(self.home, "rev-parse", "HEAD").stdout.strip())
+            self.assertEqual(list(self.home.glob("*/task_state/drain")), [])
+            _supervisor_takes(self, self.home)
+            _end_release(self.home)
+            self.assertTrue(any("lesson-w1" in n for n in notifications[1:]))
 
             # Re-apply candidate commit to test Case (b): Traceback / local error spike triggers rollback
             (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").write_text(
@@ -499,8 +596,9 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             launch_log.write_text("Traceback (most recent call last):\nRuntimeError: boom\n" * 5, encoding="utf-8")
             res_b = watchdog.step(self.home, live_view=healthy_view, now=t0 + 200, notify_fn=notifications.append)
             self.assertEqual(res_b["action"], "rolled_back")
-            self.assertEqual(res_b["reason_kind"], "error_rate")
+            self.assertEqual(res_b["reason_kind"], "tracebacks")
             launch_log.unlink(missing_ok=True)
+            _end_release(self.home)
 
             # Case (c): Healthy release for full 24h probation advances harness/lkg & lkg.json!
             (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").write_text(

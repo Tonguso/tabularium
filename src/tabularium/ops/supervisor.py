@@ -388,17 +388,18 @@ def release_step(children, job, submit):
             request['message'] = '; '.join(pending) or 'Waiting for fresh processes on the tested version'
             if release_complete(request, live_status(ROOT)['agents'], release.LOADED):
                 request.update(status='complete', message='Every component is healthy on the tested version')
-                try:
+                try:      # a lesson's release opens its probation; any other moves last-known-good, unless one is open
                     wd = _load_watchdog(ROOT)
                     lkg = release.read_lkg(ROOT)
+                    on_probation = wd.read_probation(ROOT).get('active')
                     lesson_key = request.get('lesson_key')
-                    if not lesson_key and release.REPO is not None and lkg.get('commit'):
+                    if not lesson_key and not on_probation and release.REPO is not None and lkg.get('commit'):
                         _, l_commits = release.inspect_commits_since_lkg(release.REPO, lkg['commit'], request['tested']['commit'])
                         if l_commits:
                             lesson_key = l_commits[0]['lesson_key']
                     if lesson_key and lkg.get('commit'):
                         wd.start_probation(ROOT, lesson_key=lesson_key, release_target=request['tested'], lkg_target=lkg)
-                    elif not request.get('watchdog_rollback'):
+                    elif not on_probation:
                         release.record_lkg(ROOT, request['tested'])
                 except Exception as exc:
                     print(f"[supervisor] probation/lkg update failed: {type(exc).__name__}: {exc}")
@@ -410,23 +411,30 @@ def release_step(children, job, submit):
     return job
 
 
+_WATCHDOGS = {}
+
+
 def _load_watchdog(root: Path):
-    """Load `watchdog` from the preserved LKG snapshot when available so lesson releases cannot alter watchdog logic."""
+    """The watchdog of the last-known-good snapshot when there is one, so a lesson release cannot alter the code that
+    judges it; loaded once per snapshot. Without one, or if it cannot be loaded (said in the log), this version's."""
     import importlib.util
 
-    lkg = release.read_lkg(root)
-    lkg_commit = lkg.get("commit") or ""
-    if lkg_commit:
-        snap_file = Path(root) / release.SNAPSHOTS / lkg_commit / "src" / "tabularium" / "ops" / "watchdog.py"
-        if snap_file.is_file():
-            try:
-                spec = importlib.util.spec_from_file_location("tabularium_lkg_watchdog", snap_file)
-                if spec and spec.loader:
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    return mod
-            except Exception:
-                pass
+    lkg_commit = release.read_lkg(root).get("commit") or ""
+    if lkg_commit in _WATCHDOGS:
+        return _WATCHDOGS[lkg_commit]
+    from tabularium.ops import watchdog
+    module = watchdog
+    snap_file = Path(root) / release.SNAPSHOTS / lkg_commit / "src" / "tabularium" / "ops" / "watchdog.py"
+    if lkg_commit and snap_file.is_file():
+        try:
+            spec = importlib.util.spec_from_file_location("tabularium_lkg_watchdog", snap_file)
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
+            module = loaded
+        except Exception as exc:
+            print(f"[supervisor] last-known-good watchdog not loaded, using this version's: {type(exc).__name__}: {exc}")
+    _WATCHDOGS[lkg_commit] = module
+    return module
     from tabularium.ops import watchdog
     return watchdog
 

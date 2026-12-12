@@ -166,7 +166,7 @@ def ensure_task_worktree(
         return None
     # Carry any pre-existing uncommitted files (within checked-out sparse paths for home repo) into the isolated worktree.
     initial_state = {}
-    for rel in _dirty_relpaths(repo):
+    for rel in ([] if resolved_lesson else _dirty_relpaths(repo)):   # a lesson's change is built on the commit alone
         if is_home_repo and not rel.replace("\\", "/").startswith(("src/", "tests/", "docs/")):
             continue
         src = repo / rel
@@ -407,7 +407,11 @@ def merge_task(store, task_id: int, *, home_dir: Path | None = None) -> dict:
         from tabularium.learning import layers
 
         allowed_list = list(info.get("allowed_paths") or _extract_allowed_paths(store, int(task_id)))
+        uncommitted = {r.replace(chr(92), "/") for r in _dirty_relpaths(repo)}
         for rel in sorted(set(to_write.keys()) | set(to_delete)):
+            if rel.replace(chr(92), "/") in uncommitted:
+                raise ValueError(f"Refusing lesson merge ({lesson_origin}): {rel} has uncommitted changes in the live "
+                                 "repository, which the lesson's commit would take with it. Commit them first.")
             if layers.is_protected_path(rel, repo_root=repo) or Path(rel).name.lower() in layers.EXCLUDED_FILENAMES:
                 raise ValueError(f"Refusing lesson merge ({lesson_origin}): {rel} is in layers.PROTECTED or EXCLUDED.")
             if allowed_list and not _path_within_allowed(repo / rel, allowed_list):

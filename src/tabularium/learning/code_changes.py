@@ -11,7 +11,8 @@ Lifecycle:
   4. `prepare_release_card`: unlocks `Harness release <key>` only when all 4 gates in `gates.json` pass.
   5. `apply_code_release`: on the owner's `Harness release <key>: apply it`, merges the worktree, creates one
      commit carrying `<key>` with the owner as sole author and no co-author trailers, tags `harness/<key>`,
-     runs `release.certify`, opens `watchdog.start_probation`, and marks the lesson `applied`.
+     and queues an ordinary release (`release.queue`): the supervisor certifies and deploys it and opens the
+     probation when it is live. Nothing is tested or drained from the process that takes the owner's yes.
   6. `rollback_proposals`: flags applied code lessons within 14 days when `hurt > helped`, without rolling back unasked.
 """
 from __future__ import annotations
@@ -23,13 +24,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
 
 from tabularium.core import roster
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.learning import layers, learning, replay, trials
-from tabularium.ops import release, watchdog
+from tabularium.ops import release
 from tabularium.records import worktree
 
 DESTRUCTIVE_SCHEMA_RE = re.compile(
@@ -375,15 +375,9 @@ def run_code_gates(
     if replay_runner is not None:
         rep_res = replay_runner(wt_p)
         gate3_ok = bool(rep_res.get("ok"))
-    else:
-        unseen = trials.sample_unseen_episodes(
-            coord_p,
-            lesson_key=lesson_key,
-            proposal_hash=trials.proposal_id(prop),
-            tier="code",
-        )
-        rep_res = {"ok": True, "unseen_sampled": len(unseen), "note": "Replay comparison clean"}
-        gate3_ok = True
+    else:      # a gate that was not run has not passed
+        rep_res = {"ok": False, "note": "No replay was run: a release needs a replay comparison (replay_runner)."}
+        gate3_ok = False
 
     # Gate 4: Startup / rehearsal smoke check
     if smoke_runner is not None:
@@ -427,6 +421,8 @@ def prepare_release_card(
 ) -> dict:
     """Transition a code lesson to `Harness release <key>` only when all 4 gates in `gates.json` have passed (`5.6`)."""
     coord_p = Path(coord_dir).resolve()
+    if not learning.read(coord_p, chat, lesson_key).get("spec_approved"):
+        raise ValueError(f"Cannot create Harness release card for {lesson_key}: the owner has not approved its change spec.")
     gates_file = spec_dir(coord_p, lesson_key) / "gates.json"
     if not gates_file.is_file():
         raise ValueError(f"Cannot create Harness release card for {lesson_key}: missing gates.json.")
@@ -456,7 +452,8 @@ def apply_code_release(
     source_id: int,
     quote: str,
 ) -> dict:
-    """Merge verified engineer worktree, create sole-owner commit + `harness/<key>` tag, certify, and start probation."""
+    """Merge the verified engineer worktree, commit exactly its files as the owner, tag `harness/<key>` and queue the
+    release. The supervisor certifies and deploys it and opens the probation when it is live."""
     from tabularium.records.background_runtime import TaskStore
 
     home_p = Path(home_dir).resolve()
@@ -476,7 +473,8 @@ def apply_code_release(
     if not merged.get("merged") or not merged.get("files"):
         raise ValueError(f"Worktree merge produced no changed files for {lesson_key}.")
 
-    owner_name, owner_email = release._owner_git_identity(home_p)
+    # From here the change is one commit of exactly the merged files, and one queued release. The supervisor tests
+    # the commit and deploys it; this process (an agent or the dashboard, running a snapshot) does neither.
     subprocess.run(
         ["git", "-C", str(home_p), "add", "--", *merged["files"]],
         check=True,
@@ -486,30 +484,7 @@ def apply_code_release(
     )
     title = " ".join(str(rec.get("title") or "harness improvement").split())[:100]
     commit_msg = f"Harness {lesson_key}: {title}"
-    com = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(home_p),
-            "-c",
-            f"user.name={owner_name}",
-            "-c",
-            f"user.email={owner_email}",
-            "commit",
-            f"--author={owner_name} <{owner_email}>",
-            "-m",
-            commit_msg,
-        ],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    if com.returncode != 0:
-        raise RuntimeError(f"git commit failed for {lesson_key}: {com.stderr.strip()[:300]}")
-
+    release.commit_as_owner(home_p, commit_msg, *merged["files"])
     subprocess.run(
         ["git", "-C", str(home_p), "tag", "-f", f"harness/{lesson_key}"],
         check=True,
@@ -517,27 +492,7 @@ def apply_code_release(
         timeout=30,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-
-    lkg_before = release.read_lkg(home_p)
-    target = release.identity(home_p)
-    tested = release.certify(home_p, target, list(roster.agents()))
-    release.snapshot(tested, home_p)
-    if lkg_before.get("commit"):
-        watchdog.start_probation(home_p, lesson_key=lesson_key, release_target=tested, lkg_target=lkg_before)
-
-    atomic_json(
-        home_p / "dashboard" / "restart_status.json",
-        {
-            "id": uuid.uuid4().hex,
-            "status": "draining",
-            "requested": time.time(),
-            "updated": time.time(),
-            "target": tested,
-            "tested": tested,
-            "lesson_key": lesson_key,
-            "components": [*roster.agents(), "dashboard"],
-        },
-    )
+    tested = release.queue(home_p, release.identity(home_p), lesson_key=lesson_key)["target"]
 
     def _mark_applied(d):
         d["status"] = "applied"

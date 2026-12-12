@@ -773,7 +773,8 @@ def settle_go(root, chat, key, verdict, source_id, quote, store):
         if prop_now.get('release_ready') and str(quote).strip().startswith('Harness release '):
             if verdict in ('apply it', 'apply it, no trial needed'):
                 rel = code_changes.apply_code_release(Path(root).resolve().parent, root, chat, key, source_id, quote)
-                return f"Harness release {key} merged and released ({str(rel.get('commit') or '')[:12]})."
+                return (f"Harness release {key} merged as {str(rel.get('commit') or '')[:12]}; its release is queued and the "
+                        "agents come back on it once its tests pass.")
         if verdict in ('apply it', 'apply it, no trial needed'):
             owner_said(root, chat, source_id, quote)
             _update(root, chat, key, lambda d: d.update(spec_approved={'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}))

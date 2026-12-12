@@ -50,25 +50,13 @@ def start_controls(root, describe):
 def request_restart(agents=None, root=None):
     """Submit one release; the supervisor tests, drains, starts and verifies it."""
     from tabularium.ops import release
-    from tabularium.ops.supervisor import read_json
-    import uuid
     root = Path(root or _home())
     if any(a not in roster.agents() for a in agents or ()):
         raise ValueError('Unknown agent')
     if release.uncommitted():
         raise RuntimeError('Commit tracked changes before requesting a release')
-    target = release.identity()
-    path = root/'dashboard/restart_status.json'
-    prior = read_json(path)
-    if prior.get('target') and prior.get('status') not in ('complete', 'failed'):
-        if prior.get('target') == target:
-            return prior['components']
-        raise RuntimeError('A release is already active; finish it before requesting another')
     # Shared runtime code has no independently deployable agent subset.
-    components = list(roster.agents())+['dashboard']
-    atomic_json(path, {'id': uuid.uuid4().hex, 'agent': 'all', 'status': 'queued',
-                      'target': target, 'components': components, 'updated': time.time()})
-    return components
+    return release.queue(root, release.identity())['components']
 
 
 
