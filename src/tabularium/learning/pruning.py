@@ -1,106 +1,31 @@
 """Weekly pruning candidate detection, ledger-entry replay ablations, and read-only runtime rail ablations.
 
-Surfaces retirement candidates as `Harness edit <key>: retire?` alongside `learning.digest` and on the
-dashboard, without modifying any file automatically: only the owner's `drop it` verdict invokes `learning.retire`.
+Retirement candidates are the digest's `RETIRE?` lines and a field on the dashboard's state; nothing here
+modifies a file: only the owner's `drop it` verdict invokes `learning.retire`.
 Runtime rail ablations (`RuntimePolicy`) are report-only and never auto-proposed.
 """
 from __future__ import annotations
 
-from contextlib import closing
-import sqlite3
 import tempfile
-import time
 from pathlib import Path
 
 from tabularium.core import policy
 from tabularium.learning import learning, replay
 
-USAGE_WINDOW_DAYS = 60
-MIN_USES_IN_WINDOW = 3
 MIN_MEASURED_CHECKS = 5
 
 
-def _skill_load_counts(agent_root: Path, since_ts: float) -> dict[str, int]:
-    db_path = Path(agent_root) / "task_state" / "skill_uses.sqlite3"
-    if not db_path.is_file():
-        return {}
-    counts: dict[str, int] = {}
-    try:
-        with closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5)) as db:
-            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "uses" not in tables:
-                return {}
-            for skill_name, n in db.execute(
-                "SELECT lower(skill), count(*) FROM uses WHERE at >= ? GROUP BY lower(skill)",
-                (float(since_ts),),
-            ):
-                if skill_name:
-                    counts[str(skill_name)] = int(n)
-    except sqlite3.Error:
-        return {}
-    return counts
-
-
-def _skill_key_for_method(agent_root: Path, method_path: str) -> str | None:
-    if not method_path:
-        return None
-    root = Path(agent_root).resolve()
-    mp = Path(method_path).resolve()
-    skills_dir = root / "skills"
-    if mp.is_relative_to(skills_dir):
-        rel_parts = mp.relative_to(skills_dir).parts
-        return rel_parts[0].lower() if rel_parts else None
-    return None
-
-
-def retirement_candidates(
-    agent_root: Path | str,
-    chat: int,
-    *,
-    now: float | None = None,
-    min_age_days: int = USAGE_WINDOW_DAYS,
-) -> list[dict]:
-    """Return applied/verified lessons qualifying for retirement review (`never_fired` or `no_measured_effect`)."""
-    root = Path(agent_root).resolve()
-    ref_now = float(time.time() if now is None else now)
-    window_start = ref_now - USAGE_WINDOW_DAYS * 86400.0
-    has_uses_db = (root / "task_state" / "skill_uses.sqlite3").is_file()
-    load_counts = _skill_load_counts(root, window_start) if has_uses_db else {}
-
+def retirement_candidates(agent_root: Path | str, chat: int) -> list[dict]:
+    """Applied or verified lessons whose recorded checks say they do not help: more hurt than helped (at least two),
+    or no better than even after five checks. The checks are the only evidence about one entry; how often its
+    skill was loaded says nothing about the entry, so it is not counted."""
     candidates: list[dict] = []
-    for key, d in learning._lessons(root, chat, ("applied", "verified")):
-        applied = d.get("applied") or {}
-        method_path = str(applied.get("method_path") or "")
-        applied_at = float(applied.get("at") or 0.0)
-        reasons: list[str] = []
-        evidence_parts: list[str] = []
-
-        # 1. Never fired: skill loaded < 3 times in 60 days on an entry at least `min_age_days` old
-        skill_key = _skill_key_for_method(root, method_path)
-        if has_uses_db and skill_key and applied_at and (ref_now - applied_at) >= min_age_days * 86400.0:
-            uses_60d = load_counts.get(skill_key, 0)
-            if uses_60d < MIN_USES_IN_WINDOW:
-                reasons.append("never_fired")
-                evidence_parts.append(f"skill '{skill_key}' loaded {uses_60d} time(s) in {USAGE_WINDOW_DAYS}d (< {MIN_USES_IN_WINDOW})")
-
-        # 2. No measured effect: hurt >= helped after >= 5 measured checks
-        helped = int(d.get("helped") or 0)
-        hurt = int(d.get("hurt") or 0)
-        if (helped + hurt) >= MIN_MEASURED_CHECKS and hurt >= helped:
-            reasons.append("no_measured_effect")
-            evidence_parts.append(f"hurt={hurt} >= helped={helped} across {helped + hurt} measured checks")
-
-        if reasons:
-            candidates.append(
-                {
-                    "key": key,
-                    "title": (d.get("title") or "")[:200],
-                    "method_path": method_path,
-                    "reasons": reasons,
-                    "evidence": "; ".join(evidence_parts),
-                    "card_title": f"Harness edit {key}: retire?",
-                }
-            )
+    for key, d in learning._lessons(Path(agent_root).resolve(), chat, ("applied", "verified")):
+        helped, hurt = int(d.get("helped") or 0), int(d.get("hurt") or 0)
+        if (hurt > helped and hurt >= 2) or (helped + hurt >= MIN_MEASURED_CHECKS and hurt >= helped):
+            candidates.append({"key": key, "title": (d.get("title") or "")[:200],
+                               "method_path": str((d.get("applied") or {}).get("method_path") or ""),
+                               "evidence": f"hurt {hurt}, helped {helped}"})
     return candidates
 
 

@@ -238,6 +238,14 @@ class AntiOverfitTrialsTests(unittest.TestCase):
         self.assertIn("2026-12-11_rebalance.csv", det["origin_only_terms"])
         self.assertTrue(det["flagged"])
 
+        # A rule shares ordinary words with the lesson it came from; that is not specificity
+        plain = trials.deterministic_specificity(
+            new_text="Verify float shares before computing weights.",
+            origin_texts=["Float shares were stale when computing weights; verify them first."],
+            other_case_texts=[],
+        )
+        self.assertEqual(plain, {"flagged": False, "origin_only_terms": []})
+
         # Proposal created with origin mentioning NVDA stores deterministic critic result on proposal
         key = learning.propose(self.root, 1, "NVDA float shares were stale in basket build", "message:7", "basket_build")
         learning.propose_change(

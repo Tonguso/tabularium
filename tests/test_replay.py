@@ -584,5 +584,22 @@ class ReplayTestbedTests(unittest.TestCase):
         self.assertEqual(latest["not_evaluable"][0]["missing"]["tool"], "execute_command")
 
 
+class ReplayCollectsOnlyFromRolesThatLearnTests(unittest.TestCase):
+    """A role that does not learn keeps its conversations to itself: no entry point copies or replays them."""
+
+    def test_private_role_is_refused_at_every_entry(self):
+        from tabularium.learning import replay
+        private = roster.role_of("private").name
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            (home / private / "task_state").mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                replay.extract(home / private)
+            for sub in ("extract", "run", "report"):
+                with self.assertRaises(ValueError):
+                    replay.cli_main(home, [sub, private])
+            self.assertFalse((home / private / "task_state" / "replay").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

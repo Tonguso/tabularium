@@ -63,55 +63,44 @@ class WeeklyPruningTests(unittest.TestCase):
         learning._update(self.root, 1, key, lambda d: d["applied"].update(at=applied_at))
         return key
 
-    # 6.1 & 6.2 Never-loaded ledger entry in 60 days is listed as retirement candidate; file stays untouched until owner says 'drop it'
-    def test_never_loaded_entry_listed_and_untouched_until_owner_drop_it(self):
+    # A lesson in a skill that is seldom loaded is not offered for retirement: loads of the skill say nothing about
+    # the entry (a lesson for a yearly task was offered every week). The file changes only on the owner's 'drop it'.
+    def test_seldom_loaded_skill_is_not_a_reason_to_retire_and_only_drop_it_removes(self):
         from tabularium.learning import pruning
 
-        now = 1796800000.0
-        key = self._create_applied_ledger_entry(applied_at=now - 65 * 86400)
-
-        # Initialize empty skill_uses.sqlite3 (0 loads in 60 days)
+        key = self._create_applied_ledger_entry(applied_at=1796800000.0 - 65 * 86400)
         uses_db = self.root / "task_state" / "skill_uses.sqlite3"
         with closing(sqlite3.connect(uses_db)) as db, db:
             db.execute("CREATE TABLE uses(skill TEXT, scope TEXT, ref TEXT, chat TEXT, at REAL)")
 
         before_sha = hashlib.sha256(self.skill.read_bytes()).hexdigest()
-        candidates = pruning.retirement_candidates(self.root, 1, now=now)
-        self.assertEqual([c["key"] for c in candidates], [key])
-        self.assertIn("never_fired", candidates[0]["reasons"])
-        self.assertEqual(candidates[0]["card_title"], f"Harness edit {key}: retire?")
-
-        digest_txt = learning.digest(self.root, 1)
-        self.assertIn(f"Harness edit {key}: retire?", digest_txt)
-
-        # 6.2 File is 100% unchanged after weekly candidate computation and digest!
+        self.assertEqual(pruning.retirement_candidates(self.root, 1), [])
+        self.assertNotIn("RETIRE?", learning.digest(self.root, 1))
+        self.assertNotIn("retire?", learning.digest(self.root, 1))
         self.assertEqual(hashlib.sha256(self.skill.read_bytes()).hexdigest(), before_sha)
-        self.assertIn(f"- [{key}]", self.skill.read_text(encoding="utf-8"))
 
-        # Only owner's `Harness edit <key>: drop it` retires and removes the ledger entry
-        drop_line = f"Harness edit {key}: drop it."
+        drop_line = f"Skill edit {key}: drop it."
         _seed_owner_msg(self.root, 1, 9, drop_line)
         outcome = learning.settle_go(self.root, 1, key, "drop it", 9, drop_line, store=None)
         self.assertIn("retired", outcome)
         self.assertNotIn(f"- [{key}]", self.skill.read_text(encoding="utf-8"))
 
-    # 8.2 & 8.3 No measured effect (hurt >= helped after >=5 checks) and ledger ablation arm
+    # Recorded checks are the evidence: hurt >= helped after five checks is offered, once, in the digest's own words
     def test_no_measured_effect_candidate_and_ledger_ablation(self):
         from tabularium.learning import pruning
 
         now = 1796800000.0
-        # Recent entry (10 days old, loaded 5 times) so never_fired does NOT trigger, but hurt=3 >= helped=2 (5 checks) DOES trigger
         key = self._create_applied_ledger_entry(applied_at=now - 10 * 86400)
-        uses_db = self.root / "task_state" / "skill_uses.sqlite3"
-        with closing(sqlite3.connect(uses_db)) as db, db:
-            db.execute("CREATE TABLE uses(skill TEXT, scope TEXT, ref TEXT, chat TEXT, at REAL)")
-            for i in range(5):
-                db.execute("INSERT INTO uses(skill, scope, ref, chat, at) VALUES (?,?,?,?,?)", ("unused-basket", "fg", f"r{i}", "1", now - i * 3600))
-
         learning._update(self.root, 1, key, lambda d: d.update(helped=2, hurt=3))
-        candidates = pruning.retirement_candidates(self.root, 1, now=now)
+        candidates = pruning.retirement_candidates(self.root, 1)
         self.assertEqual([c["key"] for c in candidates], [key])
-        self.assertIn("no_measured_effect", candidates[0]["reasons"])
+        digest_txt = learning.digest(self.root, 1)
+        self.assertEqual(digest_txt.count(key), 1)
+        self.assertIn(f"RETIRE? {key}: hurt 3, helped 2", digest_txt)
+        learning._update(self.root, 1, key, lambda d: d.update(helped=3, hurt=3))
+        self.assertIn(f"RETIRE? {key}: hurt 3, helped 3", learning.digest(self.root, 1))
+        learning._update(self.root, 1, key, lambda d: d.update(helped=2, hurt=2))
+        self.assertEqual(pruning.retirement_candidates(self.root, 1), [])
 
         # Ledger-entry ablation removes the entry in the ablated override arm without touching the live file
         ep = {"episode_id": "bg:1", "kind": "background", "agent": self.coord, "chat": "1", "created": now - 100, "task_type": "other", "request": "q", "context": "", "receipts": []}

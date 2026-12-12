@@ -400,6 +400,16 @@ def _persist_episodes(agent_dir: Path, episodes: list[dict]) -> list[dict]:
     return out
 
 
+def collects(agent_dir: Path | str) -> Path:
+    """The agent's folder, for an agent whose history may be collected: one on the roster in a role that learns.
+    A role that does not learn keeps its conversations to itself, so nothing here copies or replays them."""
+    root = Path(agent_dir).resolve()
+    role = roster.find(root.name)
+    if role is None or not role.learns:
+        raise ValueError(f"{root.name!r} is not an agent whose history is collected for replay.")
+    return root
+
+
 def extract(
     agent_dir: Path | str,
     since: float | None = None,
@@ -410,7 +420,7 @@ def extract(
     from tabularium.learning import correction_eval
     from tabularium.learning.learning import task_type_for
 
-    root = Path(agent_dir).resolve()
+    root = collects(agent_dir)
     agent_name = root.name
     corrected_job_ids = _corrected_jobs(root)
     extracted: list[dict] = []
@@ -1371,7 +1381,7 @@ def cli_main(home_dir: Path, argv: list[str]) -> str:
     sub, agent_name = argv[0], argv[1]
     if agent_name not in roster.agents():
         return f"unknown agent {agent_name!r}; expected one of {', '.join(roster.agents())}"
-    agent_dir = Path(home_dir) / agent_name
+    agent_dir = collects(Path(home_dir) / agent_name)
     if sub == "extract":
         eps = extract(agent_dir)
         return f"Extracted {len(eps)} replay episode(s) for {agent_name}."

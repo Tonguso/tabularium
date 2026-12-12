@@ -1161,16 +1161,10 @@ def digest(root, chat, limit=5):
     gap = regression.route_gap(root)
     if gap:
         lines.append(gap)
-    # Curation of the ledger (ACE): retire what hurts or never fires, merge what repeats. Proposals only; the owner decides.
-    for key, d in entries:
-        if d.get('hurt', 0) > d.get('helped', 0) and d.get('hurt', 0) >= 2:
-            lines.append(f"- RETIRE? {key}: hurt {d['hurt']}, helped {d.get('helped', 0)}: {(d.get('title') or '')[:120]}")
-    try:
-        from tabularium.learning import pruning as _pruning
-        for cand in _pruning.retirement_candidates(root, chat):
-            lines.append(f"- {cand['card_title']} ({cand['evidence']}): {cand['title'][:120]}")
-    except Exception:
-        pass
+    # Curation of the ledger (ACE): retire what hurts, merge what repeats. Proposals only; the owner decides.
+    from tabularium.learning import pruning as _pruning
+    for cand in _pruning.retirement_candidates(root, chat):
+        lines.append(f"- RETIRE? {cand['key']}: {cand['evidence']}: {cand['title'][:120]}")
     seen = set()
     for i, (k1, d1) in enumerate(entries):
         for k2, d2 in entries[i + 1:]:

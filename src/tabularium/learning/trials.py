@@ -444,6 +444,8 @@ def record_unseen_exposure(agent_dir, episode_ids, *, lesson_key: str, proposal_
 
 
 def _extract_candidate_tokens(text: str) -> list[str]:
+    """Identifiers a rule carries: file names, dates, tickers, figures. Ordinary words are not among them: a rule
+    shares its words with the lesson it came from, so counting them flagged every edit."""
     found: list[str] = []
     # Filenames first so their stem/extension stay together
     for m in re.finditer(r"\b[\w.-]+\.(?:py|md|json|csv|xlsx|txt|sql|zip|html)\b", text):
@@ -459,9 +461,6 @@ def _extract_candidate_tokens(text: str) -> list[str]:
     # Specific decimal figures
     for m in re.finditer(r"\b\d+\.\d+%?\b", text):
         found.append(m.group(0))
-    # Distinctive lowercase words
-    for w in sorted(learning.distinctive(text)):
-        found.append(w)
     # Deduplicate preserving order
     return list(dict.fromkeys(found))
 
@@ -509,7 +508,7 @@ def evaluate_specificity(
         recall_db = root / "task_state" / "conversation_recall.sqlite3"
         if recall_db.is_file():
             with closing(sqlite3.connect(f"file:{recall_db.as_posix()}?mode=ro", uri=True)) as db:
-                row = db.execute("SELECT text FROM messages WHERE id=?", (int(m_msg.group(1)),)).fetchone()
+                row = db.execute("SELECT text FROM messages WHERE id=? AND chat=?", (int(m_msg.group(1)), str(chat))).fetchone()
                 if row and row[0]:
                     origin_texts.append(str(row[0]))
     m_task = learning.TASK_SOURCE.search(src)
