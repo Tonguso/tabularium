@@ -7,7 +7,7 @@
     },
     {
       "kind": "openai_subscription",
-      "model": "gpt-6.1-sol"
+      "model": "gpt-6.3-astra"
     },
     {
       "kind": "anthropic_api",
@@ -15,7 +15,7 @@
     },
     {
       "kind": "openai_api",
-      "model": "gpt-6.1-sol"
+      "model": "gpt-6.3-astra"
     }
   ],
   "revision": "40a03a57f4cd44e6ac6c1fd3ef975b64",

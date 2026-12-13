@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.4, 11 December 2026
+Version 1.5, 13 December 2026
 
 ## Abstract
 
@@ -447,10 +447,14 @@ workflow facts) surfaced into core view, so a correction, decision or domain fac
 from the next request without invalidating cached intermediate turns or leaving older copies behind. One tool writes memory
 under an OS file lock (`msvcrt` on Windows, `fcntl` on POSIX), credential strings (`sk-…`, `ghp_…`, bot/bearer tokens,
 private keys) are rejected at write and exam boundaries, and a decision, preference or domain fact of the owner can be
-written only with the message cited and the owner's words quoted, which the runtime
-checks. Because an agent busy editing a deliverable can forget to record a durable statement mid-turn, a quiet-period
-extractor scans newly archived owner messages ten minutes after a conversation goes idle, proposes durable decisions,
-preferences or domain facts with structured output, and passes each through the exact same source-message, credential
+written only with a genuine owner-channel message cited and the owner's words quoted, which the runtime
+checks—rejecting background worker transcripts (`task_state/background/*/conversation_<chat>.json`), where the model API
+carries runtime briefs, delegation contracts and continuation prompts under `role="user"`, across `memory_store`,
+`ConversationRecall` user-speaker recall, `learning` approval checks, `skill_record` and the weekly exam. Because an
+agent busy editing a deliverable can forget to record a durable statement mid-turn, a quiet-period
+extractor scans newly archived owner-channel messages ten minutes after a conversation goes idle, views the newest
+prepended facts from the head of `## Sourced facts`, suppresses near-duplicate re-extractions by bigram Jaccard overlap,
+and passes each candidate through the exact same source-message, origin, credential
 and verbatim-quote gate before saving or superseding a prior fact. Verified tool observations (`actions/*.json` SHA-256 receipts) about APIs,
 data sources and repositories also index into a bi-temporal shared work-fact store (`valid_from`, `valid_to`,
 `superseded_by`) across the learning roles (the private agent is excluded by its role table in code), so discoveries
@@ -1013,6 +1017,7 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-12-06 | A skill edit the owner had approved was back on his list nine minutes later: a release paused the task that was mending the edit's trial case, the reader that asks whether the mending has ended kept its own list of live statuses without `pausing`, and on a subscription route the pause only made each tool call fail, so the model's "my tools stopped responding" was saved as the task's result and shown as its conclusion | What a status means is said once, in the lifecycle (seven copied lists removed, a test fails on a new copy); a stop raised inside a tool call ends a live session on both subscription routes; a turn that returns while its task is pausing leaves no result |
 | 2026-12-06 | The coordinator's median reply time rose from about 55 to about 150 seconds, all of it before the first tool call: every request parsed every receipt the agent had ever written (17,124 files) to build a lookup used only after an interruption, two seconds when the files were in the operating system's memory and two minutes when they were not | Receipts are read only for calls whose result is missing, newest first; an ordinary request opens none. Output compared equal on saved conversations before the change went in |
 | 2026-12-11 | Self-improvement stopped at `SKILL.md` prose while delegation acceptance appended unreviewed brief notes straight into `references/briefs/lessons.md` (an ungated self-modification leak), rehearsal receipt matching fell back positionally when tool inputs changed, `worktree.py` skipped `<home>` checkouts, and runtime defects required outside edits with no last-known-good rollback | One layer registry (`layers.py`) routes skills, `## Lessons`-only identity ledgers, JSON-checked delegation contracts (unreviewed notes moved to `observations.md`), and runtime code while enforcing `layers.PROTECTED` at three independent seams; `replay.py` extracts live/zipped episodes with 50-tool `SIDE_EFFECT` classes, strict canonicalised receipt divergence, step-prefix replay, A/A bootstrap floors and calibrated cross-provider judging; `trials.py` and `pruning.py` add `exposed_to` unseen sampling, an origin-token specificity critic and weekly retirement candidates; `code_changes.py`, fail-closed `<home>` worktrees, preserved `lkg.json` snapshots, `tabularium release rollback`, and a 24h local-fault `watchdog.py` inside `supervisor.py` gate agent-built code releases behind red tests, four runtime gates and the owner's `Harness release` verdict |
+| 2026-12-13 | Token and memory audit across the three learning roles uncovered 169 fake "owner" facts extracted from background worker transcripts (95–97% of the librarian's and engineer's sourced facts, and 40% of the coordinator's) because worker briefs and continuation prompts enter `ConversationRecall` under API `role="user"`, while `fact_extractor` sliced the oldest 40 facts (`[-40:]`) of a newest-first prepended section—blinding the examiner to recent facts and re-extracting duplicates | `is_background_source` and `BACKGROUND_SOURCE_SQL` separate `task_state/background/` worker transcripts from genuine owner-channel messages at the write, recall, approval and exam boundaries (`memory_store.record_fact`, `fact_extractor`, `memory_exam`, `ConversationRecall`, `learning.owner_said`, `skill_record`); `fact_extractor` slices from the prepended head (`[:80]`), excludes one-off deliverable routing, and drops bigram-Jaccard (`>= 0.72`) near-duplicates, cutting per-turn seed memory overhead by 52–91% across the cast |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
