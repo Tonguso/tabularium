@@ -151,9 +151,12 @@ def _next_owner_message(agent_dir, chat, after):
         return ""
     since = datetime.fromtimestamp(after).isoformat(timespec="minutes")
     until = datetime.fromtimestamp(after + 3 * 86400).isoformat(timespec="minutes")
+    from tabularium.memory.conversation_recall import BACKGROUND_SOURCE_SQL
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-        row = db.execute("SELECT text FROM messages WHERE chat=? AND speaker='user' AND said_at>? AND said_at<? "
-                         "ORDER BY said_at, id LIMIT 1", (str(chat), since, until)).fetchone()
+        cols = {r[1] for r in db.execute("PRAGMA table_info(messages)").fetchall()}
+        bg_clause = f" AND {BACKGROUND_SOURCE_SQL}" if "source" in cols else ""
+        row = db.execute("SELECT text FROM messages WHERE chat=? AND speaker='user' AND said_at>? AND said_at<?" + bg_clause +
+                         " ORDER BY said_at, id LIMIT 1", (str(chat), since, until)).fetchone()
     text = re.sub(r"^\[[^\]]*\]\s*", "", row[0]) if row else ""          # drop the timestamp prefix
     text = re.sub(r"^\[" + re.escape(roster.owner()) + r" is replying[^\]]*\]\s*", "", text)
     return _short(text, 90)

@@ -322,6 +322,76 @@ class MemoryAndLearningOverhaulTests(unittest.TestCase):
             self.assertEqual(dashboard.TASK_STORES, {})
             self.assertIsNone(dashboard.TASKS)
 
+    def test_background_worker_prompts_never_treated_as_owner_words_or_duplicated(self):
+        from datetime import datetime
+        from tabularium.memory import memory_store
+
+        cal = make_agent("librarian", self.cal_dir)
+        cal.MEMORY_FILE.write_text("# Cal\n\n<!-- MEMORY-DETAIL-BELOW -->\n", encoding="utf-8")
+
+        bg_conv = self.cal_dir / "task_state" / "background" / "17" / "conversation_1.json"
+        bg_conv.parent.mkdir(parents=True, exist_ok=True)
+        bg_text = "[2026-12-10 Thursday 10:00] Research request contract (local caller; scope only, not permission to exceed boundaries)"
+        bg_conv.write_text(json.dumps([
+            {"role": "user", "content": bg_text},
+            {"role": "assistant", "content": "Pack findings ready."},
+        ]), encoding="utf-8")
+        cal._recall.ingest_saved(1)
+
+        from contextlib import closing
+        with closing(sqlite3.connect(cal._recall.path)) as db:
+            bg_id = db.execute("SELECT id FROM messages WHERE speaker='user' AND instr(text, 'Research request contract')>0").fetchone()[0]
+
+        # 1. Direct record_fact rejects worker brief as owner decision/preference/domain_fact
+        with self.assertRaisesRegex(ValueError, "worker briefs"):
+            memory_store.record_fact(
+                cal.MEMORY_FILE, cal._recall, 1,
+                "Scope is bounded by research request contract", "domain_fact",
+                f"message:{bg_id}", "Research request contract",
+            )
+
+        # 2. learning.owner_said rejects worker brief as approval quote
+        with self.assertRaisesRegex(ValueError, "Exact user approval quote not found"):
+            learning.owner_said(self.cal_dir, 1, bg_id, "Research request contract")
+
+        # 3. recall.search(speaker='user'), recall.latest, and memory_exam.pick_sources exclude worker briefs
+        self.assertEqual(cal._recall.search(1, query="Research request contract", speaker="user")["matches"], [])
+        self.assertEqual(cal._recall.latest(1, ["request contract"], before="2026-12-11T00:00"), [])
+        self.assertEqual(memory_exam.pick_sources(cal._recall, 1, now=datetime(2026, 12, 12, 12, 0)), [])
+
+        # 4. fact_extractor skips background prompts, shows newest prepended facts (>40), and drops near-duplicates
+        for idx in range(45):
+            mid_i = cal._recall.note(1, f"[2026-12-11 Friday 09:{idx:02d}] Durable standing rule number {idx:02d} for testing.", "telegram")
+            memory_store.record_fact(
+                cal.MEMORY_FILE, cal._recall, 1,
+                f"Durable standing rule number {idx:02d} for testing.", "user_decision",
+                f"message:{mid_i}", f"Durable standing rule number {idx:02d} for testing.",
+            )
+        # Advance cursor just before a fresh real message so only the new message + any newer rows are scanned
+        real_mid = cal._recall.note(1, "[2026-12-12 Saturday 14:00] Durable standing rule number 44 for testing again.", "telegram")
+        (self.cal_dir / "task_state" / "fact_extractor_state.json").write_text(json.dumps({"1": bg_id - 1}), encoding="utf-8")
+
+        seen_prompts = []
+
+        def fake_examiner(prompt, schema):
+            seen_prompts.append(prompt)
+            return json.dumps({
+                "items": [{
+                    "message_id": real_mid,
+                    "quote": "Durable standing rule number 44 for testing",
+                    "kind": "user_decision",
+                    "content": "Durable standing rule number 44 for testing.",
+                    "supersedes": "",
+                }]
+            })
+
+        # Set cursor right before real_mid while keeping bg_conv re-checked
+        (self.cal_dir / "task_state" / "fact_extractor_state.json").write_text(json.dumps({"1": real_mid - 1}), encoding="utf-8")
+        res = fact_extractor.extract_for_chat(cal, 1, examiner=fake_examiner)
+        self.assertEqual(res["recorded"], [])  # near-duplicate of newest prepended fact #44 skipped
+        self.assertIn("Durable standing rule number 44", seen_prompts[0])  # newest prepended fact visible in existing_block
+        self.assertNotIn("Research request contract", seen_prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

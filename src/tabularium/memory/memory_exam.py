@@ -95,7 +95,8 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
             if raw_text:
                 last_assistant = raw_text[:500]
             continue
-        if r["speaker"] != "user" or r["source"] == "dashboard":
+        from tabularium.memory.conversation_recall import is_background_source
+        if r["speaker"] != "user" or r["source"] == "dashboard" or is_background_source(r["source"]):
             continue
         from tabularium.memory.memory_store import contains_secret
         text = raw_text

@@ -13,6 +13,7 @@ import time
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.core import roster
 from tabularium.memory import memory_exam, memory_review, memory_store
+from tabularium.memory.conversation_recall import BACKGROUND_SOURCE_SQL, is_background_source
 
 QUIET_SECONDS = 600
 MIN_MESSAGE_CHARS = 20
@@ -31,7 +32,8 @@ New messages from {owner} since the last check:
 {messages}
 
 Identify ONLY durable facts that should still hold next month: a standing preference, an organizational/project fact,
-a scope boundary, or an explicit standing rule. Skip one-off task instructions (slide edits, formatting one file),
+a scope boundary, or an explicit standing rule. Skip one-off task instructions (slide edits, formatting one file, running one
+experiment or phase, building the next basket, sending one specific pack or deliverable to an email/channel),
 questions, greetings, button clicks, and anything already covered by the existing facts unless {owner} explicitly changed
 or reversed an existing fact (in which case set `supersedes` to that existing 16-hex fact id).
 
@@ -93,12 +95,12 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
         if last_id is None:
             # First run initializes cursor near the tail so historical backlog is not re-billed; examines last 10 user messages.
             tail = db.execute(
-                "SELECT id FROM messages WHERE chat=? AND speaker='user' ORDER BY id DESC LIMIT ?",
+                f"SELECT id FROM messages WHERE chat=? AND speaker='user' AND source<>'dashboard' AND {BACKGROUND_SOURCE_SQL} ORDER BY id DESC LIMIT ?",
                 (str(chat_id), MAX_BATCH),
             ).fetchall()
             last_id = (tail[-1]["id"] - 1) if tail else 0
         rows = db.execute(
-            "SELECT id, text, said_at, source FROM messages WHERE chat=? AND speaker='user' AND id>? ORDER BY id LIMIT ?",
+            f"SELECT id, text, said_at, source FROM messages WHERE chat=? AND speaker='user' AND source<>'dashboard' AND {BACKGROUND_SOURCE_SQL} AND id>? ORDER BY id LIMIT ?",
             (str(chat_id), int(last_id), MAX_BATCH),
         ).fetchall()
     if not rows:
@@ -107,7 +109,7 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
     candidates = []
     for r in rows:
         txt = (r["text"] or "").strip()
-        if r["source"] == "dashboard" or len(txt) < MIN_MESSAGE_CHARS or txt.startswith(("/", "Skill edit lesson-")):
+        if r["source"] == "dashboard" or is_background_source(r["source"]) or len(txt) < MIN_MESSAGE_CHARS or txt.startswith(("/", "Skill edit lesson-")):
             continue
         if txt.rstrip().endswith(("?", "？")):
             continue
@@ -129,13 +131,15 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
     if not mem_path.exists():
         mem_path.write_text("# Memory\n", encoding="utf-8")
     existing_facts = memory_review.sourced_facts(mem_path.read_text(encoding="utf-8-sig"))
-    existing_block = "\n".join(f"- {f['id']}: {f['content']}" for f in existing_facts[-40:]) or "(none)"
+    # `record_fact` prepends newest facts right under `## Sourced facts`, so slice from the head (newest first).
+    existing_block = "\n".join(f"- {f['id']}: {f['content']}" for f in existing_facts[:80]) or "(none)"
     msg_block = "\n".join(f"- message {c['id']} ({c['said_at']}): {json.dumps(c['text'], ensure_ascii=False)}" for c in candidates)
 
     raw = examiner(EXTRACT_PROMPT.format(existing=existing_block, messages=msg_block, owner=roster.owner()), EXTRACT_SCHEMA)
     parsed = json.loads(raw or "{}")
     valid_ids = {c["id"] for c in candidates}
     known_fact_ids = {f["id"] for f in existing_facts}
+    existing_grams = [memory_review._grams(f["content"]) for f in existing_facts]
     recorded = []
     for item in parsed.get("items") or []:
         mid = item.get("message_id")
@@ -144,12 +148,16 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
         sup = str(item.get("supersedes") or "").strip()
         if sup and sup not in known_fact_ids:
             sup = ""
+        content_txt = str(item.get("content") or "").strip()
+        cand_grams = memory_review._grams(content_txt)
+        if not sup and cand_grams and any(memory_review.jaccard(cand_grams, eg) >= 0.72 for eg in existing_grams):
+            continue
         try:
             res = memory_store.record_fact(
                 mem_path,
                 recall,
                 chat_id,
-                str(item.get("content") or "").strip(),
+                content_txt,
                 str(item.get("kind") or "").strip(),
                 f"message:{mid}",
                 str(item.get("quote") or "").strip(),
@@ -157,6 +165,8 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
             )
             if res.startswith(("Recorded fact ", "Current fact updated")):
                 recorded.append(res)
+                if cand_grams:
+                    existing_grams.append(cand_grams)
         except (ValueError, OSError):
             continue
 

@@ -92,12 +92,23 @@ def propose(root, chat, content, source, task_type='other'):
     return key
 
 
+def _owner_message_row(recall: Path, chat, source_id: int):
+    from tabularium.memory.conversation_recall import is_background_source
+    with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute('SELECT * FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
+    if not row or row['speaker'] != 'user':
+        return None
+    if 'source' in row.keys() and is_background_source(row['source']):
+        return None
+    return row
+
+
 def owner_said(root, chat, source_id, quote):
     """The owner's own words: message id + exact quote, checked against the conversation record, or ValueError."""
     recall = Path(root).resolve() / 'task_state/conversation_recall.sqlite3'
-    with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
-        row = db.execute('SELECT speaker,text FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
-    if not (quote or '').strip() or not row or row[0] != 'user' or quote not in row[1]:
+    row = _owner_message_row(recall, chat, source_id)
+    if not (quote or '').strip() or not row or quote not in row['text']:
         raise ValueError('Exact user approval quote not found.')
 
 
@@ -693,9 +704,8 @@ def approve(root, chat, key, source_id, quote, skip_trial=False, reason=''):
     only when he said no trial is needed, and the lesson records that it was skipped (2026-10-20)."""
     root = Path(root).resolve()
     recall = root / 'task_state/conversation_recall.sqlite3'
-    with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
-        row = db.execute('SELECT speaker,text FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
-    if not quote.strip() or not row or row[0] != 'user' or quote not in row[1]:
+    row = _owner_message_row(recall, chat, source_id)
+    if not quote.strip() or not row or quote not in row['text']:
         raise ValueError('Exact user approval quote not found.')
 
     def change(d):
@@ -923,9 +933,8 @@ def retire(root, chat, key, source_id, quote):
     remove: it is marked retired and the digest says the rule needs a new proposal."""
     root = Path(root).resolve()
     recall = root / 'task_state/conversation_recall.sqlite3'
-    with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
-        row = db.execute('SELECT speaker,text FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
-    if not quote.strip() or not row or row[0] != 'user' or quote not in row[1]:
+    row = _owner_message_row(recall, chat, source_id)
+    if not quote.strip() or not row or quote not in row['text']:
         raise ValueError('Exact user retirement quote not found.')
 
     def change(d):

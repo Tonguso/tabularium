@@ -13,6 +13,12 @@ from zoneinfo import ZoneInfo
 STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2}) [A-Za-z]+ (\d{2}:\d{2})\]")
 INTERNAL = ("[Session started:", "[Local recovery record]", "[Background scope update",
             "[System:", "Core memory loaded. Ready.", "Core memory loaded.")
+BACKGROUND_SOURCE_SQL = "instr(lower(replace(COALESCE(source, ''), '\\', '/')), '/task_state/background/') = 0"
+
+
+def is_background_source(source) -> bool:
+    """Worker transcripts under task_state/background carry API role='user' for runtime briefs, not the owner's words."""
+    return "/task_state/background/" in str(source or "").replace("\\", "/").lower()
 
 ALIASES = (
     ("work email", "工作邮箱", "公司邮箱"),
@@ -187,6 +193,8 @@ class ConversationRecall:
             where.append("substr(said_at,1,10)<=? AND said_at<>''"); args.append(date_to)
         if speaker:
             where.append("speaker=?"); args.append(speaker)
+            if speaker == "user":
+                where.append(BACKGROUND_SOURCE_SQL)
         scope, scope_args = list(where), list(args)
         db = self.connect()
         fallback = False
@@ -200,7 +208,7 @@ class ConversationRecall:
                 fts_tokens = list(dict.fromkeys(query_tokens(" ".join(terms), max_terms=48) + [t for t in terms if len(t) >= 2]))[:48]
                 expr = fts_match_expr(fts_tokens)
                 if expr:
-                    m_where = ["m." + w for w in where]
+                    m_where = [re.sub(r"\b(chat|said_at|speaker|source)\b", r"m.\1", w) for w in where]
                     fts_sql = (
                         "SELECT m.*, -bm25(messages_fts) AS score FROM messages_fts "
                         "JOIN messages m ON m.id = CAST(messages_fts.msg_id AS INTEGER) "
@@ -278,7 +286,7 @@ class ConversationRecall:
         if not keywords:
             return []
         where = " OR ".join("instr(lower(text),?)>0" for _ in keywords)
-        sql = (f"SELECT said_at,speaker,text FROM messages WHERE chat=? AND said_at<>'' AND said_at<? AND ({where}) "
+        sql = (f"SELECT said_at,speaker,text FROM messages WHERE chat=? AND said_at<>'' AND said_at<? AND {BACKGROUND_SOURCE_SQL} AND ({where}) "
                "ORDER BY said_at DESC,id DESC LIMIT ?")
         with closing(self.connect()) as db:
             rows = db.execute(sql, [str(chat), before or "9", *keywords, max(1, int(limit)) * 3]).fetchall()

@@ -193,8 +193,10 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
             row = db.execute("SELECT * FROM messages WHERE id=? AND chat=?", (ident, str(chat))).fetchone()
         if row is None or quote not in row["text"]:
             raise ValueError("Source message or exact quote not found for this chat.")
-        if (kind.startswith("user_") or kind == "domain_fact") and row["speaker"] != "user":
-            raise ValueError(f"Assistant text cannot establish {roster.owner()}'s decision, preference or domain fact.")
+        from tabularium.memory.conversation_recall import is_background_source
+        row_source = row["source"] if "source" in row.keys() else ""
+        if (kind.startswith("user_") or kind == "domain_fact") and (row["speaker"] != "user" or is_background_source(row_source)):
+            raise ValueError(f"Assistant text or worker briefs cannot establish {roster.owner()}'s decision, preference or domain fact.")
         if kind == "assistant_proposal" and row["speaker"] != "assistant":
             raise ValueError("An assistant proposal requires an assistant source.")
         if kind == "observation":

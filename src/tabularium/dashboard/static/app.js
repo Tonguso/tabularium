@@ -145,7 +145,7 @@ $('audit-form').onsubmit=e=>{e.preventDefault();auditOffset=0;loadAudit()};$('au
 // Drafts survive status refreshes. Routes apply at the next new turn, not midway through a task.
 const routeKinds={openai_subscription:'ChatGPT subscription',anthropic_subscription:'Claude subscription',gemini_subscription:'Gemini subscription',openai_api:'OpenAI API · paid',anthropic_api:'Anthropic API · paid',gemini_api:'Gemini API · paid'};
 const routeModels={
- openai:[['gpt-6.1-sol','GPT 6.1 Sol'],['gpt-6-sol','GPT 6 Sol'],['gpt-6-astra','GPT 6 Astra'],['gpt-6-luna','GPT 6 Luna'],['gpt-5.6-sol','GPT 5.6 Sol']],
+ openai:[['gpt-6.3-astra','GPT 6.3 Astra'],['gpt-6-sol','GPT 6 Sol'],['gpt-6-astra','GPT 6 Astra'],['gpt-6-luna','GPT 6 Luna'],['gpt-5.6-sol','GPT 5.6 Sol']],
  anthropic:[['claude-sonnet-5-5','Claude Sonnet 5.5'],['claude-opus-5-5','Claude Opus 5.5'],['claude-haiku-4-5','Claude Haiku 4.5'],['claude-fable-5-1','Claude Fable 5.1'],['claude-sonnet-5','Claude Sonnet 5']],
  gemini:[['gemini-4-carbon-high','Gemini 4 Carbon (High)'],['gemini-4-carbon-medium','Gemini 4 Carbon (Medium)'],['gemini-4-hydrogen-high','Gemini 4 Hydrogen (High)'],['gemini-4-hydrogen-xhigh','Gemini 4 Hydrogen (XHigh)'],['gemini-4-argon-high','Gemini 4 Argon (High)'],['gemini-3.8-flash-high','Gemini 3.8 Flash (High)'],['gemini-3.8-flash-medium','Gemini 3.8 Flash (Medium)']]
 };
@@ -177,7 +177,7 @@ function routingPanel(name,a){
  let o=a.routing_override,want=o?o.kind+'|'+o.model:'';if(o&&![...pick.options].some(x=>x.value===want))pick.append(new Option(o.model+' · '+routeKinds[o.kind]+' (saved)',want));pick.value=want;
  pick.onchange=async()=>{let [kind,model]=pick.value.split('|');pick.disabled=true;try{let d=await api('/api/model',{agent:name,kind:kind||'',model:model||''});toast(d.message);await refresh()}catch(e){toast(e.message,true);pick.disabled=false}};
  form.append(routeField('Running on',pick));
- let draft=routeDrafts[name]||(routeDrafts[name]=JSON.parse(JSON.stringify(a.routing?.routes?.length?a.routing:{enabled:true,routes:[{kind:'openai_subscription',model:'gpt-6.1-sol'},{kind:'anthropic_subscription',model:'claude-sonnet-5-5'},{kind:'openai_api',model:'gpt-6.1-sol'}]})));
+ let draft=routeDrafts[name]||(routeDrafts[name]=JSON.parse(JSON.stringify(a.routing?.routes?.length?a.routing:{enabled:true,routes:[{kind:'openai_subscription',model:'gpt-6.3-astra'},{kind:'anthropic_subscription',model:'claude-sonnet-5-5'},{kind:'openai_api',model:'gpt-6.3-astra'}]})));
  form.append(el('h3','Model sequence'),el('p','Each step is one billing route and its model; a route can be used once. Steps run top to bottom, and only ↑ and ↓ change the order.','muted'));
  draft.routes.forEach((route,index)=>{
   // One choice per step, routes used by other steps greyed out: a step never moves because another was edited
