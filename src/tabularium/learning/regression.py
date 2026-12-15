@@ -243,7 +243,8 @@ def start_rerun(store, chat, case, attempt):
     note = ("\n\n[Evaluation rerun on synthetic inputs. Save the requested deliverables in your trial_output folder. "
             "Do not use personal history or external sources. Do not send, delegate or start other work.]")
     row = store.start(chat, request, case.get("context", "") + note,
-                      extra={"eval": {"case": case["id"], "attempt": attempt, "benchmark": fingerprint([case])}, "notify_telegram": False})
+                      extra={"eval": {"case": case["id"], "attempt": attempt, "benchmark": fingerprint([case]),
+                                       "fixtures": case.get("fixtures") or {}}, "notify_telegram": False})
     return row["id"]
 
 

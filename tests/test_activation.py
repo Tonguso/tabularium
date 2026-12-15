@@ -35,6 +35,23 @@ class Activation(unittest.TestCase):
         self.assertTrue(self.store.activated_since(CHAT, t0))
         self.assertFalse(unbacked(Reply("已重新打开这项任务，排队待执行。", work="started"), self.store.activated_since(CHAT, t0)))
 
+    def test_a_measurement_run_is_listed_only_while_it_is_in_flight(self):
+        """2026-12-13: a benchmark's reruns filled the ten-task list on the dashboard, the ones that ended short
+        under "Needs attention", and the real tasks were off the page."""
+        real = self.store.start(CHAT, "real work", completion_items=WORK)["id"]
+        put(self.store, real, "needs_attention")
+        ended = []
+        for n in range(12):
+            extra = {"eval": {"case": "c", "attempt": n}} if n % 2 else {"trial": {"cohort": "c"}}
+            ended.append(self.store.start(CHAT, f"[Eval c attempt {n}] measure", extra=extra)["id"])
+            put(self.store, ended[-1], "needs_attention" if n % 3 else "finished")
+        running = self.store.start(CHAT, "[Eval c attempt 13] measure", extra={"eval": {"case": "c", "attempt": 13}})["id"]
+        listed = [t["id"] for t in self.store.status(CHAT)]
+        self.assertEqual(listed, [running, real, self.old])
+        put(self.store, running, "needs_attention")
+        self.assertEqual([t["id"] for t in self.store.status(CHAT)], [real, self.old])
+        self.assertEqual(self.store.get(ended[0])["status"], "finished")                # the record itself is kept
+
     def test_a_failed_resume_status_only_and_earlier_tasks_do_not(self):
         with self.assertRaises(ValueError):
             self.store.control(CHAT, 999, "resume")

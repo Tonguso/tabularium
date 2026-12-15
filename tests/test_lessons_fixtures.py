@@ -69,6 +69,33 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(agent._tool_scope, {"read_file", "write_file"})                 # no fixture, no tool
             self.assertIsNone(trials.scripted(agent, "execute_command", {"command": "x"}))
 
+    def test_a_benchmark_rerun_is_given_its_case_s_fixtures_like_a_trial(self):
+        """2026-12-13: a benchmark ran four cases that read input files; no rerun was given them, and each worker
+        reported the files missing. The rerun's stored context is what its worker is prepared from."""
+        from tabularium.records.background_runtime import TaskStore
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            for name in (trials.READS_ENV, trials.TRIAL_DIR_ENV, trials.OVERRIDES_ENV):
+                os.environ.pop(name, None)
+            root = Path(tmp) / "coordinator"; root.mkdir()
+            store = TaskStore(root)
+            ident = regression.start_rerun(store, 1, case(FIXTURES), 1)
+            context, folder = store.task_context(ident), store.directory(ident)
+            trials.prepare_worker(context, folder)
+            inputs = folder / "trial_output" / "inputs" / "inputs" / "members.csv"
+            self.assertEqual(inputs.read_text(encoding="utf-8"), FIXTURES["files"][0]["content"])
+            self.assertIn(str(inputs), trials.worker_prompt(context, "Do the task."))
+            with contextlib.redirect_stdout(io.StringIO()):
+                agent = make_agent("coordinator", root)
+            trials.scope(agent, context)
+            self.assertEqual(agent._tool_scope, {"read_file", "write_file", "task_checkpoint", "verify_requirement",
+                                                 "delegate", "execute_command", "web_search"})
+            self.assertIn("weights sum to 1.1", str(agent.execute_tool("execute_command", {"command": "python check.py"}, 1)))
+            self.assertIn("revenue 12.3bn", str(agent.execute_tool("web_search", {"query": "10-K"}, 1)))
+            plain = store.task_context(regression.start_rerun(store, 1, case(), 2))        # a case without fixtures
+            trials.scope(agent, plain)
+            self.assertEqual(agent._tool_scope, {"read_file", "write_file", "task_checkpoint", "verify_requirement"})
+            self.assertEqual(trials.worker_prompt(plain, "Do the task."), "Do the task.")
+
     def test_every_learning_role_carries_the_one_lesson_guidance_and_the_private_role_does_not(self):
         from tabularium.core import roster
         with tempfile.TemporaryDirectory() as tmp:

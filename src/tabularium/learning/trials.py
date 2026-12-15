@@ -155,6 +155,14 @@ def isolated(context):
     return bool((context or {}).get("trial") or (context or {}).get("eval"))
 
 
+def fixtures(context):
+    """What an isolated run is given in place of the outside world: the case's input files and scripted tool
+    results. A lesson trial and a benchmark rerun declare them the same way and are served by the same code.
+    Until 2026-12-15 only a trial was: a benchmark rerun of a case with input files found none of them."""
+    context = context or {}
+    return (context.get("trial") or context.get("eval") or {}).get("fixtures") or {}
+
+
 def prepare_worker(context, folder):
     if not isolated(context):
         return
@@ -171,24 +179,24 @@ def prepare_worker(context, folder):
         os.environ[READS_ENV] = json.dumps([trial["skill"]])
         if trial.get("checks_root"):
             os.environ["AGENT_SKILL_CHECKS_ROOT"] = str(trial["checks_root"])
-        for f in (trial.get("fixtures") or {}).get("files", []):      # declared inputs, inside the run's own folder
-            target = output / "inputs" / f["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(f.get("content", ""), encoding="utf-8")
+    for f in fixtures(context).get("files", []):                      # declared inputs, inside the run's own folder
+        target = output / "inputs" / f["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f.get("content", ""), encoding="utf-8")
 
 
 def scope(runtime, context=None):
     names = {(t.get("function") or t).get("name") for t in runtime._all_tools("anthropic")}
     runtime._tool_scope = names - BLOCKED_TOOLS
     trial = (context or {}).get("trial")
+    runtime._fixtures = fixtures(context)
+    scripted_tools = {SCRIPTED[k] for k in runtime._fixtures if k in SCRIPTED}   # answered from the fixture, never live (scripted())
     if trial:
-        fixtures = trial.get("fixtures") or {}
-        allowed = {"read_file", "write_file"} | {SCRIPTED[k] for k in fixtures if k in SCRIPTED}
-        runtime._tool_scope = names & allowed          # a scripted tool answers from the fixture, never live (scripted())
+        runtime._tool_scope = names & ({"read_file", "write_file"} | scripted_tools)
         runtime._trial = trial
         runtime.MAX_TOOL_ITERATIONS = trial["max_steps"]
     elif ((context or {}).get("eval") or {}).get("benchmark"):
-        runtime._tool_scope &= {"read_file", "write_file", "task_checkpoint", "verify_requirement"}
+        runtime._tool_scope = names & ({"read_file", "write_file", "task_checkpoint", "verify_requirement"} | scripted_tools)
 
 
 def skill_prompt(prompt, baseline, candidate):
@@ -204,13 +212,13 @@ SCRIPTED = {"delegate": "delegate", "verify": "execute_command", "search": "web_
 
 
 def worker_prompt(context, own):
-    """The system prompt of a trial or calibration run: the worker's own (`own`, the prompt this agent's worker
+    """The system prompt of an isolated run (a trial, a calibration, a benchmark rerun): the worker's own (`own`, the prompt this agent's worker
     would have for any task), with the skill under evaluation in place of the copy it carries. Until 2026-11-30
     whoever started the trial supplied a prompt and the worker used that instead of its own: a trial started from
     the dashboard ran on the identity file alone, without the runtime's rules, so its runs behaved unlike the agent
     and unlike the runs of a trial the agent started itself."""
     prompt = own
-    for method, frozen in (context['trial'].get('overrides') or {}).items():
+    for method, frozen in ((context.get('trial') or {}).get('overrides') or {}).items():
         if str(method).endswith('.py'):          # a check script is run, not read
             continue
         try:
@@ -218,7 +226,7 @@ def worker_prompt(context, own):
         except OSError:
             live = ''
         prompt = skill_prompt(prompt, live, Path(frozen).read_text(encoding='utf-8'))
-    files = (context['trial'].get('fixtures') or {}).get('files') or []
+    files = fixtures(context).get('files') or []
     if files:
         base = Path(os.environ.get(TRIAL_DIR_ENV, '')) / 'inputs'
         prompt += '\n\nInput files for this task (read them with read_file): ' + ', '.join(str(base / f['path']) for f in files)
@@ -227,11 +235,10 @@ def worker_prompt(context, own):
 
 def scripted(runtime, name, inputs):
     """In a trial worker the declared fixtures answer the delegate, the verification command and the search with
-    canned results, so a method about them can be exercised without a side effect (2026-11-10). None outside a
-    trial, and for a tool the case declared no fixture for (the scope has already refused it)."""
-    trial = getattr(runtime, '_trial', None)
-    fixtures = (trial or {}).get('fixtures') or {}
-    if not trial or not fixtures:
+    canned results, so a method about them can be exercised without a side effect (2026-11-10). None outside an
+    isolated run, and for a tool the case declared no fixture for (the scope has already refused it)."""
+    fixtures = getattr(runtime, '_fixtures', None)
+    if not fixtures:
         return None
     if name == 'delegate' and 'delegate' in fixtures:
         d, action = fixtures['delegate'], inputs.get('action')

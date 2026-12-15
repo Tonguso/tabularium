@@ -1072,8 +1072,20 @@ class TaskStore:
             return db.execute("SELECT COALESCE(MAX(id),0) FROM tasks WHERE chat=?", (chat,)).fetchone()[0]
 
     def status(self, chat):
+        """The ten most recent pieces of work in this chat. A measurement the runtime runs on itself (a lesson trial,
+        a benchmark rerun) is listed only while it is in flight: once over, what it showed is in the trial or
+        benchmark record, and it is nobody's work to look at. Until 2026-12-15 it stayed in this list like any task:
+        one benchmark of 36 reruns pushed every real task off the dashboard, and each rerun that ended short stood
+        under "Needs attention"."""
+        rows = []
         with self.db() as db:
-            rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE chat=? ORDER BY id DESC LIMIT 10", (chat,))]
+            for r in db.execute("SELECT * FROM tasks WHERE chat=? ORDER BY id DESC", (chat,)):
+                context = self.task_context(r["id"])
+                if (context.get("trial") or context.get("eval")) and r["status"] not in lifecycle.IN_FLIGHT:
+                    continue
+                rows.append(dict(r))
+                if len(rows) == 10:
+                    break
         for row in rows:
             row["delegations"] = self.delegations(row["id"])
             if row["delegations"]:
@@ -1797,7 +1809,7 @@ def worker(ident, agent_dir, role, attempt=None):
                 "work actually succeeded. Do not promise recovery unless it has actually been started. "
                 "Keep relevant findings, evidence and deliverables; avoid an administrative preamble."
             )
-            if task_context.get("trial"):
+            if trials.isolated(task_context):
                 agent.SYSTEM_PROMPT = trials.worker_prompt(task_context, agent.SYSTEM_PROMPT)
             from tabularium.memory.memory_store import atomic_text
             from tabularium.records import worktree
