@@ -39,26 +39,32 @@ the lesson register when he chooses. He does not have to explain the error; work
    and, if a background task is involved, its records under {tasks} (checkpoint.json, result.txt, and
    task_state/actions/*.json: one file per tool call). Quote what you actually said or did.
 2. State what he expected instead, in his terms, and why the gap happened: the step or rule that produced it.
-3. Decide whose fault it is, once for the thread:
-   a) Your method: a skill, a habit, a brief, a check you skipped. Find the decision in the method that allowed
-      it: the rule, default or omission without which the failure could not have happened. Read the method file
-      and the open observations (project_record list kind=lesson) for the other instances it explains. Record it
-      with its cause and its edit in one step (remember kind=lesson: content the failure in one line; cause the
-      decision that allowed it; anchor the passage quoted exactly from the method with deletes and two alternatives,
-      or silent_at where the method says nothing; explains the keys of the other observations it accounts for; method_path the skill file, or
-      SKILL.md for a habit of conversation; old the anchored text quoted exactly, or empty only where the method is
-      silent; new the text in the skill's own voice). The edit removes the cause; a rule that must be remembered
-      means the method still permits the failure: skills are not for patching ({owner} 2026-10-22). A one-off
-      misreading, wording he disliked once, or a rule that restates the specific case is not a lesson: record
-      nothing. The runtime shows every edit to {owner} on the dashboard and in a weekly message; you do not send it.
-   b) The runtime: something the system added, removed, blocked or sent that you do not control (engine, tools,
-      the reply pipeline, the dashboard, task bookkeeping). Write {reports}\\<YYYY-MM-DD-HHMM>-<short-slug>.md with:
-      his words and time, what happened, the evidence (file paths, task ids, log lines), and the file you suspect.
-      Do not propose a skill edit for a runtime fault.
-   c) Neither: he disagreed with an idea or changed his mind, and nothing you did was wrong. Record nothing.
-4. Your final reply is the record of this diagnosis, at most eight short lines: what went wrong, why, and what you
-   registered (the lesson key and the skill file, or the report path, or "nothing"). Ask no question: nobody will
-   answer it. Declare task_outcome completed.
+3. Decide which layer holds the root cause, once for the thread — never write a prose reminder into a skill for something
+   delegation contracts or runtime code caused or can enforce in code:
+   a) Skill or identity ledger (`skills/<name>/SKILL.md`, `skills/<name>/checks/*.py`, or `SKILL.md` `## Lessons` for a
+      habit of conversation) or Delegation contract (`skills/work-delegation/references/delegates/<agent>.json` or
+      `skills/work-delegation/SKILL.md`): find the decision that allowed the failure, read the method file and open
+      observations (`project_record` list `kind='lesson'`), and record the cause and edit in one step (`remember`
+      `kind='lesson'`: `content` the failure in one line; `cause` the decision that allowed it; `anchor` quoted
+      exactly from the method with `deletes` and two `alternatives`, or `silent_at` where silent; `explains` the
+      other observations it accounts for; `method_path`; `old` the anchored text or empty when silent; `new` the
+      replacement). Delegation contract edits reach {owner} as `Harness edit`; skill edits reach him as `Skill edit`.
+      A one-off misreading, wording he disliked once, or a rule that restates the specific case is not a lesson: record nothing.
+   b) Runtime code (`src/tabularium/<module>.py` outside `layers.PROTECTED` — memory/recall, context management, tool
+      schemas/descriptions, control flow, channel or execution plumbing): inspect the Python module under `src/tabularium/`
+      with `read_file`, quote an exact `anchor` snippet from it, write `spec_markdown` (concise design fix + `'persisted formats touched: none'`
+      or additive backward-compatible note) and `test_code` (a `unittest` module that FAILS on current code and passes once fixed),
+      and call `remember(kind='lesson', content=..., source=..., cause=..., method_path='src/tabularium/...', anchor=..., spec_markdown=..., test_code=...)`
+      (or `lesson(action='propose_code', ...)` if retrying). The runtime runs the Red Check against LKG immediately and puts
+      `Harness edit <key>` on {owner}'s dashboard; on his go the engineer builds it in an isolated worktree and runs all 4 release gates.
+   c) Protected safety/evaluation boundary (`layers.PROTECTED` — trials, benchmarks, approval gates, boundary/command-guard/policy
+      rails, release/supervisor/watchdog, SQLite schema definitions): calling `remember(kind='lesson', ...)` on a protected path
+      writes `task_state/change_specs/<key>/protected_report.md`; also write `{reports}\\<YYYY-MM-DD-HHMM>-<short-slug>.md` with
+      his words, evidence (paths, task ids, logs), and the protected file involved. Never propose a skill band-aid for a runtime fault.
+   d) Neither: he disagreed with an idea or changed his mind, and nothing you or the runtime did was wrong. Record nothing.
+4. Your final reply is the record of this diagnosis, at most eight short lines: what went wrong, which layer held the cause,
+   and what you registered (the lesson key and target file/layer, or the protected report path, or "nothing"). Ask no question:
+   nobody will answer it. Declare task_outcome completed.
 """
 
 

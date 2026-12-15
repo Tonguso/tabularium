@@ -216,12 +216,18 @@ def _memory_tool_schema():
                     'are checked, the truth is not; supersedes=<fact id> replaces a prior sourced fact '
                     'and keeps its history. kind=note appends a dated unsourced note (never for '
                     "{owner}'s decisions or preferences: those need a source and quote). kind=lesson "
-                    'records a lesson: a claim about the decision in a method that allowed a failure, with the edit that removes it (source: message:<id> of the request that went wrong, or the task checkpoint path; content: the failure in one line; '
-                    'cause: the decision that allowed it; anchor: the passage quoted exactly from the method, which old must contain, or silent_at: where the method says nothing; explains: keys of the other open observations this cause accounts for, one instance being enough only when the source is a task record or his message; '
-                    'method_path: the skill file, or SKILL.md for a habit of conversation; '
-                    'old: the current text to rewrite, or empty, only where the method is silent, to add a ledger entry; new: the new text in the '
-                    "skill's own voice): nothing is recorded without the cause and the edit, and nothing changes until {owner} "
-                    'approves it; the runtime shows him the edit. A reminder to remember something is not a lesson: the edit removes the condition that made the failure possible. Use it whenever you find you would do something '
+                    'records a lesson across any layer: (1) a skill (`skills/<name>/SKILL.md` or `skills/<name>/checks/*.py`), '
+                    '(2) `SKILL.md` (`## Lessons` ledger only, for a habit of conversation), (3) a delegation contract '
+                    '(`skills/work-delegation/references/delegates/<agent>.json` or `skills/work-delegation/SKILL.md`), or '
+                    '(4) runtime code (`src/tabularium/<module>.py` outside `layers.PROTECTED`). For text layers (1-3), pass '
+                    'source (`message:<id>` or task checkpoint path), content (the failure in one line), cause (the decision that allowed it), '
+                    'anchor (exact passage from method_path, which old must contain) or silent_at, explains, method_path, old, and new. '
+                    'For runtime code (4), pass content, source, cause, method_path (`src/tabularium/...`), anchor (exact code line/snippet from method_path), '
+                    'spec_markdown (change spec including `persisted formats touched: none` or additive backward-compatible note), and '
+                    'test_code (a unittest regression test that fails on current code and passes once fixed): the runtime runs the Red Check '
+                    "against LKG and shows `Harness edit <key>` to {owner} on the dashboard (targets in `layers.PROTECTED` automatically write a protected report instead). "
+                    'Nothing changes until {owner} approves it. A reminder in SKILL.md for something runtime code caused or should enforce is a patch: fix the layer where the cause lives. '
+                    'Use it whenever you find you would do something '
                     'differently next time, in the foreground too. kind=thread keeps working memory: '
                     'name, state (position + next step), done, pinned, owner_asked=true when {owner} '
                     'asked to track or drop it. old+new corrects one exact existing sentence and '
@@ -266,12 +272,15 @@ def _memory_tool_schema():
                                      'pinned': {'type': 'boolean'},
                                      'owner_asked': {'type': 'boolean'},
                                      'method_path': {'type': 'string',
-                                                     'description': 'lesson: the skill file the edit changes'},
-                                     'cause': {'type': 'string', 'description': 'lesson: the decision in the method that allowed the failure'},
-                                     'anchor': {'type': 'string', 'description': 'lesson: the passage quoted exactly from the method; old must contain it'},
+                                                     'description': 'lesson: skill file, SKILL.md, delegation contract JSON, or src/tabularium/*.py'},
+                                     'cause': {'type': 'string', 'description': 'lesson: the decision in the method or code that allowed the failure'},
+                                     'anchor': {'type': 'string', 'description': 'lesson: exact passage or code snippet quoted from method_path'},
                                      'silent_at': {'type': 'string', 'description': 'lesson: where the method says nothing, when there is no anchor'},
                                      'deletes': {'type': 'string', 'description': 'lesson: words from anchor that carried the wrong decision and do not survive in new'},
                                      'alternatives': {'type': 'array', 'items': {'type': 'string'}, 'description': 'lesson: two distinct designs considered for an anchored rewrite'},
                                      'siblings': {'type': 'array', 'items': {'type': 'object'}, 'description': 'lesson: edits or keep reasons for twin rules in other skills'},
-                                     'explains': {'type': 'array', 'items': {'type': 'string'}, 'description': 'lesson: keys of the other open observations this cause accounts for'}},
+                                     'explains': {'type': 'array', 'items': {'type': 'string'}, 'description': 'lesson: keys of the other open observations this cause accounts for'},
+                                     'spec_markdown': {'type': 'string', 'description': 'code lesson: change spec markdown (must declare persisted formats touched: none or additive note)'},
+                                     'test_code': {'type': 'string', 'description': 'code lesson: Python unittest module that fails on current LKG snapshot and passes once fixed'},
+                                     'extra_allowed_paths': {'type': 'array', 'items': {'type': 'string'}, 'description': 'code lesson: optional additional src/tabularium/*.py paths needed for the fix'}},
                       'required': []}}

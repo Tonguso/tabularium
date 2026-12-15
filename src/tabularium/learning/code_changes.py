@@ -225,6 +225,8 @@ def propose_code_spec(
     spec_markdown: str,
     test_code: str,
     extra_allowed_paths: list[str] | None = None,
+    cause_claim: str = "",
+    explains: list[str] | None = None,
 ) -> dict:
     """Validate code layer target, verify persisted-format declaration, prove Red Check on LKG, and register `Harness edit`."""
     home_p = Path(home_dir).resolve()
@@ -272,12 +274,14 @@ def propose_code_spec(
             "at": time.time(),
         }
         d["cause"] = {
-            "claim": f"Code defect in {layers.normalize_rel_path(layer.path, repo_root=home_p)}",
+            "claim": (cause_claim or "").strip() or f"Code defect in {layers.normalize_rel_path(layer.path, repo_root=home_p)}",
             "anchor": anchor,
             "deletes": "",
             "alternatives": [],
             "siblings": [],
         }
+        if explains:
+            d["explains"] = list(dict.fromkeys([lesson_key, *[str(x) for x in explains if x]]))
 
     learning._update(coord_p, chat, lesson_key, _save)
     return {"key": lesson_key, "status": "proposed", "layer": layer.name, "red": red_record}
@@ -553,3 +557,255 @@ def rollback_proposals(coord_dir: Path | str, chat: int, *, window_days: int = 1
                 }
             )
     return out
+
+
+def default_replay_gate(home_dir: Path | str, coord_dir: Path | str, lesson_key: str, worktree_dir: Path | str) -> dict:
+    """Offline episode & tool-receipt replay comparison between LKG `src` and candidate `worktree_dir / 'src'`."""
+    home_p = Path(home_dir).resolve()
+    coord_p = Path(coord_dir).resolve()
+    wt_p = Path(worktree_dir).resolve()
+    episodes = replay.load_episodes(coord_p)
+    if not episodes:
+        try:
+            replay.extract(coord_p, limit=6)
+            episodes = replay.load_episodes(coord_p)
+        except Exception:
+            episodes = []
+    unseen = [e for e in episodes if lesson_key not in (e.get("exposed_to") or [])][:4] or episodes[:4]
+
+    probe_script = (
+        "import json, os, pathlib, sys, tempfile\n"
+        "from tabularium.learning import replay\n"
+        "from tabularium.core import roster\n"
+        "from tabularium import agents\n"
+        "coord_p = pathlib.Path(sys.argv[1])\n"
+        "eps = json.loads(sys.argv[2])\n"
+        "with tempfile.TemporaryDirectory() as td:\n"
+        "    base = pathlib.Path(td)\n"
+        "    for spec in roster.current().agents:\n"
+        "        pdir = base / ('probe_' + spec.name); (pdir / 'task_state').mkdir(parents=True, exist_ok=True)\n"
+        "        os.environ['TABULARIUM_PROBE_DIR'] = str(pdir)\n"
+        "        adir = base / spec.name; (adir / 'task_state').mkdir(parents=True, exist_ok=True)\n"
+        "        (adir / 'skills' / 'talk-like-a-human-being').mkdir(parents=True, exist_ok=True)\n"
+        "        (adir / 'skills' / 'talk-like-a-human-being' / 'runtime-core.md').write_text('Plain.\\n', encoding='utf-8')\n"
+        "        (adir / 'SKILL.md').write_text('# Identity\\n', encoding='utf-8')\n"
+        "        (adir / 'memory.md').write_text('# Memory\\n', encoding='utf-8')\n"
+        "        app = agents.build(adir, spec.name)\n"
+        "        replay.verify_tool_classifications(app._all_tools('anthropic'))\n"
+        "checked_receipts = 0\n"
+        "for ep in eps:\n"
+        "    srv = replay.ReplayReceiptServer(coord_p, ep)\n"
+        "    for r in (ep.get('receipts') or []):\n"
+        "        srv.resolve(r['tool'], r.get('inputs') or {})\n"
+        "        checked_receipts += 1\n"
+        "print(json.dumps({'ok': True, 'episodes': len(eps), 'receipts': checked_receipts}))\n"
+    )
+
+    def _probe(src_path: Path) -> dict:
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join([str(src_path), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
+        proc = subprocess.run(
+            [_python_exe(), "-B", "-X", "utf8", "-c", probe_script, str(coord_p), json.dumps(unseen)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            cwd=str(home_p),
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stdout + "\n" + proc.stderr).strip()[-800:]}
+        for line in reversed(proc.stdout.strip().splitlines()):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+        return {"ok": False, "error": "No JSON output from replay probe"}
+
+    lkg_src, _ = _lkg_src_dir(home_p)
+    lkg_res = _probe(lkg_src)
+    cand_res = _probe(wt_p / "src")
+    ok = bool(cand_res.get("ok")) and (not lkg_res.get("ok") or int(cand_res.get("receipts", 0)) >= int(lkg_res.get("receipts", 0)))
+    if ok and unseen:
+        try:
+            replay.update_episode_exposure(coord_p, [e["id"] for e in unseen if e.get("id")], lesson_key)
+        except Exception:
+            pass
+    return {
+        "ok": ok,
+        "episodes_checked": len(unseen),
+        "lkg": lkg_res,
+        "candidate": cand_res,
+        "note": f"Verified tool classifications and {cand_res.get('receipts', 0)} canonical receipts across {len(unseen)} episode(s).",
+    }
+
+
+def start_code_build(home_dir: Path | str, coord_dir: Path | str, chat: int, lesson_key: str) -> dict:
+    """Provision an isolated sparse `<home>` worktree on the engineer's TaskStore and start the implementation worker."""
+    from tabularium.records.background_runtime import TaskStore
+
+    home_p = Path(home_dir).resolve()
+    coord_p = Path(coord_dir).resolve()
+    rec = learning.read(coord_p, chat, lesson_key)
+    prop = rec.get("proposal") or {}
+    if not prop.get("code_spec") or not rec.get("spec_approved"):
+        raise ValueError(f"Lesson {lesson_key} is not an approved code change spec.")
+
+    eng_spec = roster.role_of("engineer")
+    if eng_spec is None:
+        raise ValueError("No engineer role configured in roster.json to build code lesson.")
+    eng_dir = (home_p / eng_spec.name).resolve()
+    eng_store = TaskStore(eng_dir, eng_spec)
+    allowed = list(prop.get("allowed_paths") or [])
+    spec_path = Path(prop["spec_path"])
+    test_path = Path(prop["test_path"])
+    spec_text = spec_path.read_text(encoding="utf-8") if spec_path.is_file() else ""
+    test_text = test_path.read_text(encoding="utf-8") if test_path.is_file() else ""
+    rel_test = f"tests/{test_path.name}"
+
+    brief = (
+        f"[Harness code build {lesson_key}] Implement the owner-approved runtime code lesson inside your isolated Git worktree.\n\n"
+        f"Allowed paths (strictly enforced by worktree & merge boundary; do NOT edit any other file or any layers.PROTECTED file):\n"
+        + "\n".join(f"- {p}" for p in allowed)
+        + f"\n\n1. Write the regression test below to `{home_p / rel_test}` (remapped automatically into your task worktree).\n"
+        f"2. Edit `{prop.get('method_path')}` to satisfy the change spec and make the regression test and existing unit tests pass.\n"
+        f"3. Run `run_checks` on `{rel_test}` and related unit tests to prove green.\n"
+        f"4. Do not commit or push to remote and do not message {roster.owner()}; the runtime runs all 4 release gates after you finish.\n\n"
+        f"--- CHANGE SPEC (`spec.md`) ---\n{spec_text}\n\n"
+        f"--- RED REGRESSION TEST (`{test_path.name}`) ---\n```python\n{test_text}\n```\n"
+    )
+    items = [
+        {
+            "item": f"Regression test `{rel_test}` written in worktree and passing alongside target fix",
+            "check": f"File `{rel_test}` exists in worktree and passes unittest/pytest",
+            "critical": True,
+        }
+    ]
+    task = eng_store.start(
+        chat,
+        brief,
+        "",
+        extra={
+            "notify_telegram": False,
+            "meta": True,
+            "lesson_origin": lesson_key,
+            "contract": {"allowed_paths": allowed},
+        },
+        completion_items=items,
+    )
+    tid = int(task["id"])
+    wt_info = worktree.ensure_task_worktree(
+        eng_store,
+        tid,
+        allowed_paths=allowed,
+        allow_home_sparse=True,
+        lesson_origin=lesson_key,
+    )
+
+    def _record_build(d):
+        p = d.get("proposal") or {}
+        p["engineer_task_id"] = tid
+        p["engineer_dir"] = str(eng_dir)
+        p["worktree"] = wt_info["worktree"] if wt_info else ""
+        p["build_status"] = "building"
+        d["proposal"] = p
+        d.pop("code_build_failed", None)
+
+    learning._update(coord_p, chat, lesson_key, _record_build)
+    return {"key": lesson_key, "engineer_task_id": tid, "worktree": wt_info["worktree"] if wt_info else ""}
+
+
+def gate_and_prepare_release(
+    home_dir: Path | str,
+    coord_dir: Path | str,
+    chat: int,
+    lesson_key: str,
+    *,
+    engineer_task_id: int | None = None,
+) -> dict:
+    """Run all 4 release gates on the lesson's engineer worktree and promote to `Harness release` on pass."""
+    from tabularium.records.background_runtime import TaskStore
+
+    home_p = Path(home_dir).resolve()
+    coord_p = Path(coord_dir).resolve()
+    rec = learning.read(coord_p, chat, lesson_key)
+    prop = rec.get("proposal") or {}
+    tid = int(engineer_task_id if engineer_task_id is not None else prop["engineer_task_id"])
+    eng_spec = roster.role_of("engineer")
+    eng_dir = Path(prop.get("engineer_dir") or (home_p / eng_spec.name)).resolve()
+    eng_store = TaskStore(eng_dir, eng_spec)
+    wt_info = worktree.load_info(eng_store, tid)
+    if not wt_info or not Path(wt_info.get("worktree", "")).is_dir():
+        raise ValueError(f"No active worktree found for engineer task {tid} ({lesson_key}).")
+
+    gates = run_code_gates(
+        home_p,
+        coord_p,
+        chat,
+        lesson_key,
+        worktree_dir=Path(wt_info["worktree"]),
+        replay_runner=lambda wt: default_replay_gate(home_p, coord_p, lesson_key, wt),
+    )
+    if gates.get("all_passed"):
+        prepare_release_card(coord_p, chat, lesson_key, task_id=tid, engineer_dir=eng_dir)
+        learning._update(coord_p, chat, lesson_key, lambda d: (d.get("proposal") or {}).update(build_status="ready") or d.pop("code_build_failed", None))
+    else:
+        failed_names = [g for g in ("red_green", "suites_and_schemas", "replay", "startup_smoke") if not (gates.get(g) or {}).get("ok")]
+        reason = f"Failed gate(s): {', '.join(failed_names) or 'digest_unchanged'}"
+        learning._update(
+            coord_p,
+            chat,
+            lesson_key,
+            lambda d: ((d.get("proposal") or {}).update(build_status="gate_failed", gates=gates), d.update(code_build_failed={"reason": reason, "at": time.time()})),
+        )
+    return gates
+
+
+def poll_builds(home_dir: Path | str, coord_dir: Path | str) -> list[dict]:
+    """Check in-flight engineer worktree builds for `coord_dir` and run the 4 release gates when finished."""
+    from contextlib import closing
+    import sqlite3
+    from tabularium.records.background_runtime import TaskStore
+
+    home_p = Path(home_dir).resolve()
+    coord_p = Path(coord_dir).resolve()
+    proj_db = coord_p / "task_state" / "projects.sqlite3"
+    if not proj_db.is_file():
+        return []
+    with closing(sqlite3.connect(proj_db.as_uri() + "?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
+            return []
+        chats = [r[0] for r in db.execute("SELECT DISTINCT chat FROM records WHERE kind='lesson'").fetchall()]
+
+    settled: list[dict] = []
+    for raw_chat in chats:
+        chat = int(raw_chat) if str(raw_chat).lstrip("-").isdigit() else raw_chat
+        for key, d in learning._lessons(coord_p, chat, ("proposed",)):
+            prop = d.get("proposal") or {}
+            if not prop.get("code_spec") or prop.get("release_ready") or d.get("code_build_failed"):
+                continue
+            if prop.get("build_status") != "building" or prop.get("engineer_task_id") is None:
+                continue
+            eng_dir = Path(prop.get("engineer_dir") or (home_p / roster.role_of("engineer").name)).resolve()
+            eng_role = roster.role_of("engineer") or roster.role(eng_dir.name)
+            eng_store = TaskStore(eng_dir, eng_role)
+            try:
+                trow = eng_store.get(int(prop["engineer_task_id"]))
+            except Exception:
+                continue
+            st = trow.get("status")
+            if st == "finished":
+                gates = gate_and_prepare_release(home_p, coord_p, chat, key, engineer_task_id=int(prop["engineer_task_id"]))
+                settled.append({"key": key, "status": "ready" if gates.get("all_passed") else "gate_failed", "gates": gates})
+            elif st in ("failed", "cancelled", "stopped", "needs_attention"):
+                reason = f"Engineer build task #{prop['engineer_task_id']} ended with status '{st}'."
+                learning._update(
+                    coord_p,
+                    chat,
+                    key,
+                    lambda x, r=reason: ((x.get("proposal") or {}).update(build_status="build_failed"), x.update(code_build_failed={"reason": r, "at": time.time()})),
+                )
+                settled.append({"key": key, "status": "build_failed", "reason": reason})
+    return settled

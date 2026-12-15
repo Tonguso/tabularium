@@ -33,6 +33,25 @@ def refusal(agent, value, write=False):
         if write and (p == own / "memory.md" or p == own / "SKILL.md" or p.is_relative_to(own / "skills")):
             return Refused(f"Memory changes go through the memory tool; a skill changes only on {roster.owner()}'s approval of a lesson.")
         return None
+    from tabularium.records import worktree
+    active_wt = worktree.active_map()
+    if active_wt:
+        remapped = Path(worktree.remap_path(str(p), active_wt)).resolve()
+        if remapped != p and remapped.is_relative_to(own / "task_state" / "worktrees"):
+            if not write:
+                return None
+            from tabularium.learning import layers
+            if layers.is_protected_path(p, repo_root=home):
+                return Refused(f"Protected boundary: {p} is in layers.PROTECTED and cannot be modified by an agent worktree.")
+            tid = getattr(agent, "BACKGROUND_TASK_ID", "")
+            wt_info = worktree.load_info(agent._background, int(tid)) if str(tid).isdigit() and getattr(agent, "_background", None) else None
+            allowed = [Path(a).resolve() for a in ((wt_info or {}).get("allowed_paths") or ())]
+            if allowed and any(p == a or p.is_relative_to(a) for a in allowed):
+                return None
+            return Refused(f"Outside this task worktree's allowed_paths: {p}.")
+    if not write and getattr(getattr(agent.config, "role", None), "learns", False):
+        if p.is_relative_to(home / "src" / "tabularium") or p.is_relative_to(home / "tests"):
+            return None
     roots = [Path(r).resolve() for r in getattr(agent.config, "work_roots", ())]
     if any(p == r or p.is_relative_to(r) for r in roots) and not (p == home or p.is_relative_to(home)):
         return None

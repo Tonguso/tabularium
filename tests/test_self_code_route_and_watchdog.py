@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import agent_harness  # noqa: F401
 from tabularium.core import roster
 from tabularium.learning import layers, learning
 
@@ -621,6 +622,146 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             self.assertEqual(done["action"], "promoted_lkg")
             new_lkg = json.loads((self.home / "dashboard" / "lkg.json").read_text(encoding="utf-8"))
             self.assertEqual(new_lkg["commit"], cand3["commit"])
+
+    def test_end_to_end_agent_tool_propose_worktree_build_and_poll_promotion(self):
+        from agent_harness import make_agent
+        from tabularium.core.outcome import Refused
+        from tabularium.core.reply_envelope import Reply
+        from tabularium.learning import code_changes
+        from tabularium.ops import release
+        from tabularium.records import lifecycle, worktree
+        from tabularium.records.background_runtime import TaskStore
+
+        priv_name = roster.role_of("private").name
+        coord = make_agent(self.coord_name, self.coord_dir)
+        eng = make_agent(self.eng_role.name, self.eng_dir)
+        priv = make_agent(priv_name, self.home / priv_name)
+
+        target_file = self.home / "src" / "tabularium" / "tools" / "sample_calc.py"
+        prot_file = self.home / "src" / "tabularium" / "ops" / "watchdog.py"
+
+        # 1. Boundary: learning role can READ src/tabularium/, NEVER write directly, and private role cannot even read it
+        read_out = coord.execute_tool("read_file", {"path": str(target_file)}, 1)
+        self.assertIn("return price * factor", read_out)
+        self.assertIsInstance(coord.execute_tool("write_file", {"path": str(target_file), "content": "x"}, 1), Refused)
+        self.assertIsInstance(coord.execute_tool("read_file", {"path": str(self.home / "POLICY.md")}, 1), Refused)
+        self.assertIsInstance(priv.execute_tool("read_file", {"path": str(target_file)}, 1), Refused)
+
+        with mock.patch.object(release, "REPO", self.home), mock.patch.object(release, "ROOT", self.home):
+            base_id = release.identity(self.home)
+            release.snapshot(base_id, self.home)
+            release.record_lkg(self.home, base_id)
+
+            # 2. Protected path via `remember` tool writes protected_report.md without creating a self-edit proposal
+            prot_msg = coord.execute_tool(
+                "remember",
+                {
+                    "kind": "lesson",
+                    "content": "Watchdog threshold tuning",
+                    "source": "message:7",
+                    "cause": "Threshold constant in watchdog",
+                    "method_path": "src/tabularium/ops/watchdog.py",
+                },
+                1,
+            )
+            self.assertIn("layers.PROTECTED", str(prot_msg))
+            self.assertEqual(learning.proposals(self.coord_dir, 1), [])
+
+            # 3. Coordinator proposes runtime code lesson via `remember(kind='lesson', ...)` tool
+            red_test = (
+                "import unittest\n"
+                "from tabularium.tools.sample_calc import divisor_adjust\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_divides_e2e(self):\n"
+                "        self.assertEqual(divisor_adjust(10.0, 2.0), 5.0)\n"
+            )
+            prop_msg = coord.execute_tool(
+                "remember",
+                {
+                    "kind": "lesson",
+                    "content": "Divisor multiplied instead of divided",
+                    "source": "message:7",
+                    "cause": "sample_calc multiplied price by factor instead of dividing",
+                    "method_path": "src/tabularium/tools/sample_calc.py",
+                    "anchor": "return price * factor",
+                    "spec_markdown": "# Fix divisor_adjust\n\npersisted formats touched: none\n",
+                    "test_code": red_test,
+                },
+                1,
+            )
+            self.assertIn("Harness code lesson registered", str(prop_msg))
+            cards = learning.proposals(self.coord_dir, 1)
+            self.assertEqual(len(cards), 1)
+            key = cards[0]["key"]
+            self.assertEqual(cards[0]["verdict_prefix"], "Harness edit")
+            self.assertTrue(cards[0]["code_spec"])
+            self.assertEqual(cards[0]["badge"], "red check passed")
+
+            # 4. Owner approves `Harness edit` with live TaskStore -> automatically starts engineer worktree build & hides in-flight card
+            spec_yes = f"Harness edit {key}: apply it."
+            _seed_owner_msg(self.coord_dir, 1, 21, spec_yes)
+            verdict_out = learning.settle_go(self.coord_dir, 1, key, "apply it", 21, spec_yes, store=coord._background)
+            self.assertIn("worktree task #", verdict_out)
+            self.assertEqual(learning.proposals(self.coord_dir, 1), [])  # hidden while building in worktree
+
+            rec = learning.read(self.coord_dir, 1, key)
+            eng_tid = rec["proposal"]["engineer_task_id"]
+            eng_store = TaskStore(self.eng_dir, self.eng_role)
+            wt_info = worktree.load_info(eng_store, eng_tid)
+            self.assertIsNotNone(wt_info)
+
+            # 5. Engineer edits via `execute_tool('write_file', ...)` inside `activate_env(wt_info)`: allowed_paths succeed, protected refused!
+            eng.BACKGROUND_TASK_ID = str(eng_tid)
+            try:
+                with worktree.activate_env(wt_info):
+                    # Protected path refused at boundary even inside worktree
+                    self.assertIsInstance(
+                        eng.execute_tool("write_file", {"path": str(prot_file), "content": "# bad\n"}, 1),
+                        Refused,
+                    )
+                    w1 = eng.execute_tool(
+                        "write_file",
+                        {
+                            "path": str(target_file),
+                            "content": "def divisor_adjust(price: float, factor: float) -> float:\n    return price / factor\n",
+                        },
+                        1,
+                    )
+                    self.assertNotIsInstance(w1, Refused, w1)
+                    test_dest = self.home / "tests" / f"test_{key.replace('-', '_')}.py"
+                    w2 = eng.execute_tool("write_file", {"path": str(test_dest), "content": red_test}, 1)
+                    self.assertNotIsInstance(w2, Refused, w2)
+            finally:
+                eng.BACKGROUND_TASK_ID = ""
+
+            # Live file untouched before Harness release!
+            self.assertIn("price * factor", target_file.read_text(encoding="utf-8"))
+
+            # 6. Mark engineer task finished -> `poll_builds` runs 4 gates and promotes card to `Harness release`!
+            with eng_store.db() as db:
+                lifecycle.move(db, eng_tid, "claim", "starting")
+                lifecycle.move(db, eng_tid, "run", "running")
+            eng_store.finish(eng_tid, Reply("Implemented fix and regression test.", task_outcome="completed"))
+
+            with mock.patch.object(
+                code_changes,
+                "default_replay_gate",
+                return_value={"ok": True, "episodes_checked": 2, "note": "verified"},
+            ), mock.patch.object(
+                code_changes,
+                "default_import_smoke",
+                side_effect=lambda wt, mods=("tabularium.tools.sample_calc",): {"ok": True, "output": "SMOKE_OK"},
+            ):
+                settled = code_changes.poll_builds(self.home, self.coord_dir)
+            self.assertEqual(len(settled), 1)
+            self.assertEqual(settled[0]["status"], "ready", settled)
+
+            cards_after = learning.proposals(self.coord_dir, 1)
+            self.assertEqual(len(cards_after), 1)
+            self.assertEqual(cards_after[0]["verdict_prefix"], "Harness release")
+            self.assertTrue(cards_after[0]["release_ready"])
+            self.assertEqual(cards_after[0]["badge"], "4/4 gates passed")
+            worktree.discard_task(eng_store, eng_tid)
 
 
 if __name__ == "__main__":

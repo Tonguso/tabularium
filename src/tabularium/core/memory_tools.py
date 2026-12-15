@@ -87,23 +87,68 @@ class MemoryTools:
                       name: str = "", state: str = "", done: bool = False, pinned: bool = False,
                       owner_asked: bool = False, method_path: str = "", cause: str = "", anchor: str = "",
                       silent_at: str = "", deletes: str = "", alternatives: list = None, siblings: list = None,
-                      explains: list = None, chat_id: int = None) -> str:
+                      explains: list = None, spec_markdown: str = "", test_code: str = "",
+                      extra_allowed_paths: list = None, chat_id: int = None) -> str:
         """One memory writer (2026-10-08): a sourced fact, an unsourced note, an exact correction, or a working
         thread. Replaces record_fact / append_memory / reconcile_memory / work_thread, which overlapped and were
         picked by the shape of the sentence rather than by rule; delete_memory_section is now a maintenance script."""
         if kind == "lesson":
+            from tabularium.learning import code_changes, layers, learning as _learning
+            home_dir = self.AGENT_DIR.parent.resolve()
+            norm_mp = str(method_path or "").replace("\\", "/")
+            is_code_route = bool((spec_markdown or "").strip() or (test_code or "").strip())
+            if not is_code_route and method_path:
+                rel_mp = layers.normalize_rel_path(method_path, repo_root=home_dir)
+                if rel_mp.startswith(("src/tabularium/", "tests/")) or norm_mp.startswith(("src/tabularium/", "tests/")):
+                    is_code_route = True
+            if is_code_route:
+                if not (content or "").strip() or not (cause or "").strip() or not (method_path or "").strip():
+                    return Failed("A runtime code lesson requires content, cause, method_path ('src/tabularium/...'), anchor, spec_markdown, and test_code.")
+                inferred_type = _learning.task_type_for(f"{content} {method_path} {spec_markdown}")
+                if layers.is_protected_path(method_path, repo_root=home_dir):
+                    key = _learning.propose(self.AGENT_DIR, chat_id, content, source or "foreground observation", inferred_type)
+                    try:
+                        layers.target(self.AGENT_DIR, method_path, allow_code=True, lesson_key=key, repo_root=home_dir)
+                    except layers.ProtectedTargetError as exc:
+                        return (f"Target lies in layers.PROTECTED ({exc}). Observation recorded as {key} and protected-boundary "
+                                f"report written to task_state/change_specs/{key}/protected_report.md for {roster.owner()}.")
+                if not (anchor or "").strip() or not (spec_markdown or "").strip() or not (test_code or "").strip():
+                    return Failed("A runtime code lesson requires anchor (exact snippet from method_path), spec_markdown (declaring "
+                                  "'persisted formats touched: none' or additive note), and test_code (a unittest module that fails on current code).")
+                key = _learning.propose(self.AGENT_DIR, chat_id, content, source or "foreground observation", inferred_type)
+                try:
+                    res = code_changes.propose_code_spec(
+                        home_dir,
+                        self.AGENT_DIR,
+                        chat_id,
+                        key,
+                        target_path=method_path,
+                        anchor=anchor,
+                        spec_markdown=spec_markdown,
+                        test_code=test_code,
+                        extra_allowed_paths=extra_allowed_paths,
+                        cause_claim=cause,
+                        explains=explains,
+                    )
+                except layers.ProtectedTargetError as exc:
+                    return (f"Target lies in layers.PROTECTED ({exc}). Observation recorded as {key} and protected-boundary "
+                            f"report written to task_state/change_specs/{key}/protected_report.md for {roster.owner()}.")
+                except ValueError as exc:
+                    return Failed(f"{exc} The observation is recorded as {key} (a candidate); fix spec_markdown/test_code and retry with lesson(action='propose_code', key='{key}', ...).")
+                return (f"Harness code lesson registered for {roster.owner()}'s go as {key} (layer={res['layer']}; Red Check passed against LKG). "
+                        "It reaches him on the dashboard as `Harness edit`; on his go the engineer builds it in an isolated worktree and runs all 4 release gates.")
             # The lesson and its edit are one record (2026-11-01: 183 candidates, 40 drafts nobody showed the owner).
             if not method_path or not (new or "").strip() or not (cause or "").strip():
                 return Failed("A lesson is recorded together with its cause and its edit, in one step: cause (the decision in "
                               "the method that allowed the failure) with anchor (the passage quoted exactly from the method, "
                               "which old must then contain, plus deletes and alternatives) or silent_at (where the method says "
                               "nothing); explains (keys of the other open observations this cause accounts for); method_path "
-                              "(the skill file under skills/, or SKILL.md for a habit of conversation), old (the exact current "
+                              "(skills/<name>/SKILL.md, skills/work-delegation/references/delegates/<agent>.json, SKILL.md for a habit, "
+                              "or src/tabularium/*.py with spec_markdown + test_code), old (the exact current "
                               "text to rewrite, or empty, only where the method is silent, to add a ledger entry) and new (the "
                               "new text in the skill's own voice). Without the cause and the edit nothing is recorded.")
             try:
-                from tabularium.learning.learning import task_type_for
-                inferred_type = task_type_for(f"{content} {method_path} {new}")
+                inferred_type = _learning.task_type_for(f"{content} {method_path} {new}")
                 shown = record_lesson(self.AGENT_DIR, chat_id, content, source or "foreground observation", method_path, old, new,
                                       task_type=inferred_type,
                                       cause={"claim": cause, "anchor": anchor, "silent_at": silent_at, "deletes": deletes,

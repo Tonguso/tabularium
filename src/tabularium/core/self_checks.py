@@ -93,6 +93,11 @@ class SelfChecks:
                 _learning.auto_check_settled(self.AGENT_DIR)  # automatic post-task lesson verification receipts
             except Exception as exc:
                 print(f"[lesson_autocheck] flush error: {type(exc).__name__}: {exc}")
+            try:
+                from tabularium.learning import code_changes as _code_changes
+                _code_changes.poll_builds(self.AGENT_DIR.parent, self.AGENT_DIR)  # gate finished engineer worktree builds
+            except Exception as exc:
+                print(f"[code_changes] poll error: {type(exc).__name__}: {exc}")
             flag = self.AGENT_DIR / "task_state" / "memory_trial_requested"     # consolidation trial (2026-10-20)
             if flag.exists():
                 flag.unlink(missing_ok=True)

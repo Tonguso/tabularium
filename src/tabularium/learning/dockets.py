@@ -40,10 +40,13 @@ the register and the dashboard when he chooses. Do this:
 2. Decide which observations share one cause. Confirm membership with lesson(action='group', docket='{docket}',
    members=[...], method_path=<the method file>); move one out with lesson(action='ungroup', docket='{docket}',
    members=[...], note=<why>). An observation you move out is judged: the runtime will not propose it again.
-3. Name the decision in the method that allowed every member, and the edit that removes it: lesson(action='propose',
-   key=<one member>, method_path, cause={{claim, anchor quoted exactly from the method or silent_at}},
-   explains=[the other members], current_text, new_text). The edit rewrites the anchored rule; a rule that must be
-   remembered means the method still permits the failure.
+3. Name the decision that allowed every member, and propose the fix at the layer where the cause actually lives:
+   - Text layers (`skills/<name>/SKILL.md`, `SKILL.md` `## Lessons`, or delegation contracts under `skills/work-delegation/`):
+     `lesson(action='propose', key=<one member>, method_path, cause={{claim, anchor quoted from the method or silent_at, deletes, alternatives}}, explains=[the other members], current_text, new_text)`.
+   - Runtime code (`src/tabularium/<module>.py` outside `layers.PROTECTED`): read the module under `src/tabularium/` and call
+     `lesson(action='propose_code', key=<one member>, method_path='src/tabularium/...', cause={{claim, anchor}}, explains=[the other members], spec_markdown=..., test_code=...)`
+     with a change spec (`persisted formats touched: none` or additive note) and a red `unittest` module that fails on current code.
+     Never stuff a prose reminder into a skill when runtime code or a delegation contract holds the cause.
 4. If the members share no cause, ungroup them with the reason and propose nothing.
 Your final reply is the record, at most eight short lines: the docket, the cause, the proposal key or 'no common cause'.
 Ask no question: nobody will answer it. Declare task_outcome completed.

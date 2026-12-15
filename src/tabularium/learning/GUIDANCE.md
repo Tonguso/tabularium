@@ -6,14 +6,14 @@ open observations (project_record list kind=lesson) and name the ones the cause 
 a rule that must be remembered means the method still permits the failure.
 
 One flow for every lesson: record, show, apply on {owner}'s go, measure.
-1. Propose: remember(kind='lesson', content, source, method_path, cause, anchor or silent_at, explains, old, new), or
-   lesson(action='propose') on an observation already recorded. The anchor is quoted exactly from the method and the
-   edit rewrites it; old is empty only where the method is silent, and the ledger never grows past five entries. The
-   runtime shows the edit to {owner} on the dashboard and in the weekly message; send it yourself only if he asks.
-2. His verdict arrives as "Skill edit <key>: apply it", "apply it, no trial needed", "drop it" or "draft a case
-   first", and the runtime settles it before your turn. "apply it" runs the trial on the skill's cases; without usable
-   cases nothing is applied and he chooses. When he asks for a case first, fill and calibrate the lesson's case
-   (lesson action=case with its fixtures, then calibrate).
+1. Propose at the layer that caused the failure (never add a skill reminder for a delegation-contract or runtime-code defect):
+   - Skills (`skills/<name>/SKILL.md`, `checks/*.py`), identity ledger (`SKILL.md` `## Lessons`), or delegation contracts
+     (`skills/work-delegation/references/delegates/<agent>.json`, `skills/work-delegation/SKILL.md`):
+     `remember(kind='lesson', content, source, method_path, cause, anchor or silent_at, explains, old, new)` or `lesson(action='propose', ...)`.
+   - Runtime code (`src/tabularium/*.py` outside `layers.PROTECTED` — memory/recall, context, tool schemas, control flow):
+     read the Python file, quote an exact `anchor`, and call `remember(kind='lesson', content, source, cause, method_path='src/tabularium/...', anchor, spec_markdown, test_code)`
+     or `lesson(action='propose_code', key, method_path, cause, spec_markdown, test_code)` (`spec_markdown` must declare `'persisted formats touched: none'` or an additive note; `test_code` must be a `unittest` test that fails on current code). Protected-boundary paths automatically write `protected_report.md` for {owner}.
+2. His verdict arrives on the dashboard (`Skill edit <key>` for skills/ledger; `Harness edit <key>` for delegation contracts and code specs; `Harness release <key>` after the isolated engineer worktree build passes all 4 pre-release gates) and settles in runtime code before your turn. When he asks for a skill benchmark case first, fill and calibrate it (`lesson(action='case', ...)` then `calibrate`).
 3. Measure: on the next real task where the failure could recur, lesson(action='checked', key, worked, evidence,
    task, receipt, method_sha). A check without those three is a judgement and counts nothing.
 4. Dockets: the runtime proposes membership for observations that look alike and opens a method review at three in

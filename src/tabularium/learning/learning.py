@@ -561,19 +561,34 @@ def proposals(root, chat):
         if not p: continue
         trial = d.get('trial') or {}
         if trial.get('version') == 2 and not trial.get('notified'): continue   # running on his go: the runtime's work, not his
+        if p.get('code_spec') and p.get('build_status') == 'building' and not p.get('release_ready') and not d.get('code_build_failed'):
+            continue   # building in the engineer's isolated worktree after spec approval
         revision = d.get('revision') or {}
         if revision.get('task'): continue      # failed the trial his go started: with its author for a different wording
         method = Path(p.get('method_path', ''))
         skills = Path(root).resolve() / 'skills'
-        skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
+        from tabularium.learning import layers as _layers
+        if p.get('code_spec'):
+            skill = _layers.normalize_rel_path(method, repo_root=Path(root).resolve().parent)
+        else:
+            skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
         if d.get('case_requested') and not trial.get('notified'): continue   # his choice: a case first; back with the trial
         c = d.get('cause') or {}
-        from tabularium.learning import layers as _layers
         layer_name = p.get('layer') or _layers.infer_layer(root, method)
         verdict_prefix = 'Harness release' if p.get('release_ready') else ('Skill edit' if layer_name in ('skill', 'identity_ledger') else 'Harness edit')
         shown = describe_cause(c, d.get('explains') or [key]) if c else ''
-        shown += ((f"REPLACE:\n{p['current_text']}\nWITH:\n{p['new_text']}" if (p.get('new_text') or '').strip() else f"DELETE:\n{p['current_text']}")
-                  if p.get('current_text') else f"ADD AT THE END:\n{p.get('new_text', '')}")
+        if p.get('code_spec'):
+            shown += f"TARGET ({layer_name}): {skill}\nCHANGE SPEC:\n{p.get('new_text', '')}"
+            if p.get('gates'):
+                g = p['gates']
+                g_summary = ', '.join(f"{gk}={'PASS' if (g.get(gk) or {}).get('ok') else 'FAIL'}"
+                                      for gk in ('red_green', 'suites_and_schemas', 'replay', 'startup_smoke'))
+                shown += f"\n\nGATES: {g_summary}"
+                if p.get('rollback_command'):
+                    shown += f"\nROLLBACK: {p['rollback_command']}"
+        else:
+            shown += ((f"REPLACE:\n{p['current_text']}\nWITH:\n{p['new_text']}" if (p.get('new_text') or '').strip() else f"DELETE:\n{p['current_text']}")
+                      if p.get('current_text') else f"ADD AT THE END:\n{p.get('new_text', '')}")
         if p.get('fold'): shown += '\nREMOVES ENTRIES: ' + ', '.join(p['fold'])
         # Multi-skill or recurring post-verification warning (6.2): cause may sit below the skill layer
         explained_skills = {skill}
@@ -649,12 +664,23 @@ def proposals(root, chat):
             returned = ("Back without a trial: " + ' '.join(block_reason.split())[:1200] +
                         " Apply, no trial adopts it as written; Draft a case first has the agent write a new test; Drop discards it.")
             badge = 'no trial'
+        if p.get('code_spec'):
+            if p.get('release_ready'):
+                returned = "All 4 pre-release gates passed in the isolated engineer worktree. Apply merges, commits, and queues the certified release; Drop discards the worktree."
+                badge = '4/4 gates passed'
+                tried, passed = True, True
+            elif d.get('code_build_failed'):
+                returned = f"Isolated worktree build or gate check failed: {d['code_build_failed'].get('reason', 'unknown')}. Apply retries the worktree build; Drop discards it."
+                badge = 'gate failed'
+            else:
+                badge = 'red check passed'
         if excluded_legacy:
             badge = 'excluded (outside ## Lessons)'
         out.append(dict(key=key, title=(d.get('title') or '')[:200], skill=skill, layer=layer_name, verdict_prefix=verdict_prefix,
+                        code_spec=bool(p.get('code_spec')), release_ready=bool(p.get('release_ready')),
                         layer_warning=below_skill_warn, critic=p.get('critic'),
                         at=p.get('at') or d.get('_updated', 0), shown=shown,
-                        blocked=bool(block_reason), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge, trial=result))
+                        blocked=bool(block_reason) and not p.get('code_spec'), fold=bool(p.get('fold')), returned=returned, tried=tried, passed=passed, badge=badge, trial=result))
     out.sort(key=lambda r: r['at'])
     return out
 
@@ -788,6 +814,10 @@ def settle_go(root, chat, key, verdict, source_id, quote, store):
         if verdict in ('apply it', 'apply it, no trial needed'):
             owner_said(root, chat, source_id, quote)
             _update(root, chat, key, lambda d: d.update(spec_approved={'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}))
+            if store is not None:
+                build = code_changes.start_code_build(Path(root).resolve().parent, root, chat, key)
+                return (f"Harness edit {key} approved: isolated engineer worktree task #{build['engineer_task_id']} started. "
+                        "Once all 4 gates pass, `Harness release` will appear on your list for final merge approval.")
             return f"Harness edit {key} approved for isolated worktree build and gate verification; release still requires your Harness release approval."
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
@@ -1064,7 +1094,7 @@ def similar(root, chat, content, threshold=0.3):
 
 
 TOOL = {"name":"lesson","description":"Turn an observed failure into a change of method, {owner}'s way: name the cause, show him the edit, apply it on his go, then measure whether it worked. A failure is an observation (recorded by remember kind=lesson, or by a task checkpoint); a lesson is a claim about the decision in a method that allowed it. The act is never an append to a list of rules: before proposing, read every skill the cause could touch and ask what should change anywhere; the edit is a deletion, a replacement or a rephrase of what let the failure happen, in one skill or several in the same go, and only where the method is truly silent an addition. propose: (re)draft the edit of a recorded lesson: method_path the skill file; cause {claim: the decision in the method that allowed the failure, not the failure restated, in one or two sentences; anchor: the passage quoted exactly from the method, which current_text must then contain, because the edit rewrites that rule and never lengthens it (new_text is at most as long as current_text); deletes: the words of the anchor that carried that decision, quoted from it, which must be gone from new_text (a rule kept with a new one beside it is a patch and is refused); alternatives: two different designs for this method considered before the edit, one line each, the edit being the one chosen; siblings: the runtime searches your other skills for passages carrying the same rule and refuses the proposal until each is listed here with current_text quoted exactly and new_text (changed in the same go, no longer) or keep (why it stays); or silent_at: where the method says nothing, the only case in which current_text may be empty to add one entry to the skill's '## Lessons' ledger (never past five entries)}; explains: keys of the other open observations this cause accounts for (one instance is enough only when it comes from a task record or {owner}'s message); new_text in the skill's own voice, or empty with current_text quoted to delete that passage outright; siblings may likewise carry delete: true. The runtime checks the anchor and the observations, shows every proposal to {owner} on the dashboard and in a weekly message, and settles his verdict ('Skill edit <key>: apply it' / 'apply it, no trial needed' / 'drop it' / 'draft a case first') before any turn; you see the outcome in the conversation and do nothing for it. fold: ledger entries with measured checks (keys) absorbed into the prose: current_text the prose to rewrite, new_text the prose that now carries them; on his go the runtime rewrites and removes the entries in one write. trial: compare frozen skills on reviewed benchmark cases using disjoint development_cases and heldout_cases IDs, repetitions and max_steps; exposed cases cannot be reused as held-out evidence; small samples are screening, never proof. approve: only after {owner} says yes in his own words (message id and exact quote), normally after the trial; skip_trial=true only if he said no trial is needed; the runtime applies exactly the proposed edit and bumps the skill's version; you never edit the file yourself for a lesson. checked: after the next real task where the failure could have recurred: worked, evidence, and for a measured check the task id, a receipt (task:<id>, verification:<id> or message:<id>) and method_sha (the hash of the method file the task ran under); without those three the check is a judgement, kept but counting nothing; a measured recurrence reopens the lesson. group / ungroup: membership of a docket (docket key, members: observation keys; group also takes method_path and cause): the runtime proposes membership from similarity and opens a method review at three observations in sixty days; only you confirm it, and ungroup reverses it without loss. retire: drop a proposed edit, or remove an applied ledger entry, on {owner}'s quoted words. case: fill in the lesson's drafted benchmark case (oracle_basis, requirements with id, description and a check of kind json/text/csv/xlsx/judgment, and fixtures: input files, a scripted delegate result, a scripted verification result or scripted search results, so a method about delegating, verifying or reading inputs can be exercised) so code can grade it. A case measures one thing, whether the rule changes what you do: a requirement belongs in it only if someone who follows the rule, knowing nothing else about the incident, must meet it and someone who does not would probably miss it. Leave out the quality or content of the deliverable, details of the incident and knowledge the rule does not state; if what {owner} corrected cannot be written as such a requirement, the rule is worded too weakly and the edit needs rewording, not the case; calibrate: isolated runs per arm, after which the runtime refuses a case that mostly fails even with the rule stated or mostly passes without it, and hands it back to you once with what each requirement showed; approve_case: {owner}'s quoted yes adds a calibrated case to the benchmark; recombine: draft a reserved (held-out) case from this and one or two other approved cases of the same skill.",
-  "input_schema":{"type":"object","properties":{"action":{"type":"string","enum":["propose","fold","group","ungroup","trial","approve","checked","retire","case","calibrate","approve_case","recombine"]},"slot":{"type":"string","enum":["case","reserved"]},"request":{"type":"string","description":"case: the task as {owner} would ask it (defaults to the lesson's task request)"},"oracle_basis":{"type":"string","description":"case: how the expected answer was established, independent of the agent"},"requirements":{"type":"array","items":{"type":"object"},"description":"case: benchmark requirements, each with id, description and a check; each one decided by the rule alone (see case above), two to four in all"},"fixtures":{"type":"object","description":"case: what the trial run needs, provided without side effects: files [{path, content}] placed in the run's inputs folder; delegate {result} returned by a scripted delegate; verify {exit_code, output} returned by execute_command; search [{title, url, snippet}] returned by web_search"},"with_keys":{"type":"array","items":{"type":"string"},"description":"recombine: one or two other lesson keys of the same skill"},"key":{"type":"string"},"cause":{"type":"object","properties":{"claim":{"type":"string"},"anchor":{"type":"string"},"silent_at":{"type":"string"},"deletes":{"type":"string"},"alternatives":{"type":"array","items":{"type":"string"}},"siblings":{"type":"array","items":{"type":"object","properties":{"method_path":{"type":"string"},"current_text":{"type":"string"},"new_text":{"type":"string"},"keep":{"type":"string"},"delete":{"type":"boolean"}}}}},"description":"propose: the decision in the method that allowed the failure, anchored in the method (anchor quoted exactly) or silent_at; group: the same object, its claim kept on the docket"},"explains":{"type":"array","items":{"type":"string"},"description":"propose: keys of the other open observations this cause accounts for"},"keys":{"type":"array","items":{"type":"string"},"description":"fold: the ledger entries to absorb"},"docket":{"type":"string","description":"group, ungroup: the docket key (group: empty starts a new docket)"},"members":{"type":"array","items":{"type":"string"},"description":"group, ungroup: observation keys"},"note":{"type":"string","description":"ungroup: why"},"development_cases":{"type":"array","items":{"type":"string"}},"heldout_cases":{"type":"array","items":{"type":"string"}},"repetitions":{"type":"integer","minimum":1,"maximum":5},"max_steps":{"type":"integer","minimum":1,"maximum":60},"skip_trial":{"type":"boolean","description":"approve: only when {owner} said no trial is needed"},"method_path":{"type":"string","description":"propose, fold: the SKILL.md or references file under skills/"},"current_text":{"type":"string"},"new_text":{"type":"string"},"source_message_id":{"type":"integer"},"quote":{"type":"string"},"worked":{"type":"boolean"},"evidence":{"type":"string"},"task":{"type":"integer","description":"checked: the task where the failure could have recurred"},"receipt":{"type":"string","description":"checked: task:<id>, verification:<id> or message:<id>"},"method_sha":{"type":"string","description":"checked: the hash of the method file the task ran under"}},"required":["action"]}}
+  "input_schema":{"type":"object","properties":{"action":{"type":"string","enum":["propose","propose_code","gate_code","fold","group","ungroup","trial","approve","checked","retire","case","calibrate","approve_case","recombine"]},"slot":{"type":"string","enum":["case","reserved"]},"request":{"type":"string","description":"case: the task as {owner} would ask it (defaults to the lesson's task request)"},"oracle_basis":{"type":"string","description":"case: how the expected answer was established, independent of the agent"},"requirements":{"type":"array","items":{"type":"object"},"description":"case: benchmark requirements, each with id, description and a check; each one decided by the rule alone (see case above), two to four in all"},"fixtures":{"type":"object","description":"case: what the trial run needs, provided without side effects: files [{path, content}] placed in the run's inputs folder; delegate {result} returned by a scripted delegate; verify {exit_code, output} returned by execute_command; search [{title, url, snippet}] returned by web_search"},"with_keys":{"type":"array","items":{"type":"string"},"description":"recombine: one or two other lesson keys of the same skill"},"key":{"type":"string"},"cause":{"type":"object","properties":{"claim":{"type":"string"},"anchor":{"type":"string"},"silent_at":{"type":"string"},"deletes":{"type":"string"},"alternatives":{"type":"array","items":{"type":"string"}},"siblings":{"type":"array","items":{"type":"object","properties":{"method_path":{"type":"string"},"current_text":{"type":"string"},"new_text":{"type":"string"},"keep":{"type":"string"},"delete":{"type":"boolean"}}}}},"description":"propose: the decision in the method that allowed the failure, anchored in the method (anchor quoted exactly) or silent_at; group: the same object, its claim kept on the docket"},"explains":{"type":"array","items":{"type":"string"},"description":"propose: keys of the other open observations this cause accounts for"},"keys":{"type":"array","items":{"type":"string"},"description":"fold: the ledger entries to absorb"},"docket":{"type":"string","description":"group, ungroup: the docket key (group: empty starts a new docket)"},"members":{"type":"array","items":{"type":"string"},"description":"group, ungroup: observation keys"},"note":{"type":"string","description":"ungroup: why"},"development_cases":{"type":"array","items":{"type":"string"}},"heldout_cases":{"type":"array","items":{"type":"string"}},"repetitions":{"type":"integer","minimum":1,"maximum":5},"max_steps":{"type":"integer","minimum":1,"maximum":60},"skip_trial":{"type":"boolean","description":"approve: only when {owner} said no trial is needed"},"method_path":{"type":"string","description":"propose/fold: skill file, SKILL.md, or delegation contract JSON; propose_code: src/tabularium/*.py"},"current_text":{"type":"string"},"new_text":{"type":"string"},"spec_markdown":{"type":"string","description":"propose_code: change spec markdown (must declare persisted formats touched: none or additive note)"},"test_code":{"type":"string","description":"propose_code: Python unittest module that fails on current LKG snapshot and passes once fixed"},"extra_allowed_paths":{"type":"array","items":{"type":"string"},"description":"propose_code: optional additional src/tabularium/*.py paths needed for the fix"},"engineer_task_id":{"type":"integer","description":"gate_code: engineer worktree task id to run the 4 release gates against"},"source_message_id":{"type":"integer"},"quote":{"type":"string"},"worked":{"type":"boolean"},"evidence":{"type":"string"},"task":{"type":"integer","description":"checked: the task where the failure could have recurred"},"receipt":{"type":"string","description":"checked: task:<id>, verification:<id> or message:<id>"},"method_sha":{"type":"string","description":"checked: the hash of the method file the task ran under"}},"required":["action"]}}
 
 
 def execute(agent, chat, inputs):
@@ -1077,6 +1107,36 @@ def execute(agent, chat, inputs):
             return json.dumps(propose_change(agent.AGENT_DIR, chat, inputs["key"], inputs["method_path"],
                                              inputs.get("current_text", ""), inputs["new_text"],
                                              inputs.get("cause"), inputs.get("explains")), ensure_ascii=False)
+        if action == "propose_code":
+            from tabularium.learning import code_changes, layers
+            cause_obj = inputs.get("cause")
+            anchor_txt = (cause_obj.get("anchor") if isinstance(cause_obj, dict) else "") or inputs.get("current_text") or ""
+            claim_txt = (cause_obj.get("claim") if isinstance(cause_obj, dict) else str(cause_obj or ""))
+            try:
+                return json.dumps(code_changes.propose_code_spec(
+                    agent.AGENT_DIR.parent,
+                    agent.AGENT_DIR,
+                    chat,
+                    inputs["key"],
+                    target_path=inputs["method_path"],
+                    anchor=anchor_txt,
+                    spec_markdown=inputs["spec_markdown"],
+                    test_code=inputs["test_code"],
+                    extra_allowed_paths=inputs.get("extra_allowed_paths"),
+                    cause_claim=claim_txt,
+                    explains=inputs.get("explains"),
+                ), ensure_ascii=False)
+            except layers.ProtectedTargetError as exc:
+                return json.dumps({"key": inputs["key"], "status": "protected_report", "note": str(exc)}, ensure_ascii=False)
+        if action == "gate_code":
+            from tabularium.learning import code_changes
+            return json.dumps(code_changes.gate_and_prepare_release(
+                agent.AGENT_DIR.parent,
+                agent.AGENT_DIR,
+                chat,
+                inputs["key"],
+                engineer_task_id=inputs.get("engineer_task_id"),
+            ), ensure_ascii=False)
         if action in ("group", "ungroup"):
             from tabularium.learning import dockets
             if action == "group":
@@ -1116,7 +1176,7 @@ def execute(agent, chat, inputs):
                                                    inputs.get("slot", "case")), ensure_ascii=False)
         if action == "recombine":
             return json.dumps(lesson_cases.recombine(agent.AGENT_DIR, chat, inputs["key"], inputs.get("with_keys") or []), ensure_ascii=False)
-        return "Use action propose, fold, group, ungroup, trial, approve, checked, retire, case, calibrate, approve_case or recombine."
+        return "Use action propose, propose_code, gate_code, fold, group, ungroup, trial, approve, checked, retire, case, calibrate, approve_case or recombine."
     except (ValueError, KeyError, TypeError) as exc:
         return f"Not recorded: {exc}"
 
