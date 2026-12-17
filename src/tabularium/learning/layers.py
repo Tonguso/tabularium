@@ -382,8 +382,9 @@ def check_identity_ledger_misroute(
     combined = f"{new_text or ''}\n{cause_claim or ''}"
     for pattern, subsystem, where in _SUBSYSTEM_MISROUTES:
         if pattern.search(combined):
-            return (
-                f"Refused `SKILL.md` ledger band-aid for {subsystem}: `SKILL.md` loads on every channel and worker and relies on model memory. "
+            from tabularium.core.outcome import Refused
+            return Refused(
+                f"`SKILL.md` ledger band-aid rejected for {subsystem}: `SKILL.md` loads on every channel and worker and relies on model memory. "
                 f"Inspect {where} and propose a `Harness edit` (`spec_markdown` + `test_code` on `src/tabularium/...`, or a `delegation_contract` edit) instead."
             )
     return None

@@ -682,7 +682,7 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 },
                 1,
             )
-            self.assertIn("Refused `SKILL.md` ledger band-aid", str(misrouted))
+            self.assertIn("`SKILL.md` ledger band-aid rejected", str(misrouted))
             self.assertIn("src/tabularium/agents/", str(misrouted))
 
             date_leaked = coord.execute_tool(
