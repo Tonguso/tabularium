@@ -321,6 +321,7 @@ def state():
             task['completion']=store.completion(task['id'])   # checks live here, not in his messages (2026-10-24)
             data['tasks'].append(task)
     data['restart']=read_json(ROOT/'dashboard/restart_status.json')
+    data['release']=release.LOADED.get('digest','')
     data['supervisor']=read_json(ROOT/'logs/supervisor_state.json')
     data['subscriptions']=subscription_snapshot()
     data['csrf']=token()
@@ -363,12 +364,12 @@ class Handler(BaseHTTPRequestHandler):
             static={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
             static['/messaging.js']=('messaging.js','text/javascript; charset=utf-8')
             static['/agents.apk']=('android/build/agents.apk','application/vnd.android.package-archive')
-            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
-            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
-            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
+            static['/assets/tonguso.png']=('assets/tonguso.png','image/png')
+            static['/assets/tonguso-transparent.png']=('assets/tonguso-transparent.png','image/png')
+            static['/assets/tonguso-favicon.png']=('assets/tonguso-favicon.png','image/png')
             static['/manifest.webmanifest']=('manifest.webmanifest','application/manifest+json')
-            static['/assets/app-icon-512.png']=('assets/tabularium.svg','image/svg+xml')
-            static['/assets/apple-touch.png']=('assets/tabularium.svg','image/svg+xml')
+            static['/assets/app-icon-512.png']=('assets/app-icon-512.png','image/png')
+            static['/assets/apple-touch.png']=('assets/apple-touch.png','image/png')
             if url.path in static:
                 filename,kind=static[url.path]
                 self.send((STATIC/('static/'+filename if not filename.startswith('android/') else filename)).read_bytes(),kind)
@@ -500,7 +501,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/skill_edit':
                 name=value.get('agent')
                 if name not in roster.agents() or not roster.role(name).learns:raise ValueError('This agent has no skill edits')
-                outcome=settle_skill_edit(ROOT/name,task_store(name),value.get('key'),value.get('verdict'),value.get('note',''))
+                outcome=settle_skill_edit(ROOT/name,task_store(name),value.get('key'),value.get('verdict'),value.get('note',''),value.get('prefix',''))
                 self.send({'message':outcome});return
             if self.path=='/api/messages':
                 name=value.get('agent')

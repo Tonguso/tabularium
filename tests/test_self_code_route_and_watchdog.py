@@ -790,12 +790,75 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             self.assertEqual(len(settled), 1)
             self.assertEqual(settled[0]["status"], "ready", settled)
 
+            # Stale skill-trial payload from an earlier trial worker must never render on a code_spec card
+            learning._update(
+                self.coord_dir,
+                1,
+                key,
+                lambda d: d.update(
+                    trial={
+                        "version": 2,
+                        "folder": str(self.coord_dir / "task_state" / "trials" / key / "run1"),
+                        "notified": True,
+                        "repetitions": 1,
+                        "cases": [{"id": "c1", "request": "q", "requirements": [{"id": "R1", "description": "short"}]}],
+                        "outcomes": [
+                            {"case": "c1", "attempt": 1, "arm": "baseline", "grade": {"items": [{"id": "R1", "status": "failed"}]}},
+                            {"case": "c1", "attempt": 1, "arm": "variant", "grade": {"items": [{"id": "R1", "status": "passed"}]}},
+                        ],
+                    }
+                ),
+            )
             cards_after = learning.proposals(self.coord_dir, 1)
             self.assertEqual(len(cards_after), 1)
             self.assertEqual(cards_after[0]["verdict_prefix"], "Harness release")
             self.assertTrue(cards_after[0]["release_ready"])
             self.assertEqual(cards_after[0]["badge"], "4/4 gates passed")
-            worktree.discard_task(eng_store, eng_tid)
+            self.assertIsNone(cards_after[0]["trial"], "stale skill trial must not appear on a code_spec card")
+
+            # Untracked suite cache created in both home and worktree (e.g. roomkit assets) must not block dashboard Apply
+            wt_dir = Path(wt_info["worktree"])
+            for base in (self.home, wt_dir):
+                cache_f = base / "tools" / "roomkit" / "assets" / "cached_model.json"
+                cache_f.parent.mkdir(parents=True, exist_ok=True)
+                cache_f.write_text('{"cached": true}\n', encoding="utf-8")
+
+            # Also prove run_code_gates cleans up untracked scratch created during gate test execution
+            scratch_test = self.home / "tests" / "test_gate_scratch.py"
+            scratch_wt = wt_dir / "tests" / "test_gate_scratch.py"
+            scratch_code = (
+                "import unittest\nfrom pathlib import Path\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_writes_untracked_cache(self):\n"
+                "        p = Path(__file__).resolve().parents[1] / 'tools' / 'gate_cache' / 'tmp.bin'\n"
+                "        p.parent.mkdir(parents=True, exist_ok=True)\n"
+                "        p.write_bytes(b'cache')\n"
+            )
+            scratch_wt.write_text(scratch_code, encoding="utf-8")
+            try:
+                code_changes.run_code_gates(
+                    self.home,
+                    self.coord_dir,
+                    1,
+                    key,
+                    worktree_dir=wt_dir,
+                    replay_runner=lambda wt: {"ok": True, "note": "ok"},
+                    smoke_runner=lambda wt: {"ok": True, "output": "SMOKE_OK"},
+                )
+            finally:
+                scratch_wt.unlink(missing_ok=True)
+                scratch_test.unlink(missing_ok=True)
+            self.assertFalse((wt_dir / "tools" / "gate_cache" / "tmp.bin").exists(), "gate run left untracked cache behind")
+
+            # Dashboard /api/skill_edit with empty prefix='' (cached client) settles Harness release cleanly
+            from tabularium.dashboard import server as dash_server
+
+            with mock.patch.object(dash_server, "OWNER_CHAT_ID", 1), mock.patch.object(release, "REPO", None):
+                msg = dash_server.settle_skill_edit(self.coord_dir, coord._background, key, "apply it", note="", prefix="")
+            self.assertIn(f"Harness release {key} merged", msg)
+            self.assertEqual(learning.read(self.coord_dir, 1, key)["status"], "applied")
+            committed_files = _git(self.home, "show", "--name-only", "--format=", "HEAD").stdout.split()
+            self.assertNotIn("tools/roomkit/assets/cached_model.json", committed_files)
 
 
 if __name__ == "__main__":

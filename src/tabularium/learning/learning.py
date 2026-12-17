@@ -634,14 +634,14 @@ def proposals(root, chat):
         if block_reason: shown += '\n\nNO TRIAL POSSIBLE: ' + block_reason
         from tabularium.learning import trials
         result = None
-        if trial.get('notified') and trial.get('outcomes'):
+        if not p.get('code_spec') and trial.get('notified') and trial.get('outcomes'):
             result = trials.summary(trial, stands)
         # Why an edit he has already answered is on his list again, in one sentence, and what his next answer does.
         # Until 2026-11-30 a returned edit looked exactly as it had before his go, its trial result at the end of a
         # long text: "the very same proposal comes up again".
         # A wording that failed the trial his go started went back to its author (trials.revise): what he sees now is
         # the different wording, said to be one, with the first and its result beside it (2026-12-01).
-        returned, badge, tried = '', '', bool(trial.get('notified') and trial.get('outcomes'))
+        returned, badge, tried = '', '', bool(not p.get('code_spec') and trial.get('notified') and trial.get('outcomes'))
         passed = tried and trials.clean_pass(trial)
         second = bool(revision) and revision.get('proposal') != trials.proposal_id(p)
         if second:

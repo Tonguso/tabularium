@@ -383,6 +383,8 @@ def merge_task(store, task_id: int, *, home_dir: Path | None = None) -> dict:
                 raise ValueError(f"Merge conflict on {rel}: deleted in task worktree while modified in live repository.")
             to_delete.append(rel)
             continue
+        if base_bytes is None and rel not in initial_state and live_bytes is not None and norm(live_bytes) == norm(wt_bytes):
+            continue  # Untracked local cache/fixture already identical in the live directory.
         if live_unchanged or norm(live_bytes) == norm(wt_bytes):
             to_write[rel] = wt_bytes
             continue

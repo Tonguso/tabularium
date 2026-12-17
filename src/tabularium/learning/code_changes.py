@@ -348,59 +348,82 @@ def run_code_gates(
                     h.update(p.relative_to(wt_p).as_posix().encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
         return h.hexdigest()
 
+    def _untracked_relpaths() -> list[str]:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "-C", str(wt_p), "ls-files", "-z", "--others", "--exclude-standard"],
+            capture_output=True,
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if proc.returncode != 0:
+            return []
+        return [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
+
     start_digest = _wt_digest()
+    pre_untracked = set(_untracked_relpaths())
+    try:
+        # Gate 1: Red on LKG snapshot AND green on candidate worktree
+        lkg_src, lkg_commit = _lkg_src_dir(home_p)
+        lkg_run = _run_test_file_against_src(spec_test, lkg_src, folder, extra_paths=(home_p / "tests",))
+        wt_test_target = wt_p / "tests" / spec_test.name
+        cand_run = _run_test_file_against_src(wt_test_target if wt_test_target.is_file() else spec_test, wt_p / "src", wt_p, extra_paths=(wt_p / "tests", home_p / "tests"))
+        gate1_ok = (not lkg_run["passed"]) and cand_run["passed"]
 
-    # Gate 1: Red on LKG snapshot AND green on candidate worktree
-    lkg_src, lkg_commit = _lkg_src_dir(home_p)
-    lkg_run = _run_test_file_against_src(spec_test, lkg_src, folder, extra_paths=(home_p / "tests",))
-    wt_test_target = wt_p / "tests" / spec_test.name
-    cand_run = _run_test_file_against_src(wt_test_target if wt_test_target.is_file() else spec_test, wt_p / "src", wt_p, extra_paths=(wt_p / "tests", home_p / "tests"))
-    gate1_ok = (not lkg_run["passed"]) and cand_run["passed"]
+        # Gate 2: Full test suites in worktree + strict schema walk + persisted-format safety (R6)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join([str(wt_p / "src"), str(wt_p / "tests"), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
+        suite_proc = subprocess.run(
+            [_python_exe(), "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", str(wt_p / "tests")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            cwd=str(wt_p),
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        diff_proc = subprocess.run(
+            ["git", "-C", str(wt_p), "diff"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        schema_res = validate_all_schemas()
+        fmt_res = check_persisted_format_safety(spec_text, diff_proc.stdout)
+        gate2_ok = suite_proc.returncode == 0 and schema_res["ok"] and fmt_res["ok"]
 
-    # Gate 2: Full test suites in worktree + strict schema walk + persisted-format safety (R6)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join([str(wt_p / "src"), str(wt_p / "tests"), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
-    suite_proc = subprocess.run(
-        [_python_exe(), "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", str(wt_p / "tests")],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=600,
-        cwd=str(wt_p),
-        env=env,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    diff_proc = subprocess.run(
-        ["git", "-C", str(wt_p), "diff"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    schema_res = validate_all_schemas()
-    fmt_res = check_persisted_format_safety(spec_text, diff_proc.stdout)
-    gate2_ok = suite_proc.returncode == 0 and schema_res["ok"] and fmt_res["ok"]
+        # Gate 3: Origin + unseen episode replay comparison
+        if replay_runner is not None:
+            rep_res = replay_runner(wt_p)
+            gate3_ok = bool(rep_res.get("ok"))
+        else:      # a gate that was not run has not passed
+            rep_res = {"ok": False, "note": "No replay was run: a release needs a replay comparison (replay_runner)."}
+            gate3_ok = False
 
-    # Gate 3: Origin + unseen episode replay comparison
-    if replay_runner is not None:
-        rep_res = replay_runner(wt_p)
-        gate3_ok = bool(rep_res.get("ok"))
-    else:      # a gate that was not run has not passed
-        rep_res = {"ok": False, "note": "No replay was run: a release needs a replay comparison (replay_runner)."}
-        gate3_ok = False
+        # Gate 4: Startup / rehearsal smoke check
+        if smoke_runner is not None:
+            smoke_res = smoke_runner(wt_p)
+        else:
+            smoke_res = default_import_smoke(wt_p, ("tabularium",))
+        gate4_ok = bool(smoke_res.get("ok"))
 
-    # Gate 4: Startup / rehearsal smoke check
-    if smoke_runner is not None:
-        smoke_res = smoke_runner(wt_p)
-    else:
-        smoke_res = default_import_smoke(wt_p, ("tabularium",))
-    gate4_ok = bool(smoke_res.get("ok"))
-
-    end_digest = _wt_digest()
-    digest_unchanged = start_digest == end_digest
+        end_digest = _wt_digest()
+        digest_unchanged = start_digest == end_digest
+    finally:
+        for rel in sorted(set(_untracked_relpaths()) - pre_untracked, reverse=True):
+            scratch = wt_p / rel
+            scratch.unlink(missing_ok=True)
+            parent = scratch.parent
+            while parent != wt_p and parent.is_dir():
+                try:
+                    parent.rmdir()
+                except OSError:
+                    break
+                parent = parent.parent
 
     gates = {
         "lesson_key": lesson_key,

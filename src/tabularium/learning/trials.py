@@ -726,7 +726,7 @@ def reconcile(store, send, now=None):
         db.close()
     for row in rows:
         lesson_data = json.loads(row['data'])
-        if lesson_data.get('status') != 'proposed':
+        if lesson_data.get('status') != 'proposed' or (lesson_data.get('proposal') or {}).get('code_spec'):
             continue
         record = lesson_data['trial']
         if not record.get('ready') or record.get('notified'):
