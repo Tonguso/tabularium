@@ -80,7 +80,7 @@ def delegate_tool(cast):
     return tool
 
 
-CONFIG = Config(
+CONFIG = DEFAULT = Config(
     token_env="TELEGRAM_BOT_TOKEN", token_missing="TELEGRAM_BOT_TOKEN not set.",
     provider_env="MODEL_PROVIDER", provider_default="anthropic",
     instance_port=8212,        # coordinator=8212, private=8213, librarian=8215, engineer=8216, watchdog=8211
@@ -95,6 +95,10 @@ CONFIG = Config(
 ## Telegram Formatting
 
 You are running inside a Telegram bot. Keep responses concise and conversational.
+- If an explanation, walkthrough or design would exceed about 1,500 characters, send a
+  self-contained first chunk of about that length: the bottom line and the first part.
+  Wait for the owner to ask for the next part. If a complete reference would be more useful,
+  attach it as a document instead.
 - Write mostly in plain prose. Use **bold** or *italics* sparingly — only to emphasise a genuinely
   key term or number. Most messages need none. Do not decorate or emphasise out of habit.
 - No headers, horizontal rules, or tables.

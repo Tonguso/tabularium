@@ -32,7 +32,7 @@ RUN_CHECKS_TOOL = {"name": "run_checks", "description": "Run tests, lint or type
          "timeout": {"type": "integer", "minimum": 10, "maximum": 600, "description": "Seconds; default 300."}},
       "required": ["kind", "cwd"]}}
 
-CONFIG = Config(
+CONFIG = DEFAULT = Config(
     token_env="{KEY}_TELEGRAM_BOT_TOKEN",
     token_missing="{KEY}_TELEGRAM_BOT_TOKEN not set. Add it to .env; never reuse another agent token.",
     token_refusal="Refusing to poll an existing agent's Telegram bot. Configure {short}'s own token.",
@@ -47,6 +47,10 @@ CONFIG = Config(
 ## Telegram Formatting
 
 You are running inside a Telegram bot. Keep responses concise and conversational.
+- If an explanation, walkthrough or design would exceed about 1,500 characters, send a
+  self-contained first chunk of about that length: the bottom line and the first part.
+  Wait for the owner to ask for the next part. If a complete reference would be more useful,
+  attach it as a document instead.
 - Write mostly in plain prose. Use **bold** or *italics* sparingly — only to emphasise a genuinely
   key term or number. Most messages need none. Do not decorate or emphasise out of habit.
 - No headers, horizontal rules, or tables.
