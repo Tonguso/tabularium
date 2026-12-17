@@ -152,10 +152,17 @@ def check_persisted_format_safety(spec_markdown: str, diff_text: str = "") -> di
     return {"ok": not errors, "errors": errors}
 
 
-def _run_test_file_against_src(test_file: Path, src_dir: Path, cwd: Path) -> dict:
+def _run_test_file_against_src(test_file: Path, src_dir: Path, cwd: Path, extra_paths: tuple[Path, ...] = ()) -> dict:
     env = dict(os.environ)
     existing_py = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
-    env["PYTHONPATH"] = os.pathsep.join([str(src_dir), *existing_py])
+    sibling_tests = src_dir.parent / "tests"
+    path_items = [str(src_dir)]
+    if sibling_tests.is_dir():
+        path_items.append(str(sibling_tests))
+    for ep in extra_paths:
+        if ep.is_dir() and str(ep) not in path_items:
+            path_items.append(str(ep))
+    env["PYTHONPATH"] = os.pathsep.join([*path_items, *existing_py])
     proc = subprocess.run(
         [_python_exe(), "-B", "-X", "utf8", "-m", "pytest", str(test_file), "-q"],
         capture_output=True,
@@ -197,7 +204,7 @@ def run_red_check(home_dir: Path | str, coord_dir: Path | str, lesson_key: str, 
     test_path.write_text(test_code, encoding="utf-8")
 
     src_dir, commit_id = _lkg_src_dir(home_p)
-    res = _run_test_file_against_src(test_path, src_dir, folder)
+    res = _run_test_file_against_src(test_path, src_dir, folder, extra_paths=(home_p / "tests",))
     is_red = not res["passed"]
     red_record = {
         "lesson_key": lesson_key,
@@ -259,6 +266,8 @@ def propose_code_spec(
 
     def _save(d):
         d["status"] = "proposed"
+        for stale_key in ("case_requested", "auto_apply", "trial", "revision", "spec_approved", "code_build_failed", "go_blocked"):
+            d.pop(stale_key, None)
         d["proposal"] = {
             "method_path": str(layer.path),
             "layer": layer.name,
@@ -343,14 +352,14 @@ def run_code_gates(
 
     # Gate 1: Red on LKG snapshot AND green on candidate worktree
     lkg_src, lkg_commit = _lkg_src_dir(home_p)
-    lkg_run = _run_test_file_against_src(spec_test, lkg_src, folder)
+    lkg_run = _run_test_file_against_src(spec_test, lkg_src, folder, extra_paths=(home_p / "tests",))
     wt_test_target = wt_p / "tests" / spec_test.name
-    cand_run = _run_test_file_against_src(wt_test_target if wt_test_target.is_file() else spec_test, wt_p / "src", wt_p)
+    cand_run = _run_test_file_against_src(wt_test_target if wt_test_target.is_file() else spec_test, wt_p / "src", wt_p, extra_paths=(wt_p / "tests", home_p / "tests"))
     gate1_ok = (not lkg_run["passed"]) and cand_run["passed"]
 
     # Gate 2: Full test suites in worktree + strict schema walk + persisted-format safety (R6)
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join([str(wt_p / "src"), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
+    env["PYTHONPATH"] = os.pathsep.join([str(wt_p / "src"), str(wt_p / "tests"), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
     suite_proc = subprocess.run(
         [_python_exe(), "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", str(wt_p / "tests")],
         capture_output=True,

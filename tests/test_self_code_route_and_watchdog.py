@@ -667,6 +667,40 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             self.assertIn("layers.PROTECTED", str(prot_msg))
             self.assertEqual(learning.proposals(self.coord_dir, 1), [])
 
+            # 2b. SKILL.md band-aids for runtime/channel mechanics or incident dates are refused in code
+            misrouted = coord.execute_tool(
+                "remember",
+                {
+                    "kind": "lesson",
+                    "content": "Long Telegram message wall",
+                    "source": "message:7",
+                    "cause": "Telegram formatting had no progressive chunking rule",
+                    "method_path": "SKILL.md",
+                    "silent_at": "SKILL.md ## Lessons",
+                    "old": "",
+                    "new": "In Telegram, when an answer exceeds 1500 characters, split into short chunks.",
+                },
+                1,
+            )
+            self.assertIn("Refused `SKILL.md` ledger band-aid", str(misrouted))
+            self.assertIn("src/tabularium/agents/", str(misrouted))
+
+            date_leaked = coord.execute_tool(
+                "remember",
+                {
+                    "kind": "lesson",
+                    "content": "Tone slip",
+                    "source": "message:7",
+                    "cause": "Verbose greeting",
+                    "method_path": "SKILL.md",
+                    "silent_at": "SKILL.md ## Lessons",
+                    "old": "",
+                    "new": "Keep greetings brief as chosen on 2026-12-16.",
+                },
+                1,
+            )
+            self.assertIn("incident date (2026-12-16)", str(date_leaked))
+
             # 3. Coordinator proposes runtime code lesson via `remember(kind='lesson', ...)` tool
             red_test = (
                 "import unittest\n"

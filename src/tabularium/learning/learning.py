@@ -572,7 +572,7 @@ def proposals(root, chat):
             skill = _layers.normalize_rel_path(method, repo_root=Path(root).resolve().parent)
         else:
             skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
-        if d.get('case_requested') and not trial.get('notified'): continue   # his choice: a case first; back with the trial
+        if not p.get('code_spec') and d.get('case_requested') and not trial.get('notified'): continue   # his choice: a case first; back with the trial
         c = d.get('cause') or {}
         layer_name = p.get('layer') or _layers.infer_layer(root, method)
         verdict_prefix = 'Harness release' if p.get('release_ready') else ('Skill edit' if layer_name in ('skill', 'identity_ledger') else 'Harness edit')
@@ -1104,6 +1104,19 @@ def execute(agent, chat, inputs):
     try:
         action = inputs.get("action")
         if action == "propose":
+            from tabularium.learning import layers as _layers
+            home_dir = agent.AGENT_DIR.parent.resolve()
+            resolved_layer = _layers.target(agent.AGENT_DIR, inputs["method_path"], anchor=inputs.get("current_text", "") or "", repo_root=home_dir)
+            cause_obj = inputs.get("cause")
+            claim_txt = cause_obj.get("claim", "") if isinstance(cause_obj, dict) else str(cause_obj or "")
+            if resolved_layer.name == "identity_ledger":
+                misroute = _layers.check_identity_ledger_misroute(agent.AGENT_DIR, inputs.get("new_text", ""), claim_txt, repo_root=home_dir)
+                if misroute:
+                    raise ValueError(misroute)
+            else:
+                date_leak = _layers.check_rule_incident_leak(inputs.get("new_text", ""))
+                if date_leak:
+                    raise ValueError(date_leak)
             return json.dumps(propose_change(agent.AGENT_DIR, chat, inputs["key"], inputs["method_path"],
                                              inputs.get("current_text", ""), inputs["new_text"],
                                              inputs.get("cause"), inputs.get("explains")), ensure_ascii=False)

@@ -39,29 +39,25 @@ the lesson register when he chooses. He does not have to explain the error; work
    and, if a background task is involved, its records under {tasks} (checkpoint.json, result.txt, and
    task_state/actions/*.json: one file per tool call). Quote what you actually said or did.
 2. State what he expected instead, in his terms, and why the gap happened: the step or rule that produced it.
-3. Decide which layer holds the root cause, once for the thread — never write a prose reminder into a skill for something
-   delegation contracts or runtime code caused or can enforce in code:
-   a) Skill or identity ledger (`skills/<name>/SKILL.md`, `skills/<name>/checks/*.py`, or `SKILL.md` `## Lessons` for a
-      habit of conversation) or Delegation contract (`skills/work-delegation/references/delegates/<agent>.json` or
-      `skills/work-delegation/SKILL.md`): find the decision that allowed the failure, read the method file and open
-      observations (`project_record` list `kind='lesson'`), and record the cause and edit in one step (`remember`
-      `kind='lesson'`: `content` the failure in one line; `cause` the decision that allowed it; `anchor` quoted
-      exactly from the method with `deletes` and two `alternatives`, or `silent_at` where silent; `explains` the
-      other observations it accounts for; `method_path`; `old` the anchored text or empty when silent; `new` the
-      replacement). Delegation contract edits reach {owner} as `Harness edit`; skill edits reach him as `Skill edit`.
-      A one-off misreading, wording he disliked once, or a rule that restates the specific case is not a lesson: record nothing.
-   b) Runtime code (`src/tabularium/<module>.py` outside `layers.PROTECTED` — memory/recall, context management, tool
-      schemas/descriptions, control flow, channel or execution plumbing): inspect the Python module under `src/tabularium/`
-      with `read_file`, quote an exact `anchor` snippet from it, write `spec_markdown` (concise design fix + `'persisted formats touched: none'`
-      or additive backward-compatible note) and `test_code` (a `unittest` module that FAILS on current code and passes once fixed),
-      and call `remember(kind='lesson', content=..., source=..., cause=..., method_path='src/tabularium/...', anchor=..., spec_markdown=..., test_code=...)`
-      (or `lesson(action='propose_code', ...)` if retrying). The runtime runs the Red Check against LKG immediately and puts
-      `Harness edit <key>` on {owner}'s dashboard; on his go the engineer builds it in an isolated worktree and runs all 4 release gates.
-   c) Protected safety/evaluation boundary (`layers.PROTECTED` — trials, benchmarks, approval gates, boundary/command-guard/policy
-      rails, release/supervisor/watchdog, SQLite schema definitions): calling `remember(kind='lesson', ...)` on a protected path
+3. Decide which layer holds the root cause, once for the thread — check runtime code and delegation contracts FIRST, and NEVER put a prose reminder into `SKILL.md` for channel formatting, worker/tool mechanics, memory/context behavior, or delegation rules:
+{layer_map}
+
+   a) Runtime code (`src/tabularium/<module>.py` outside `layers.PROTECTED`): your prompt, channel rules (`## Telegram Formatting`),
+      context/memory assembly, tool schemas, and worker controls live in `src/tabularium/`, NOT `SKILL.md`! Search `src/tabularium/`
+      first (`read_file` or `Select-String` on `src/tabularium/`), quote an exact `anchor` snippet from the Python file, write
+      `spec_markdown` (concise design fix + `'persisted formats touched: none'` or additive backward-compatible note) and `test_code`
+      (a `unittest` module that FAILS on current code and passes once fixed), and call `remember(kind='lesson', content=..., source=..., cause=..., method_path='src/tabularium/...', anchor=..., spec_markdown=..., test_code=...)`
+      (or `lesson(action='propose_code', ...)`). The runtime runs the Red Check against LKG immediately and puts `Harness edit <key>` on {owner}'s dashboard.
+   b) Delegation contract (`skills/work-delegation/references/delegates/<agent>.json` or `skills/work-delegation/SKILL.md`) or
+      Domain skill (`skills/<name>/SKILL.md`, `skills/<name>/checks/*.py`): record the cause and edit in one step (`remember`
+      `kind='lesson'`: `content`, `cause`, `anchor` with `deletes` and two `alternatives` or `silent_at`, `explains`, `method_path`, `old`, `new` — never include incident dates or specific case nouns in `new`).
+      Delegation contract edits reach {owner} as `Harness edit`; domain skill edits reach him as `Skill edit`.
+   c) Identity ledger (`SKILL.md` `## Lessons`) — LAST RESORT ONLY: strictly for pure conversational tone/persona habits that
+      have NO home in `src/tabularium/`, `work-delegation`, or any domain skill (runtime/channel/worker/delegation rules in `SKILL.md` are refused by code).
+   d) Protected safety/evaluation boundary (`layers.PROTECTED`): calling `remember(kind='lesson', ...)` on a protected path
       writes `task_state/change_specs/<key>/protected_report.md`; also write `{reports}\\<YYYY-MM-DD-HHMM>-<short-slug>.md` with
-      his words, evidence (paths, task ids, logs), and the protected file involved. Never propose a skill band-aid for a runtime fault.
-   d) Neither: he disagreed with an idea or changed his mind, and nothing you or the runtime did was wrong. Record nothing.
+      his words, evidence, and the protected file involved.
+   e) Neither: he disagreed with an idea or changed his mind, and nothing you or the runtime did was wrong (or it was a one-off misreading). Record nothing.
 4. Your final reply is the record of this diagnosis, at most eight short lines: what went wrong, which layer held the cause,
    and what you registered (the lesson key and target file/layer, or the protected report path, or "nothing"). Ask no question:
    nobody will answer it. Declare task_outcome completed.
@@ -224,8 +220,10 @@ def flush(agent, now=None):
                                  f'{n}. {roster.owner()} message {i["message_id"]}: "{i["words"]}"\n   No quoted target supplied.')
                 else:
                     lines.append(f'{n}. Legacy feedback, source/target unverified; check original records: ' + json.dumps(i, ensure_ascii=False))
+            from tabularium.learning import layers as _layers
             request = BRIEF.format(owner=roster.owner(), prefix=PREFIX, when=time.strftime("%Y-%m-%d %H:%M", time.localtime(items[-1]["at"])),
-                                   items="\n".join(lines), tasks=store.root, reports=reports)
+                                   items="\n".join(lines), tasks=store.root, reports=reports,
+                                   layer_map=_layers.modifiable_layer_map(agent.AGENT_DIR))
             task = store.start(chat_id, request, "Full original chat: " + str(agent._conversation_path(chat_id)),
                                extra={"correction": {"words": [i["words"] for i in items], "at": items[-1]["at"]},
                                       "notify_telegram": False})

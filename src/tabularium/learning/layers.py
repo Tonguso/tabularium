@@ -304,3 +304,86 @@ def target(
         return Layer("control_flow", "code", method)
 
     raise ValueError("method_path is outside the layer registry.")
+
+
+_INCIDENT_DATE_RE = re.compile(r"\b202\d-\d{2}-\d{2}\b")
+_LEDGER_PREFIX_RE = re.compile(r"^\s*-\s*\[lesson-[^\]]+\]\s*\(\d{4}-\d{2}-\d{2}\)\s*-?\s*")
+
+_SUBSYSTEM_MISROUTES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (
+        re.compile(r"\b(?:telegram|voice\s+note|dashboard)\b.*\b(?:character|chars|length|split|chunk|header|markdown|format|wall|screen)\b", re.IGNORECASE | re.DOTALL),
+        "channel prompt / delivery formatting",
+        "src/tabularium/agents/ (e.g. `telegram_prompt` in `coordinator.py`, `librarian.py`, `engineer.py`) or `src/tabularium/channels/`",
+    ),
+    (
+        re.compile(r"\b(?:background\s+worker|background\s+task|task_checkpoint|wait_for_pids|context_archive|remove-item|foreground\s+approval|worker\s+slot)\b", re.IGNORECASE),
+        "worker execution / context / command control",
+        "src/tabularium/records/background_runtime.py, src/tabularium/core/context_window.py, or src/tabularium/core/agent_app.py",
+    ),
+    (
+        re.compile(r"\b(?:budget_tokens|allowed_paths|completion_items|delegate\s+tool|writable\s+paths|clean\s+verifier)\b", re.IGNORECASE),
+        "delegation contract / brief sizing",
+        "skills/work-delegation/references/delegates/<agent>.json, skills/work-delegation/SKILL.md, or src/tabularium/delegation/",
+    ),
+    (
+        re.compile(r"\b(?:fact_extractor|conversation_recall|memory_context|sourced\s+facts|fts5|bm25)\b", re.IGNORECASE),
+        "memory retrieval / extraction pipeline",
+        "src/tabularium/memory/ (memory_context.py, conversation_recall.py, fact_extractor.py, semantic_index.py)",
+    ),
+)
+
+
+def modifiable_layer_map(agent_root: Path | str, repo_root: Path | str | None = None) -> str:
+    """Compact live map of modifiable harness layers so diagnosis/review workers check code & contracts before SKILL.md."""
+    agent_p = Path(agent_root).resolve()
+    repo_p = Path(repo_root).resolve() if repo_root is not None else agent_p.parent.resolve()
+    lines = ["Modifiable harness layers (check runtime code & delegation contracts FIRST; SKILL.md ## Lessons is last resort):"]
+    if (repo_p / "src" / "tabularium").is_dir():
+        lines.extend([
+            "- Runtime channel & role prompts (`src/tabularium/agents/coordinator.py`, `librarian.py`, `engineer.py`, `src/tabularium/channels/`, `src/tabularium/core/speech.py`): `telegram_prompt` (`## Telegram Formatting`), voice/channel formatting, role instructions.",
+            "- Request & context assembly (`src/tabularium/core/request_context.py`, `src/tabularium/core/context_window.py`, `src/tabularium/core/engine.py`): wire windowing, archived tool-output previews, turn notes, thread recall.",
+            "- Memory & recall (`src/tabularium/memory/memory_context.py`, `conversation_recall.py`, `fact_extractor.py`, `semantic_index.py`): core memory projection, FTS5/BM25 search, quiet-period fact capture.",
+            "- Tool schemas & worker execution (`src/tabularium/core/tool_schemas.py`, `deferred_tools.py`, `agent_app.py`, `src/tabularium/records/background_runtime.py`): tool descriptions, worker checkpointing, PID waiting, task execution.",
+        ])
+    cards = sorted((agent_p / "skills" / "work-delegation" / "references" / "delegates").glob("*.json"))
+    if cards:
+        card_list = ", ".join(f"`skills/work-delegation/references/delegates/{c.name}`" for c in cards)
+        lines.append(f"- Delegation contracts ({card_list}, `skills/work-delegation/SKILL.md`): specialist writable paths, per-unit token sizing, completion checks.")
+    lines.append("- Domain skills (`skills/<name>/SKILL.md`, `skills/<name>/checks/*.py`): domain-specific workflow and deterministic validators.")
+    lines.append("- Identity ledger (`SKILL.md` `## Lessons` only): pure tone/persona habits with NO home in `src/tabularium/`, `work-delegation`, or any domain skill.")
+    return "\n".join(lines)
+
+
+def check_rule_incident_leak(new_text: str) -> str | None:
+    """Refuse one-off incident dates (`202X-MM-DD`) baked into reusable rule prose (outside the leading ledger tag)."""
+    body = _LEDGER_PREFIX_RE.sub("", (new_text or "").strip())
+    hit = _INCIDENT_DATE_RE.search(body)
+    if hit:
+        return (
+            f"Rule text embeds an incident date ({hit.group(0)}); strip one-off case history and state the general rule or code fix only."
+        )
+    return None
+
+
+def check_identity_ledger_misroute(
+    agent_root: Path | str,
+    new_text: str,
+    cause_claim: str = "",
+    repo_root: Path | str | None = None,
+) -> str | None:
+    """When `<repo>/src/tabularium` exists, refuse `SKILL.md ## Lessons` prose band-aids for runtime/channel/worker/delegation subsystems."""
+    agent_p = Path(agent_root).resolve()
+    repo_p = Path(repo_root).resolve() if repo_root is not None else agent_p.parent.resolve()
+    if not (repo_p / "src" / "tabularium").is_dir():
+        return None
+    leak = check_rule_incident_leak(new_text)
+    if leak:
+        return leak
+    combined = f"{new_text or ''}\n{cause_claim or ''}"
+    for pattern, subsystem, where in _SUBSYSTEM_MISROUTES:
+        if pattern.search(combined):
+            return (
+                f"Refused `SKILL.md` ledger band-aid for {subsystem}: `SKILL.md` loads on every channel and worker and relies on model memory. "
+                f"Inspect {where} and propose a `Harness edit` (`spec_markdown` + `test_code` on `src/tabularium/...`, or a `delegation_contract` edit) instead."
+            )
+    return None

@@ -148,6 +148,15 @@ class MemoryTools:
                               "text to rewrite, or empty, only where the method is silent, to add a ledger entry) and new (the "
                               "new text in the skill's own voice). Without the cause and the edit nothing is recorded.")
             try:
+                resolved_layer = layers.target(self.AGENT_DIR, method_path, anchor=old or "", repo_root=home_dir)
+                if resolved_layer.name == "identity_ledger":
+                    misroute = layers.check_identity_ledger_misroute(self.AGENT_DIR, new, cause, repo_root=home_dir)
+                    if misroute:
+                        return Failed(misroute)
+                else:
+                    date_leak = layers.check_rule_incident_leak(new)
+                    if date_leak:
+                        return Failed(date_leak)
                 inferred_type = _learning.task_type_for(f"{content} {method_path} {new}")
                 shown = record_lesson(self.AGENT_DIR, chat_id, content, source or "foreground observation", method_path, old, new,
                                       task_type=inferred_type,
