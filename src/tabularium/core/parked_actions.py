@@ -48,6 +48,13 @@ class ParkedActions:
         if self._approved("send_email", **fields):
             return None
         wanted = {a.lower() for a in addresses(inputs.get("to")) + addresses(inputs.get("cc"))}
+        # One owner per email (2026-12-17): while a task under way has the email in its brief, the conversation does not
+        # send it too. That day both tried, and only an unrelated refusal in the worker stopped a second copy.
+        task = None if self.BACKGROUND_TASK_ID or inputs.get("separate") else self._background.mailing(chat_id, wanted)
+        if task:
+            return Refused(f"NOT sent: background task {task} is under way and has an email to this address in its brief. It sends that "
+                           "email itself and reports here; tell him it is being done. If yours is a different email, call again with "
+                           "separate=true. If he wants this one from you instead, cancel the task first.")
         unknown = sorted(wanted - self._inbox.owner_addresses(chat_id) - task_decisions.approved_recipients(self._background, chat_id))
         if not unknown:
             return None

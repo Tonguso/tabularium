@@ -135,7 +135,7 @@ def _lapsed(app, chat, g):
     if time.time() > g.get("since", 0) + GRANT_SECONDS:
         _drop(app.AGENT_DIR)
         return Refused(f"The desktop grant expired after 30 minutes. Tell {roster.owner()} where you got to; take it again if he wants.")
-    with app._inbox.db() as db:
+    with app._inbox.db(app._inbox.owner_database) as db:
         newer = db.execute("SELECT 1 FROM jobs WHERE chat=? AND handler='handle_message' AND id>? LIMIT 1",
                            (chat, g.get("job", 0))).fetchone()
     if newer:
@@ -192,7 +192,7 @@ def _take(app, chat, inputs):
     other = holder(app.AGENT_DIR.parent, app.AGENT_DIR.name)
     if other:
         return Refused(f"{other} holds the desktop; one driver at a time. Try later or ask {roster.owner()}.")
-    with app._inbox.db() as db:
+    with app._inbox.db(app._inbox.owner_database) as db:
         job = db.execute("SELECT COALESCE(MAX(id),0) FROM jobs WHERE chat=?", (chat,)).fetchone()[0]
     _save(app.AGENT_DIR, {"chat": chat, "job": int(job), "purpose": purpose, "since": time.time()})
     return f"Desktop taken for: {purpose}. Take a screenshot first; coordinates are in its frame."

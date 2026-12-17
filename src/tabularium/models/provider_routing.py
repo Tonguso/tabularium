@@ -22,6 +22,17 @@ class Unavailable(RuntimeError):
         self.quota = quota
 
 
+class Declined(RuntimeError):
+    """The provider's safety filter refused the request. Not an outage: it is never handed to another route, and the
+    owner is told what happened instead of "something went wrong" (2026-12-17, the third time)."""
+
+
+def declined(stop_reason, detail):
+    """Whether a Claude Code error result is such a refusal. The result's stop reason says so when it is filled in; an
+    API error on the last turn carries only the service's sentence, so that wording is recognised here and nowhere else."""
+    return stop_reason == 'refusal' or 'safeguards flagged' in (detail or '').lower()
+
+
 def validate(value):
     if not isinstance(value, dict):
         raise ValueError('Provide a model sequence.')

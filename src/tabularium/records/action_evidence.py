@@ -114,8 +114,19 @@ class EmailReceipts:
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def identity(payload):
+        """What makes two sends the same email. With files: the same files to the same people, whatever the covering
+        words, because the conversation and a worker word the same delivery differently (2026-12-17). Without files
+        the words are the email, so the whole payload counts."""
+        if not payload.get("attachment_hashes"):
+            return payload
+        from tabularium.tools.agentmail import addresses
+        people = {field: sorted(a.lower() for a in addresses(payload.get(field))) for field in ("to", "cc")}
+        return dict(people, from_address=payload["from_address"], attachment_hashes=sorted(payload["attachment_hashes"]))
+
     def claim(self, payload, resend=False):
-        fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps(self.identity(payload), sort_keys=True).encode()).hexdigest()
         index = self.directory / (fingerprint + ".json")
         with memory_lock(index):
             if index.exists() and not resend and json.loads(index.read_text(encoding="utf-8")).get("status") != "rejected":
@@ -150,8 +161,8 @@ class EmailReceipts:
         return json.loads((self.directory / (ident + ".json")).read_text(encoding="utf-8"))
 
     def send(self, mail, payload, resend=False):
-        """Claim a receipt for the exact payload, then send once through `mail` (tabularium.tools.agentmail.AgentMail).
-        The same payload again returns the first receipt unsent, unless the service rejected that attempt."""
+        """Claim a receipt for this email (identity), then send once through `mail` (tabularium.tools.agentmail.AgentMail).
+        The same email again returns the first receipt unsent, unless the service rejected that attempt."""
         paths = [Path(p).resolve() for p in payload["attachments"]]
         if any(not p.is_file() for p in paths):
             return {"status": "not_sent", "error": "An attachment is missing."}

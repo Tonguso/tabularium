@@ -52,6 +52,10 @@ RUNTIME_WORDS = {
     'stopped': ("Sorry, something went wrong and I stopped before finishing that. I haven't repeated anything I'd "
                 "already done. Tell me when you want me to try again.",
                 '抱歉，出了点问题，我没能把那条做完。已经做过的事我没有重复。您想让我再试一次时告诉我。'),
+    'declined': ("The AI provider's safety filter blocked this one, so I couldn't finish it. These filters do misfire on "
+                 "ordinary messages. I haven't repeated anything I'd already done. Send it again, or word it differently.",
+                 '这条被 AI 服务商的安全过滤拦下了，所以我没能做完。这种过滤有时会误拦正常的消息。已经做过的事我没有重复。'
+                 '请再发一次，或者换个说法。'),
     'failed': ("Sorry, something went wrong on my side and I didn't get to that message. I haven't retried it; send it "
                "again if you still need it.",
                '抱歉，我这边出了问题，没来得及处理那条消息。我没有自动重试；如果还需要，请再发一次。'),
@@ -80,10 +84,14 @@ class DurableInbox:
     is not a new task: it continues that turn (follow_ups, taken by engine._background_boundary at the next tool
     boundary), and bubbles typed within FOLLOW_UP_SECONDS of each other are one message (gather)."""
 
-    def __init__(self, directory, send, bypass=None, tell=None):
+    def __init__(self, directory, send, bypass=None, tell=None, owner_directory=None):
         self.directory = Path(directory) / 'task_state'
         self.directory.mkdir(exist_ok=True)
         self.database = self.directory / 'inbox.sqlite3'
+        # A worker's inbox holds its own brief, not the conversation. What the owner wrote is read from the agent's
+        # own inbox, by the conversation and by every worker alike (2026-12-17: a worker found none of his messages
+        # in its own and refused to email the address he had given in the chat).
+        self.owner_database = Path(owner_directory) / 'task_state' / 'inbox.sqlite3' if owner_directory else self.database
         self.send, self.bypass = send, bypass
         self.handlers = {}
         self.tell = tell              # tell(message, note): a turn about a file the owner sent that could not be read
@@ -95,10 +103,13 @@ class DurableInbox:
         self.health_lock = threading.Lock()
         self.health = {"pid": os.getpid(), "phase": "starting", "task": None,
                        "instance": os.environ.get('AGENT_LAUNCH_ID') or uuid.uuid4().hex, "release": release.LOADED, "messaging": 2}
+        self.owner_database.parent.mkdir(parents=True, exist_ok=True)
+        for database in {self.database, self.owner_database}:        # a home whose conversation never ran holds no messages
+            with self.db(database) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, chat INTEGER, '
+                           'message INTEGER, handler TEXT, payload TEXT, status TEXT, created REAL, '
+                           'UNIQUE(chat, message))')
         with self.db() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, chat INTEGER, '
-                       'message INTEGER, handler TEXT, payload TEXT, status TEXT, created REAL, '
-                       'UNIQUE(chat, message))')
             db.execute('CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY, job INTEGER, created REAL, kind TEXT, provider TEXT, model TEXT, billing TEXT, role TEXT, metrics TEXT)')
             db.execute('CREATE INDEX IF NOT EXISTS usage_job ON usage_events(job)')
 
@@ -189,17 +200,17 @@ class DurableInbox:
         """Every email address in the owner's own messages to this chat. The inbox holds only what passed the owner
         gate, so an address found here is one he wrote, forwarded or captioned himself."""
         import re
-        with self.db() as db:
+        with self.db(self.owner_database) as db:
             rows = db.execute("SELECT payload FROM jobs WHERE chat=? AND payload LIKE '%@%'", (chat,)).fetchall()
         return {a.lower() for row in rows for a in re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", row[0] or "")}
 
-    def db(self):
+    def db(self, database=None):
         # Short-lived WAL connections with 30s busy_timeout so parallel workers and UI polls never collide.
         from contextlib import contextmanager
         from tabularium.records import sqlite_db
         @contextmanager
         def connection():
-            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
+            db = sqlite_db.connect(database or self.database, timeout=30, row_factory=None)
             try:
                 with db:
                     yield db

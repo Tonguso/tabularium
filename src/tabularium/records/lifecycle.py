@@ -56,7 +56,6 @@ OPS = {
     "paused":  ({"pausing"}, {"queued"}),
 }
 
-ACTIVATIONS = ("start", "resume", "reopen")        # the operations a reply's "work started" is checked against
 EVENTS = ("CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, task INTEGER NOT NULL, at REAL NOT NULL, "
           "op TEXT NOT NULL, status TEXT NOT NULL, note TEXT, data TEXT)")
 
@@ -83,6 +82,18 @@ def history(db, ident):
     """The task's events, oldest first: [{at, op, status, note, data}]."""
     rows = db.execute("SELECT at,op,status,note,data FROM events WHERE task=? ORDER BY id", (int(ident),)).fetchall()
     return [dict(at=r[0], op=r[1], status=r[2], note=r[3], data=json.loads(r[4]) if r[4] else None) for r in rows]
+
+
+def went_to_work(db, chat, since):
+    """True when a task of this chat went from not under way to under way at or after `since`. Read from the states
+    the journal recorded, never from a list of operations (2026-12-17): the list held start, resume and reopen, an
+    answer that put a task back to work was missing from it, and the coordinator was told nothing was running."""
+    going, under_way = PROCEEDING + (WAITING,), IN_FLIGHT
+    marks = lambda states: ",".join("?" * len(states))
+    return db.execute(
+        f"SELECT 1 FROM events e JOIN tasks t ON t.id=e.task WHERE t.chat=? AND e.at>=? AND e.status IN ({marks(going)}) "
+        f"AND COALESCE((SELECT p.status FROM events p WHERE p.task=e.task AND p.id<e.id ORDER BY p.id DESC LIMIT 1),'') "
+        f"NOT IN ({marks(under_way)}) LIMIT 1", (chat, since, *going, *under_way)).fetchone() is not None
 
 
 def completion(db, ident):

@@ -17,7 +17,7 @@ from pathlib import Path
 import json
 import queue
 import uuid
-from tabularium.models.provider_routing import Unavailable
+from tabularium.models.provider_routing import Declined, Unavailable, declined
 from tabularium.models import conversation_blocks
 
 
@@ -502,6 +502,8 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                         if uncertain:
                             raise RuntimeError('Session limit with an unsettled tool; inspect receipts.') from event
                         raise SessionLimit('Claude max-turns session limit') from event
+                    if isinstance(event, ResultError) and declined(event.data.get('stop_reason'), str(event)):
+                        raise Declined(str(event)) from event
                     raise event
                 activity['at'] = time.time()
                 if start_lock.held and isinstance(event, (AssistantMessage, ResultMessage)):
@@ -528,6 +530,8 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
             status = getattr(final, 'api_error_status', None)
             detail = ' '.join(final.errors or []) + ' ' + (final.result or '')
             low = detail.lower()
+            if declined(final.stop_reason, detail):
+                raise Declined(detail.strip())
             if status == 401 or any(x in low for x in AUTH_FAILURE_TEXT):
                 raise Unavailable(SIGN_IN_REASON)
             if status == 429 or any(x in low for x in ('usage limit', 'rate limit', "you've hit your limit")):

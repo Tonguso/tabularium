@@ -91,8 +91,8 @@ class OneLoop(unittest.TestCase):
         self.assertIn("CUT OFF", str(self.provider.wire[2]))
 
     def test_unexpected_stop_is_reported_not_delivered_as_an_answer(self):
-        reply, _ = self.run_loop([Exchange(stop="refusal")])
-        self.assertEqual((str(reply), reply.complete), ("(stopped: refusal)", False))
+        reply, _ = self.run_loop([Exchange(stop="pause_turn")])
+        self.assertEqual((str(reply), reply.complete), ("(stopped: pause_turn)", False))
 
     def test_early_reply_from_the_provider_is_saved_and_returned(self):
         reply, messages = self.run_loop(["Sign-in needs attention."])

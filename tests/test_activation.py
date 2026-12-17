@@ -35,6 +35,27 @@ class Activation(unittest.TestCase):
         self.assertTrue(self.store.activated_since(CHAT, t0))
         self.assertFalse(unbacked(Reply("已重新打开这项任务，排队待执行。", work="started"), self.store.activated_since(CHAT, t0)))
 
+    def test_an_answer_that_puts_a_waiting_task_back_to_work_backs_the_claim(self):
+        """2026-12-17 11:02: his yes put task 1608 back to work, the coordinator said so, and the runtime told it that
+        nothing had been started; it then did the task's work itself."""
+        from tabularium.records import task_decisions
+        put(self.store, self.old, "running")
+        row = task_decisions.ask(self.store, CHAT, self.old, "Send it to this address?")
+        self.store.move(self.old, "finish", "needs_answer")
+        t0 = time.time()
+        self.assertFalse(self.store.activated_since(CHAT, t0))
+        task_decisions.answer_record(self.store, CHAT, row["id"], "Yes", "his message 5")
+        self.assertEqual(self.store.get(self.old)["status"], "queued")
+        self.assertTrue(self.store.activated_since(CHAT, t0))
+
+    def test_a_task_already_under_way_that_only_moves_along_does_not(self):
+        ident = self.store.start(CHAT, "long work", completion_items=WORK)["id"]
+        time.sleep(0.01)
+        t0 = time.time()
+        self.store.move(ident, "claim", "starting")
+        self.store.move(ident, "run", "running")
+        self.assertFalse(self.store.activated_since(CHAT, t0))
+
     def test_a_measurement_run_is_listed_only_while_it_is_in_flight(self):
         """2026-12-13: a benchmark's reruns filled the ten-task list on the dashboard, the ones that ended short
         under "Needs attention", and the real tasks were off the page."""

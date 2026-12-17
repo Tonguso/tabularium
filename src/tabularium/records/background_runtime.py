@@ -59,6 +59,7 @@ def meta(request, context=None):
     return str(request or "").startswith(META_PREFIXES)
 
 
+DECLINED_NOTE = "the AI provider's safety filter blocked a request"
 NEEDS_ANSWER = "needs_answer"          # a delegate stopped on a question for the coordinator (2026-10-08); resume carries the answer
 QUESTION_PREFIX = "QUESTION:"
 # While a delegate is in flight a worker must park, not burn model turns sleeping/polling.
@@ -1058,13 +1059,28 @@ class TaskStore:
                     lifecycle.move(db, ident, "wake", "queued", "Delegate stalled without progress; owner woken to inspect", notified=1, quiet=True)
 
     def activated_since(self, chat, since):
-        """True when this chat accepted a start, resume or reopen at or after `since` (a turn's start time). The
-        turn's "work started" claim is checked against this; until 2026-10-21 it compared the highest task id, so
-        a resumed or reopened task counted as nothing started (the coordinator's runtime report 2026-10-21-2242)."""
+        """True when a task of this chat went to work at or after `since` (a turn's start time), however it was set
+        going: the turn's "work started" claim is checked against this (lifecycle.went_to_work)."""
         with self.db() as db:
-            return db.execute(f"SELECT 1 FROM events e JOIN tasks t ON t.id=e.task WHERE t.chat=? AND e.at>=? "
-                              f"AND e.op IN ({','.join('?' * len(lifecycle.ACTIVATIONS))}) LIMIT 1",
-                              (chat, since, *lifecycle.ACTIVATIONS)).fetchone() is not None
+            return lifecycle.went_to_work(db, chat, since)
+
+    def mailing(self, chat, wanted):
+        """The task under way in this chat whose brief, or an instruction or answer added since, names one of these
+        email addresses, or None: that task sends its own email. The runtime's own work and measurement runs send none."""
+        from tabularium.learning import trials
+        with self.db() as db:
+            rows = [dict(r) for r in db.execute(
+                f"SELECT id,request FROM tasks WHERE chat=? AND status IN ({','.join('?' * len(lifecycle.IN_FLIGHT))}) ORDER BY id DESC",
+                (chat, *lifecycle.IN_FLIGHT))]
+            added = {row["id"]: [r["text"] for r in db.execute(
+                "SELECT text FROM controls WHERE task=? AND coalesce(origin, 'owner')<>'runtime'", (row["id"],))] for row in rows}
+        for row in rows:
+            path = self.directory(row["id"]) / "context.json"
+            context = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            said = " ".join([row["request"] or "", *added[row["id"]]]).lower()
+            if not trials.isolated(context) and not meta(row["request"], context) and any(a in said for a in wanted):
+                return row["id"]
+        return None
 
     def newest(self, chat):
         """The highest task id for the chat, or 0."""
@@ -1567,7 +1583,8 @@ class TaskStore:
             for row in rows:
                 task = dict(row)
                 delivered = send(task["chat"], f"{self.display} could not finish '{self.label(task)}' (background task "
-                                 f"{task['task']}) and has stopped trying; it is listed under attention on the dashboard.")
+                                 f"{task['task']}) and has stopped trying; it is listed under attention on the dashboard."
+                                 + (" The AI provider's safety filter blocked it." if DECLINED_NOTE in (task["note"] or "") else ""))
                 if delivered is False:
                     raise OSError("Worker failure notification was not delivered")
                 db.execute("UPDATE worker_failures SET notified=1 WHERE task=?", (task["task"],))
@@ -1856,7 +1873,9 @@ def worker(ident, agent_dir, role, attempt=None):
             else:
                 store.move(ident, "cancel", "cancelled", "Stopped; completed actions remain recorded.", quiet=True)
         except Exception as exc:
-            store.move(ident, "stop", "interrupted", "Worker error: " + type(exc).__name__ + ". Inspect worker.log and saved actions before resuming.", quiet=True)
+            from tabularium.models.provider_routing import Declined
+            cause = DECLINED_NOTE if isinstance(exc, Declined) else type(exc).__name__
+            store.move(ident, "stop", "interrupted", f"Worker error: {cause}. Inspect worker.log and saved actions before resuming.", quiet=True)
             import traceback
             traceback.print_exc()
     finally:

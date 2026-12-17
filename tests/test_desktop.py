@@ -105,6 +105,18 @@ class DesktopTool(unittest.TestCase):
         self.assertIsNone(desktop.grant(self.agent.AGENT_DIR))
         self.assertEqual(self.driver.calls, [])
 
+    def test_his_next_message_releases_a_desktop_a_worker_holds(self):
+        """A worker's own inbox never holds his messages; the release reads the conversation's (2026-12-17)."""
+        from tabularium.core.agent_runtime import DurableInbox
+        with tempfile.TemporaryDirectory() as tmp:
+            chat_inbox = DurableInbox(tmp, lambda *args: None)
+            self.agent._inbox.owner_database = chat_inbox.database
+            self.granted()
+            with chat_inbox.db() as db:
+                db.execute("INSERT INTO jobs(chat,message,handler,payload,status,created) VALUES (?,?,?,?,?,?)",
+                           (OWNER_CHAT_ID, 99, "handle_message", "{}", "pending", time.time()))
+            self.assertIn("sent a message", self.run_tool(action="screenshot"))
+
     def test_the_grant_expires(self):
         self.granted()
         g = desktop.grant(self.agent.AGENT_DIR)

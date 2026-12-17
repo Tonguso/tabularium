@@ -87,6 +87,22 @@ class TheStoppedNoteSpeaksHisLanguage(unittest.TestCase):
         english = [{'role': 'user', 'content': 'How is the passive flow computed?'}]
         self.assertIn('Sorry', self.agent._stopped_note(english))
 
+    def test_a_safety_filter_refusal_is_named(self):
+        """2026-12-17: an ordinary question was blocked by the provider's filter and he was told "something went wrong"."""
+        import contextlib, io
+        from tabularium.models.provider_routing import Declined, declined, failure
+        flagged = "Claude Code returned an error result: API Error: Opus 5.5's safeguards flagged this message. Details: `[reasoning_extraction]`"
+        self.assertTrue(declined(None, flagged)); self.assertTrue(declined('refusal', ''))
+        self.assertFalse(declined('end_turn', 'API Error: Connection refused'))
+        self.assertIsNone(failure(Declined(flagged)))              # never handed to another route
+        said = []
+        self.agent.send_message = lambda chat, text: said.append(str(text))
+        for error in (Declined(flagged), RuntimeError('boom')):
+            self.agent.run_turn = Mock(side_effect=error)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.agent._run_turn_with_guard([{'role': 'user', 'content': '这个指标能衡量买卖力量吗'}], 1)
+        self.assertIn('安全过滤', said[0]); self.assertNotIn('安全过滤', said[1])
+
     def test_it_reads_the_last_user_turn_and_survives_block_content(self):
         mixed = [{'role': 'user', 'content': 'hello'},
                  {'role': 'assistant', 'content': 'hi'},

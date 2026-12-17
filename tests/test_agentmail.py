@@ -79,6 +79,21 @@ class Receipts(unittest.TestCase):
         self.assertEqual(self.mail.send.call_count, 1)
         self.assertEqual(self.store.get(receipt["id"])["message_id"], "m1")
 
+    def test_the_same_file_to_the_same_people_is_one_email_whatever_the_covering_words(self):
+        """2026-12-17: the conversation and a worker each wrote their own covering note for one report."""
+        path = Path(self.tmp.name) / "report.docx"; path.write_bytes(b"report")
+        first = self.store.send(self.mail, dict(self.payload, attachments=[str(path)]))
+        again = self.store.send(self.mail, dict(self.payload, to="B@example.test, a@example.test", subject="Report",
+                                                body="Here it is.", attachments=[str(path)]))
+        self.assertEqual((again["id"], self.mail.send.call_count), (first["id"], 1))
+        self.store.send(self.mail, dict(self.payload, to="c@example.test", attachments=[str(path)]))     # someone else
+        path.write_bytes(b"report, corrected")
+        self.store.send(self.mail, dict(self.payload, attachments=[str(path)]))                          # another file
+        self.assertEqual(self.mail.send.call_count, 3)
+        self.store.send(self.mail, dict(self.payload, body="A second note."))                            # words alone are the email
+        self.store.send(self.mail, dict(self.payload, body="A third note."))
+        self.assertEqual(self.mail.send.call_count, 5)
+
     def test_no_answer_keeps_the_outcome_unknown_and_never_resends(self):
         self.mail.send.side_effect = TimeoutError()
         receipt = self.store.send(self.mail, self.payload)

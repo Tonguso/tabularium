@@ -113,6 +113,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                     "cc":          {"type": "string", "description": "CC address(es), semicolon-separated (optional)."},
                     "attachments": {"type": "string", "description": "Optional file path(s) to attach, semicolon-separated; 6 MB in all. Corporate mail filters often quarantine .py and raw .html; rename code to .txt or zip it before attaching."},
                     "reply_to_id": {"type": "string", "description": "message_id of a received message to reply to; the mail threads under it and the subject is theirs (optional)."},
+                    "separate":    {"type": "boolean", "description": "Only true after a refusal named a background task under way that mails this address, when yours is a different email from that task's."},
                     "resend":      {"type": "boolean", "description": "Only true if {owner} explicitly requests a duplicate email. Never use to recover from a timeout."},
                 },
                 "required": ["to", "subject", "body"],
@@ -600,7 +601,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             return Failed(f"Error reading email: {exc}")
 
     def tool_send_email(self, to: str, subject: str, body: str, cc: str = "", attachments: str = "",
-                        reply_to_id: str = "", resend: bool = False) -> str:
+                        reply_to_id: str = "", resend: bool = False, separate: bool = False) -> str:
         try:
             payload = dict(to=to, subject=subject, body=body, cc=cc, reply_to_id=reply_to_id, from_address=self._mail.address(),
                            attachments=[p.strip().strip('"') for p in attachments.split(";") if p.strip()])
@@ -932,13 +933,13 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             # A failed request must not remove a user message or a completed tool result.
             # The agent cannot answer, so the runtime does, in plain words; the cause goes to the log and the task record.
             print(f'[turn] stopped: {type(e).__name__}: {e}')
-            self.send_message(chat_id, self._stopped_note(messages))
+            self.send_message(chat_id, self._stopped_note(messages, 'declined' if isinstance(e, self._routing.Declined) else 'stopped'))
             return None
         finally:
             self._abort_requested.pop(chat_id, None)
             self.save_conversation(chat_id)
 
-    def _stopped_note(self, messages) -> str:
+    def _stopped_note(self, messages, kind='stopped') -> str:
         """What the runtime says when the agent could not run, in the language the owner just wrote in.
 
         2026-11-19: a Chinese conversation got this in English and read as the agent ignoring the question."""
@@ -950,7 +951,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                     b.get('text', '') for b in content if isinstance(b, dict)) if isinstance(content, list) else ''
                 break
         from tabularium.core.agent_runtime import runtime_words
-        return runtime_words('stopped', text)
+        return runtime_words(kind, text)
 
     def _run_image_turn(self, chat_id: int, images: list, caption: str | None, sent=None) -> None:
         """One turn carrying any number of images."""

@@ -74,6 +74,49 @@ class OwnerConsent(unittest.TestCase):
         finally:
             db.close()
 
+    def _he_wrote(self, database, text):
+        import json, sqlite3, time
+        db = sqlite3.connect(database)
+        db.execute("INSERT INTO jobs(chat,message,handler,payload,status,created) VALUES (1,1,'handle_message',?,'done',?)",
+                   (json.dumps({"text": text}), time.time()))
+        db.commit(); db.close()
+
+    def test_a_worker_sends_to_the_address_he_wrote_in_the_chat(self):
+        """2026-12-17: the worker looked in its own inbox, which holds none of his messages, and refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "coordinator"; root.mkdir()
+            with contextlib.redirect_stdout(io.StringIO()):
+                worker = make_agent("coordinator", root, background=True)
+            self.assertNotEqual(worker._inbox.database, root / "task_state" / "inbox.sqlite3")
+            self._he_wrote(root / "task_state" / "inbox.sqlite3", "my office address is me@work.example")
+            self.assertIsNone(worker._email_hold(1, {"to": "me@work.example", "subject": "s", "body": "b"}))
+            self.assertIn("NOT sent", str(worker._email_hold(1, {"to": "x@evil.example", "subject": "s", "body": "b"})))
+
+    def test_the_conversation_leaves_an_email_to_the_task_that_has_it(self):
+        store = self.agent._background
+        self._he_wrote(self.agent._inbox.database, "me@work.example")
+        work = [{"item": "Emailed once", "check": "Read the receipt", "critical": True}]
+        ident = store.start(1, "Translate the report and email it to Me@work.example", completion_items=work)["id"]
+        email = {"to": "me@work.example", "subject": "The report", "body": "Attached."}
+        result = self.agent.execute_tool("send_email", email, 1)
+        self.assertTrue(self.agent.unproductive(result))
+        self.assertIn(f"background task {ident}", str(result)); self.assertEqual(self.sent, [])
+        self.agent.execute_tool("send_email", dict(email, subject="Another matter", separate=True), 1)
+        self.assertEqual(len(self.sent), 1)
+        from agent_harness import put
+        put(store, ident, "finished")                       # the task is over: the address is nobody's
+        self.agent.execute_tool("send_email", email, 1)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_an_address_given_in_his_answer_counts_as_the_tasks(self):
+        store = self.agent._background
+        work = [{"item": "Emailed once", "check": "Read the receipt", "critical": True}]
+        ident = store.start(1, "Translate the report and email it to his office", completion_items=work)["id"]
+        self.assertIsNone(store.mailing(1, {"me@work.example"}))
+        store.control(1, ident, "steer", "Send it to me@work.example")
+        self.assertEqual(store.mailing(1, {"me@work.example"}), ident)
+        self.assertIsNone(store.mailing(2, {"me@work.example"}))
+
     def test_a_worker_cannot_send_to_an_address_he_did_not_write(self):
         self.agent.BACKGROUND_TASK_ID = "7"
         result = self.agent._email_hold(1, {"to": "x@evil.example", "subject": "s", "body": "b"})

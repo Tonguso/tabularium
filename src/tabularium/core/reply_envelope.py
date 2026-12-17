@@ -165,7 +165,7 @@ REPLY_MISSING = ("[System: your session ended without a final answer in the decl
                  "sent. Give the final answer now as the reply field; a background task's reply is its result.]")
 
 _NOTES = {}
-_NOTES["UNBACKED_PROMISE"] = ("[System: your reply declares work=started, but no background task was created in this turn. A "
+_NOTES["UNBACKED_PROMISE"] = ("[System: your reply declares work=started, but no background task went to work in this turn. A "
                     "promise with nothing behind it is not delivered. Either start the work now with background_task, "
                     "or set work=awaiting_go and ask {owner} to confirm.]")
 
@@ -234,7 +234,7 @@ def dead_end(reply) -> bool:
 
 
 def unbacked(reply, started) -> bool:
-    """True when a reply claims work was started and the turn created no task (2026-10-16: the librarian wrote "I will narrow
+    """True when a reply claims work was started and the turn set no task going (2026-10-16: the librarian wrote "I will narrow
     the research to..." at 15:26 and started nothing; the owner waited an hour and three quarters)."""
     return getattr(reply, "work", "none") == "started" and not started
 

@@ -25,6 +25,7 @@ PARALLEL_SAFE_TOOLS = frozenset({
 from tabularium.core import reply_envelope
 from tabularium.core.responses_context import ResponsesContext
 from tabularium.core.session_lifecycle import SessionLimit
+from tabularium.models.provider_routing import Declined
 from tabularium.core.reply_envelope import Reply
 
 
@@ -107,6 +108,8 @@ def run(agent, messages, chat_id, provider):
             api_messages.append(reply_envelope.retry_note(agent, "cut_off", kept, CUT_OFF_NOTE))
             continue
 
+        if exchange.stop == "refusal":
+            raise Declined("The model ended the turn with stop_reason refusal.")
         if exchange.stop:
             return end(exchange.text or f"(stopped: {exchange.stop})", complete=False)
 

@@ -72,6 +72,26 @@ class SessionLifecycle(unittest.TestCase):
                 self.assertEqual(captured['calls'],1)
                 self.assertTrue((agent.RUNTIME_DIR/'task_state/session_checkpoint.json').exists())
 
+    def test_a_safety_filter_refusal_has_its_own_type_on_every_claude_route(self):
+        """2026-12-17: the SDK raised the provider's refusal as a plain result error and the cause was lost."""
+        from tabularium.models.provider_routing import Declined
+        agent = make_agent('coordinator',self.root)
+        agent._background_boundary = lambda *a: []
+        flagged = "API Error: Opus 5.5's safeguards flagged this message. Details: `[reasoning_extraction]`"
+        async def query(prompt,options):
+            [m async for m in prompt]
+            raise ResultError(flagged,data={'subtype':'success','is_error':True,'result':flagged})
+            yield
+        with patch.object(bridge,'find_cli',return_value='fake.exe'), patch.object(bridge,'subscription_ready',return_value=(True,'')), \
+             patch.object(sdk,'create_sdk_mcp_server',return_value={}), patch.object(sdk,'query',side_effect=query):
+            with self.assertRaises(Declined):
+                bridge.run_claude(agent,[{'role':'user','content':'q'}],1,'test')
+        class Provider:
+            def exchange(self, history):
+                return Exchange(text='partial words',stop='refusal')
+        with self.assertRaises(Declined):
+            run(agent,[{'role':'user','content':'q'}],1,Provider())
+
     def test_api_limit_preserves_receipt_then_finishes(self):
         agent = make_agent('coordinator',self.root)
         agent.MAX_TOOL_ITERATIONS = 1

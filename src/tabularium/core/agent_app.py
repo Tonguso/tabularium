@@ -267,7 +267,8 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         self.atomic_json = atomic_json
         self.recover_tool_history = recover_tool_history
         self._inbox = DurableInbox(self.RUNTIME_DIR, lambda chat, text: self.send_message(chat, text),
-                                   tell=lambda message, note: self._run_note_turn(message.chat.id, message, note))
+                                   tell=lambda message, note: self._run_note_turn(message.chat.id, message, note),
+                                   owner_directory=self.AGENT_DIR if self.BACKGROUND_TASK_ID else None)
         # Silence telebot's noisy connection-drop tracebacks (VPN/network resets). It still auto-reconnects.
         logging.getLogger("TeleBot").setLevel(logging.CRITICAL)
 

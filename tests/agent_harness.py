@@ -50,6 +50,8 @@ def make_agent(agent, root, background=False):
     background worker 1, whose task row exists."""
     runtime = load_agent(agent, root)["runtime"]
     runtime.BACKGROUND_TASK_ID = "1" if background else ""
+    if not background:                                                # the conversation reads the owner from its own inbox
+        runtime._inbox.owner_database = runtime._inbox.database
     return runtime
 
 
