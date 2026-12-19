@@ -444,11 +444,11 @@ class SharedHandlers:
         lock = self.get_chat_lock(chat_id)
         lock.acquire()
         try:
+            self.bot.send_chat_action(chat_id, "typing")
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content":
                              f"{self._ts()} [{roster.owner()} asked you to use the '{want}' skill. Call the skill tool "
                              f"to load it, then follow it.]"})
-            self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return
@@ -534,6 +534,8 @@ class SharedHandlers:
             self._inbox.local.turn_messages = [(message.message_id, text)]
             # Keep transcription internal; the owner does not want a text echo.
 
+            if self._inbox.destination(chat_id) != 'dashboard':
+                self.bot.send_chat_action(chat_id, "typing")
             messages = self.conversations[chat_id]
             reply_note, reply_image = self._reply_context(message)
             caption = getattr(message, 'caption', None) or ''
@@ -542,8 +544,6 @@ class SharedHandlers:
                 voice_text += f"\n{roster.owner()}'s note: {caption}"
             messages.append({"role": "user", "content": [reply_image, {"type": "text", "text": voice_text}]
                              if reply_image else voice_text})
-            if self._inbox.destination(chat_id) != 'dashboard':
-                self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return

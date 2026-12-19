@@ -951,14 +951,14 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             handled, note = self._settle_by_reply(message)
             if handled:
                 return
+            local_channel = getattr(message, 'channel', '') in ('dashboard', 'voice') or str((getattr(message, 'json', None) or {}).get('client_id') or '').startswith('voice-')
+            if not local_channel:
+                self.bot.send_chat_action(chat_id, "typing")
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": self.compose_turn(message)})
             if note:
                 words, notes = self._turn_notes[chat_id]
                 self._turn_notes[chat_id] = (words, notes + note)
-            local_channel = getattr(message, 'channel', '') in ('dashboard', 'voice') or str((getattr(message, 'json', None) or {}).get('client_id') or '').startswith('voice-')
-            if not local_channel:
-                self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return

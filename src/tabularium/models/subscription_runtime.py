@@ -125,6 +125,32 @@ class CliStartLock:
 SIGN_IN_REASON = 'Claude subscription sign-in expired'
 AUTH_FAILURE_TEXT = ('not logged in', 'please run /login', 'authentication required', 'failed to authenticate',
                      'oauth session expired', 'could not be refreshed', 'invalid_grant', 'token has been revoked')
+TRANSIENT_FAILURE_TEXT = (
+    'econnrefused', 'econnreset', 'etimedout', 'enotfound', 'eai_again',
+    'connection refused', 'connection reset', 'connection aborted', 'socket hang up',
+    'network error', 'fetch failed', 'temporarily unavailable', 'overloaded',
+    'service unavailable', 'bad gateway', 'internal server error', 'server disconnected',
+)
+
+
+def classify_claude_failure(stop_reason, subtype, status, detail, *, uncertain=False):
+    """One error classifier shared by both SDK terminal frames (`ResultMessage`) and raised `ResultError`."""
+    if subtype == 'error_max_turns':
+        if uncertain:
+            return RuntimeError('Session limit with an unsettled tool; inspect receipts.')
+        return SessionLimit('Claude max-turns session limit')
+    if uncertain:
+        return RuntimeError('Claude stopped with an uncertain tool outcome; inspect saved receipts.')
+    if declined(stop_reason, detail):
+        return Declined((detail or '').strip())
+    low = (detail or '').lower()
+    if status == 401 or any(x in low for x in AUTH_FAILURE_TEXT):
+        return Unavailable(SIGN_IN_REASON)
+    if status == 429 or any(x in low for x in ('usage limit', 'rate limit', "you've hit your limit")):
+        return Unavailable('Claude subscription usage limit reached; retry in five hours', 5 * 3600, quota=True)
+    if status in (500, 502, 503, 529) or any(x in low for x in TRANSIENT_FAILURE_TEXT):
+        return Unavailable('Claude service temporarily unavailable', 120)
+    return None
 
 
 class _CallerThread:
@@ -495,15 +521,17 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
                 if event is DONE:
                     break
                 if isinstance(event, BaseException):
-                    # SDK 0.2.163 can raise after yielding the structured terminal frame.
+                    # SDK 0.2.163+ raises ResultError directly; classify through the same table as ResultMessage.
                     from claude_agent_sdk._errors import ResultError
-                    if isinstance(event, ResultError) and event.subtype == 'error_max_turns':
-                        record_usage(final.usage if final is not None else event.data.get('usage'))
-                        if uncertain:
-                            raise RuntimeError('Session limit with an unsettled tool; inspect receipts.') from event
-                        raise SessionLimit('Claude max-turns session limit') from event
-                    if isinstance(event, ResultError) and declined(event.data.get('stop_reason'), str(event)):
-                        raise Declined(str(event)) from event
+                    if isinstance(event, ResultError):
+                        data = event.data if isinstance(getattr(event, 'data', None), dict) else {}
+                        if event.subtype == 'error_max_turns':
+                            record_usage(final.usage if final is not None else data.get('usage'))
+                        mapped = classify_claude_failure(
+                            data.get('stop_reason'), event.subtype, data.get('api_error_status'), str(event), uncertain=uncertain,
+                        )
+                        if mapped is not None:
+                            raise mapped from event
                     raise event
                 activity['at'] = time.time()
                 if start_lock.held and isinstance(event, (AssistantMessage, ResultMessage)):
@@ -523,21 +551,12 @@ def run_claude(agent, messages, chat, model, reminded=False, retry=None):
         if final is None:
             raise RuntimeError('Claude subscription ended without a completion record; no automatic replay.')
         if final.is_error:
-            if uncertain:
-                raise RuntimeError('Claude stopped with an uncertain tool outcome; inspect saved receipts.')
-            if final.subtype == 'error_max_turns':
-                raise SessionLimit('Claude max-turns session limit')
-            status = getattr(final, 'api_error_status', None)
             detail = ' '.join(final.errors or []) + ' ' + (final.result or '')
-            low = detail.lower()
-            if declined(final.stop_reason, detail):
-                raise Declined(detail.strip())
-            if status == 401 or any(x in low for x in AUTH_FAILURE_TEXT):
-                raise Unavailable(SIGN_IN_REASON)
-            if status == 429 or any(x in low for x in ('usage limit', 'rate limit', "you've hit your limit")):
-                raise Unavailable('Claude subscription usage limit reached; retry in five hours', 5*3600, quota=True)
-            if status in (500, 502, 503, 529):
-                raise Unavailable('Claude service temporarily unavailable', 120)
+            mapped = classify_claude_failure(
+                final.stop_reason, final.subtype, getattr(final, 'api_error_status', None), detail, uncertain=uncertain,
+            )
+            if mapped is not None:
+                raise mapped
             raise RuntimeError('Claude subscription did not finish: '+str(final.subtype))
         structured = getattr(final, 'structured_output', None)
         try:

@@ -286,7 +286,10 @@ def _classify_gemini_failure(detail):
         return Unavailable(GEMINI_SIGN_IN_REASON)
     if any(x in low for x in ('resource_exhausted', 'quota', 'usage limit', 'rate limit', '429', 'limit reached')):
         return Unavailable('Gemini subscription usage limit reached; retry in five hours', 5 * 3600, quota=True)
-    if any(x in low for x in ('500', '502', '503', '529', 'temporarily unavailable', 'overloaded', 'service unavailable')):
+    if any(x in low for x in ('500', '502', '503', '529', 'temporarily unavailable', 'overloaded', 'service unavailable',
+                              'econnrefused', 'econnreset', 'etimedout', 'enotfound', 'eai_again', 'connection refused',
+                              'connection reset', 'connection aborted', 'socket hang up', 'network error', 'fetch failed',
+                              'bad gateway', 'internal server error', 'server disconnected')):
         return Unavailable('Gemini service temporarily unavailable', 120)
     return None
 

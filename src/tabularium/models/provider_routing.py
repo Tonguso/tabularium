@@ -178,6 +178,20 @@ def failure(exc):
     return None
 
 
+PRE_ACT_RETRY_DELAY = 1.0
+PRE_ACT_CONNECTION_WORDS = (
+    'econnrefused', 'econnreset', 'enotfound', 'eai_again', 'connection refused',
+    'connection reset', 'connection aborted', 'server disconnected', 'socket hang up',
+    'network error', 'fetch failed',
+)
+
+
+def has_acted(agent) -> bool:
+    """True once this turn has initiated at least one tool call (`tool_ids`)."""
+    local = getattr(getattr(agent, '_inbox', None), 'local', None)
+    return bool(getattr(local, 'tool_ids', None))
+
+
 def timed_out_before_acting(exc, agent):
     """A provider timeout that cannot have had an effect, so the next route may answer it.
 
@@ -189,24 +203,48 @@ def timed_out_before_acting(exc, agent):
         return None
     if getattr(getattr(agent, '_inbox', None), 'local', None) is None:
         return None
-    if getattr(agent._inbox.local, 'tool_ids', None):
+    if has_acted(agent):
         return None
     return Unavailable('Provider timed out before any tool ran', 60)
+
+
+def recoverable_before_acting(exc, agent):
+    """Any transport or timeout failure before a tool runs has had zero external effect, so retry/failover is safe."""
+    timeout_hit = timed_out_before_acting(exc, agent)
+    if timeout_hit is not None:
+        return timeout_hit
+    if getattr(getattr(agent, '_inbox', None), 'local', None) is None or has_acted(agent):
+        return None
+    low = str(exc).lower()
+    if isinstance(exc, (ConnectionError, TimeoutError)) or any(word in low for word in PRE_ACT_CONNECTION_WORDS):
+        return Unavailable('Provider connection failed before any tool ran', 60)
+    return None
+
+
+def _transient_pre_act_unavailable(rejected: Unavailable) -> bool:
+    if rejected.quota:
+        return False
+    low = str(rejected).lower()
+    return any(w in low for w in ('temporarily unavailable', 'timed out', 'connection failed'))
 
 
 def run(agent, messages, chat):
     routes = effective_routes(agent.AGENT_DIR)
     reasons = []
+    declined_exc = None
     agent._review_counts[chat] = 0
     agent._strip_old_images(messages, chat)
     state_path = agent.RUNTIME_DIR/'task_state'/'routing_state.json'
-    for route in routes:
+    for idx, route in enumerate(routes):
+        if declined_exc is not None and route['kind'].startswith('anthropic'):
+            continue
         cooldown_path = agent.AGENT_DIR/'task_state'/('route_'+route['kind']+'.json')
         cooldown = read(cooldown_path)
         if cooling(cooldown, route):
             reasons.append(KINDS[route['kind']] + ': ' + cooldown.get('reason', 'cooldown'))
             continue
         token = ACTIVE.set(route)
+        rejected = None
         try:
             kind = route['kind']
             if kind == 'openai_api' and not agent.OPENAI_API_KEY:
@@ -215,27 +253,45 @@ def run(agent, messages, chat):
                 raise Unavailable('No Anthropic API key configured')
             if kind == 'gemini_api' and not getattr(agent, 'GEMINI_API_KEY', ''):
                 raise Unavailable('No Gemini API key configured')
-            atomic_json(state_path, {'route': route, 'status': 'attempting', 'updated': time.time()})
-            if kind == 'anthropic_subscription':
-                from tabularium.models.subscription_runtime import run_claude
-                result = run_claude(agent, messages, chat, route['model'])
-            elif kind == 'gemini_subscription':
-                from tabularium.models.subscription_runtime import run_gemini
-                result = run_gemini(agent, messages, chat, route['model'])
-            elif kind == 'anthropic_api':
-                result = agent.run_turn_anthropic(messages, chat)
-            elif kind == 'gemini_api':
-                result = agent.run_turn_gemini(messages, chat)
-            else:
-                result = agent.run_turn_openai(messages, chat)
-            atomic_json(state_path, {'route': route, 'status': 'completed', 'updated': time.time()})
-            atomic_json(cooldown_path, {})
-            return result
-        except Exception as exc:
-            rejected = failure(exc) or timed_out_before_acting(exc, agent)
+            for attempt in (0, 1):
+                try:
+                    atomic_json(state_path, {'route': route, 'status': 'attempting', 'updated': time.time()})
+                    if kind == 'anthropic_subscription':
+                        from tabularium.models.subscription_runtime import run_claude
+                        result = run_claude(agent, messages, chat, route['model'])
+                    elif kind == 'gemini_subscription':
+                        from tabularium.models.subscription_runtime import run_gemini
+                        result = run_gemini(agent, messages, chat, route['model'])
+                    elif kind == 'anthropic_api':
+                        result = agent.run_turn_anthropic(messages, chat)
+                    elif kind == 'gemini_api':
+                        result = agent.run_turn_gemini(messages, chat)
+                    else:
+                        result = agent.run_turn_openai(messages, chat)
+                    atomic_json(state_path, {'route': route, 'status': 'completed', 'updated': time.time()})
+                    atomic_json(cooldown_path, {})
+                    return result
+                except Declined as exc:
+                    has_non_anthropic = any(not r['kind'].startswith('anthropic') for r in routes[idx + 1:])
+                    if not has_acted(agent) and 'safeguards flagged' in str(exc).lower() and has_non_anthropic:
+                        declined_exc = exc
+                        reasons.append(KINDS[route['kind']] + ': safeguards false-positive')
+                        break
+                    atomic_json(state_path, {'route': route, 'status': 'stopped', 'reason': 'Error requires attention; no automatic replay', 'updated': time.time()})
+                    raise
+                except Exception as exc:
+                    cand = failure(exc) or recoverable_before_acting(exc, agent)
+                    if cand is None:
+                        atomic_json(state_path, {'route': route, 'status': 'stopped', 'reason': 'Error requires attention; no automatic replay', 'updated': time.time()})
+                        raise
+                    if attempt == 0 and not has_acted(agent) and _transient_pre_act_unavailable(cand):
+                        if PRE_ACT_RETRY_DELAY > 0:
+                            time.sleep(PRE_ACT_RETRY_DELAY)
+                        continue
+                    rejected = cand
+                    break
             if rejected is None:
-                atomic_json(state_path, {'route': route, 'status': 'stopped', 'reason': 'Error requires attention; no automatic replay', 'updated': time.time()})
-                raise
+                continue
             reasons.append(KINDS[route['kind']] + ': ' + str(rejected))
             # A quota already announced and merely re-confirmed when its cooldown lapsed is not
             # news: the owner was told "limit reached" again five hours after the first notice
@@ -251,7 +307,7 @@ def run(agent, messages, chat):
                                       'notified': bool(rejected.quota or signed_out)})
             atomic_json(state_path, {'route': route, 'status': 'unavailable', 'reason': str(rejected), 'updated': time.time()})
             if (rejected.quota or signed_out) and subscription and not already_announced:
-                more = routes.index(route) < len(routes) - 1
+                more = idx < len(routes) - 1
                 notice = (KINDS[route['kind']] + ' is unavailable: ' + str(rejected) if 'not installed' in str(rejected).lower()
                           else KINDS[route['kind']] + ' sign-in has expired and needs reconnecting.' if signed_out
                           else KINDS[route['kind']] + ' usage limit reached.')
@@ -262,4 +318,6 @@ def run(agent, messages, chat):
                     print('[routing] Quota notice could not be delivered.')
         finally:
             ACTIVE.reset(token)
+    if declined_exc is not None:
+        raise declined_exc
     raise RuntimeError('No configured route is available. ' + '; '.join(reasons) + '. Completed tool records are preserved.')

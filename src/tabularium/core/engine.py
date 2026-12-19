@@ -274,7 +274,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             if self._draining.is_set():
                 break
             try:
-                telebot.apihelper._get_req_session(reset=True)  # drop a poisoned connection pool (e.g. after sleep)
+                from tabularium.channels.owner_telegram import reset_transport
+                reset_transport()  # drop any poisoned connection pool across all threads (e.g. after sleep)
             except Exception:
                 pass
             time.sleep(5)
@@ -395,7 +396,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         if getattr(self, "_outbox", None) is None:
             from tabularium.records.outbox import Outbox
             def reset():
-                telebot.apihelper._get_req_session(reset=True)      # same reset the polling loop uses after a crash
+                from tabularium.channels.owner_telegram import reset_transport
+                reset_transport()      # same transport-wide reset the polling loop uses after a crash
             self._outbox = Outbox(self.RUNTIME_DIR, lambda: self.bot, self._decision_asked, reset)
         return self._outbox
 
@@ -782,6 +784,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
     def run_turn(self, messages: list, chat_id: int) -> str:
         # The loop guards count within one turn: a failure in the owner's last request must not carry a
         # streak into his next one, and a resumed worker starts clean.
+        if getattr(getattr(self, "_inbox", None), "local", None) is not None:
+            self._inbox.local.tool_ids = set()
         self._completion_feedback.pop(chat_id, None)
         self._repeat_calls.pop(chat_id, None)
         self._unproductive_streak.pop(chat_id, None)
@@ -976,11 +980,11 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             self._turn_notes[chat_id] = (words, "\nSaved originals: " + "; ".join(originals))
             content.append({"type": "text", "text": words})
 
+            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
+                self.bot.send_chat_action(chat_id, "typing")
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": content})
             self.save_conversation(chat_id)
-            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
-                self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return
@@ -1002,11 +1006,11 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         lock = self.get_chat_lock(chat_id)
         lock.acquire()
         try:
+            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
+                self.bot.send_chat_action(chat_id, "typing")
             messages = self.conversations[chat_id]
             messages.append({"role": "user", "content": content})
             self.save_conversation(chat_id)
-            if self._inbox.destination(chat_id) not in ('dashboard', 'voice'):
-                self.bot.send_chat_action(chat_id, "typing")
             reply = self._run_turn_with_guard(messages, chat_id)
             if reply is None:
                 return

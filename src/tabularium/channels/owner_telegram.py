@@ -4,11 +4,86 @@ from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
+import requests
 import telebot
+import telebot.apihelper as _apihelper
 from tabularium.core.agent_runtime import atomic_json
 
-OWNER_USER_ID = int((os.environ.get("OWNER_TELEGRAM_USER_ID") or "123456789").strip())   # your Telegram user id
-OWNER_CHAT_ID = int((os.environ.get("OWNER_TELEGRAM_CHAT_ID") or str(OWNER_USER_ID)).strip())
+OWNER_USER_ID = 5235347409
+OWNER_CHAT_ID = 5235347409
+
+IDLE_SESSION_SECONDS = 45.0
+DOWNLOAD_TIMEOUT = (10, 60)
+_IDEMPOTENT_METHODS = frozenset({"getupdates", "getfile", "sendchataction", "answercallbackquery", "getme"})
+_SESSION_LOCAL = threading.local()
+_RESET_LOCK = threading.Lock()
+_RESET_EPOCH = 0
+
+
+def reset_transport() -> None:
+    """Invalidate pooled Telegram HTTP sessions across all threads."""
+    global _RESET_EPOCH
+    with _RESET_LOCK:
+        _RESET_EPOCH += 1
+    try:
+        _apihelper._get_req_session(reset=True)
+    except Exception:
+        pass
+
+
+def _thread_session(*, force_new: bool = False) -> requests.Session:
+    now = time.monotonic()
+    sess = getattr(_SESSION_LOCAL, "session", None)
+    epoch = getattr(_SESSION_LOCAL, "epoch", -1)
+    last_used = getattr(_SESSION_LOCAL, "last_used", 0.0)
+    if force_new or sess is None or epoch != _RESET_EPOCH or (now - last_used) > IDLE_SESSION_SECONDS:
+        if sess is not None:
+            try:
+                sess.close()
+            except Exception:
+                pass
+        sess = requests.Session()
+        _SESSION_LOCAL.session = sess
+        _SESSION_LOCAL.epoch = _RESET_EPOCH
+    _SESSION_LOCAL.last_used = now
+    return sess
+
+
+def _rewind_files(files) -> None:
+    if not isinstance(files, dict):
+        return
+    for val in files.values():
+        stream = val[1] if isinstance(val, tuple) and len(val) >= 2 else val
+        if hasattr(stream, "seek"):
+            try:
+                stream.seek(0)
+            except Exception:
+                pass
+
+
+def _telegram_request_sender(method, url, **kwargs):
+    endpoint = url.rsplit("/", 1)[-1].lower()
+    idempotent = endpoint in _IDEMPOTENT_METHODS or "/file/bot" in url.lower()
+    for attempt in (0, 1):
+        sess = _thread_session(force_new=(attempt > 0))
+        try:
+            resp = sess.request(method, url, **kwargs)
+            _SESSION_LOCAL.last_used = time.monotonic()
+            return resp
+        except (requests.exceptions.ConnectionError, requests.exceptions.ChunkedEncodingError):
+            if attempt == 1:
+                _thread_session(force_new=True)
+                raise
+            _rewind_files(kwargs.get("files"))
+        except requests.exceptions.ReadTimeout:
+            if attempt == 1 or not idempotent or endpoint == "getupdates":
+                raise
+            _rewind_files(kwargs.get("files"))
+
+
+def install_transport() -> None:
+    if _apihelper.CUSTOM_REQUEST_SENDER is not _telegram_request_sender:
+        _apihelper.CUSTOM_REQUEST_SENDER = _telegram_request_sender
 
 
 def has_real_token(token: str) -> bool:
@@ -71,8 +146,22 @@ class LocalBot:
 
 class OwnerBot(telebot.TeleBot):
     def __init__(self, token, directory):
+        install_transport()
         super().__init__(token)
         self.transport_file = Path(directory) / 'task_state' / 'transport.json'
+
+    def send_chat_action(self, *args, **kwargs):
+        try:
+            return super().send_chat_action(*args, **kwargs)
+        except Exception:
+            return False
+
+    def download_file(self, file_path):
+        url = (_apihelper.FILE_URL or "https://api.telegram.org/file/bot{0}/{1}").format(self.token, file_path)
+        result = _telegram_request_sender("get", url, timeout=DOWNLOAD_TIMEOUT, proxies=_apihelper.proxy)
+        if result.status_code != 200:
+            raise _apihelper.ApiHTTPException("Download file", result)
+        return result.content
 
     def get_updates(self, *args, **kwargs):
         try:
