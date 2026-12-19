@@ -247,14 +247,14 @@ def run(agent, messages, chat):
         rejected = None
         try:
             kind = route['kind']
-            if kind == 'openai_api' and not agent.OPENAI_API_KEY:
-                raise Unavailable('No OpenAI API key configured')
-            if kind == 'anthropic_api' and not agent.ANTHROPIC_API_KEY:
-                raise Unavailable('No Anthropic API key configured')
-            if kind == 'gemini_api' and not getattr(agent, 'GEMINI_API_KEY', ''):
-                raise Unavailable('No Gemini API key configured')
             for attempt in (0, 1):
                 try:
+                    if kind == 'openai_api' and not agent.OPENAI_API_KEY:
+                        raise Unavailable('No OpenAI API key configured')
+                    if kind == 'anthropic_api' and not agent.ANTHROPIC_API_KEY:
+                        raise Unavailable('No Anthropic API key configured')
+                    if kind == 'gemini_api' and not getattr(agent, 'GEMINI_API_KEY', ''):
+                        raise Unavailable('No Gemini API key configured')
                     atomic_json(state_path, {'route': route, 'status': 'attempting', 'updated': time.time()})
                     if kind == 'anthropic_subscription':
                         from tabularium.models.subscription_runtime import run_claude
