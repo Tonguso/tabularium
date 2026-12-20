@@ -22,9 +22,10 @@ import tests.agent_harness as agent_harness  # noqa: F401
 class TelegramTransportOwnershipTests(unittest.TestCase):
     def test_stale_socket_on_typing_indicator_retries_and_never_aborts_turn_or_orphans_history(self):
         from tabularium.channels import owner_telegram
+        from tabularium.core import roster
 
         with tempfile.TemporaryDirectory() as tmp:
-            agent = agent_harness.make_agent("cato", Path(tmp))
+            agent = agent_harness.make_agent(roster.by_role("coordinator").name, Path(tmp))
             bot = owner_telegram.OwnerBot("123456:ABCDEF_fake_token_for_unit_test", Path(tmp))
             agent.bot = bot
 
@@ -95,10 +96,11 @@ class UnifiedPreEffectInferenceFailoverTests(unittest.TestCase):
     def test_claude_sdk_result_error_econnrefused_classifies_as_unavailable_not_crash(self):
         import claude_agent_sdk as sdk
         from claude_agent_sdk._errors import ResultError
+        from tabularium.core import roster
         from tabularium.models import subscription_runtime as bridge
         from tabularium.models.provider_routing import Unavailable
 
-        agent = agent_harness.make_agent("cato", self.root)
+        agent = agent_harness.make_agent(roster.by_role("coordinator").name, self.root)
         agent._background_boundary = lambda *a: []
         err_msg = (
             "Claude Code returned an error result: API Error: Connection refused — "

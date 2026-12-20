@@ -364,12 +364,10 @@ class Handler(BaseHTTPRequestHandler):
             static={'/':('index.html','text/html; charset=utf-8'),'/app.js':('app.js','text/javascript; charset=utf-8'),'/style.css':('style.css','text/css; charset=utf-8')}
             static['/messaging.js']=('messaging.js','text/javascript; charset=utf-8')
             static['/agents.apk']=('android/build/agents.apk','application/vnd.android.package-archive')
-            static['/assets/tonguso.png']=('assets/tonguso.png','image/png')
-            static['/assets/tonguso-transparent.png']=('assets/tonguso-transparent.png','image/png')
-            static['/assets/tonguso-favicon.png']=('assets/tonguso-favicon.png','image/png')
+            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
             static['/manifest.webmanifest']=('manifest.webmanifest','application/manifest+json')
-            static['/assets/app-icon-512.png']=('assets/app-icon-512.png','image/png')
-            static['/assets/apple-touch.png']=('assets/apple-touch.png','image/png')
+            static['/assets/app-icon-512.png']=('assets/tabularium.svg','image/svg+xml')
+            static['/assets/apple-touch.png']=('assets/tabularium.svg','image/svg+xml')
             if url.path in static:
                 filename,kind=static[url.path]
                 self.send((STATIC/('static/'+filename if not filename.startswith('android/') else filename)).read_bytes(),kind)

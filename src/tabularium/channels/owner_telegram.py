@@ -9,8 +9,8 @@ import telebot
 import telebot.apihelper as _apihelper
 from tabularium.core.agent_runtime import atomic_json
 
-OWNER_USER_ID = 5235347409
-OWNER_CHAT_ID = 5235347409
+OWNER_USER_ID = int((os.environ.get("OWNER_TELEGRAM_USER_ID") or "123456789").strip())   # your Telegram user id
+OWNER_CHAT_ID = int((os.environ.get("OWNER_TELEGRAM_CHAT_ID") or str(OWNER_USER_ID)).strip())
 
 IDLE_SESSION_SECONDS = 45.0
 DOWNLOAD_TIMEOUT = (10, 60)

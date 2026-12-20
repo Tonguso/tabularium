@@ -105,7 +105,7 @@ class LibrarianApp(AgentApp):
                     + "Use sourced knowledge records, not a competing register.")
         if name in ("write_file", "edit_file"):
             # Direct file tools may write inside the librarian's workspace and the knowledge-base wiki, the folder the
-            # setting KNOWLEDGE_BASE_DIR names (the owner, 2026-10-06: "He should be able to write"). Library
+            # setting KNOWLEDGE_BASE_DIR names (the owner, 2026-10-06: [quote removed]). Library
             # originals stay read-only. Without the setting only the workspace is writable.
             path = Path(inputs.get("path", inputs.get("file_path", ""))).resolve()
             wiki = os.environ.get("KNOWLEDGE_BASE_DIR", "").strip()

@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.7, 17 December 2026
+Version 1.8, 20 December 2026
 
 ## Abstract
 
@@ -287,7 +287,11 @@ Every message to the owner is written to a per-agent outbox before the send is a
 "not now" from Telegram leaves it queued; a retry thread delivers in order, dropping the connection pool before
 retrying, and a chunk delivered more than two minutes late says when it was written. A stall shows on the dashboard
 within a minute. A rejection by Telegram itself falls back to no quote, then plain text, and is marked failed only
-after that.
+after that. All Telegram HTTP traffic shares one transport owner (`channels/owner_telegram.py`) with per-thread
+isolated `requests.Session` pools—keeping long-polling `getUpdates` sockets separate from foreground API calls and
+bounded-timeout file downloads—proactive 45-second idle keep-alive eviction, fresh-session retry on connection resets,
+and non-fatal `send_chat_action` presence hints ordered ahead of conversation-history mutation so a dropped `"typing…"`
+ping never aborts a turn or leaves an orphan user message.
 
 ## 5. Working together
 
@@ -653,14 +657,17 @@ whole harness required four mechanisms (`learning/layers.py`, `learning/replay.p
    than falling back to live source). Four runtime gates (`gates.json`) must pass before `Harness release <key>` can
    appear: red-on-LKG and green-on-worktree, full test suites plus a recursive dual-provider strict schema walk
    (`properties == required` across Anthropic and OpenAI forms), origin and unseen replay comparison, and an isolated
-   startup smoke check. The agents' self-modification boundary (`layers.PROTECTED` and `PROTECTED_TESTS`: all evaluation,
+   startup smoke check (cleaning up any untracked scratch files created during gate test execution, while `code_spec`
+   cards suppress stale prompt-wording trial panels). The agents' self-modification boundary (`layers.PROTECTED` and `PROTECTED_TESTS`: all evaluation,
    trial, replay, layer, approval, worktree, verification, boundary, command-guard, policy, reply-envelope, release,
    supervisor, watchdog and persisted storage schema modules) is enforced independently at three seams: `layers.target`
-   (writing `protected_report.md` for the owner), `worktree.merge_task` on lesson-origin tasks, and `release.certify` on
+   (writing `protected_report.md` for the owner), `worktree.merge_task` on lesson-origin tasks (which ignores
+   untracked local cache files already identical in the live directory), and `release.certify` on
    lesson-tagged commits. On the owner's `Harness release <key>: apply it`, the runtime merges the worktree, commits one
    atomic `harness/<key>` change of exactly the merged files (sole owner authorship, one lesson change on probation at
    a time enforced by `certify`, mid-release edits locked by `restart_status.json`), and queues an ordinary release
-   (`release.queue`). Every release, whoever asks for it, begins as that one queued record and only the supervisor
+   (`release.queue`), while `/api/state` carries the loaded release digest so open dashboard tabs hot-reload static
+   assets on release and render inline action errors directly above card buttons. Every release, whoever asks for it, begins as that one queued record and only the supervisor
    advances it: it certifies the commit, drains, starts and verifies. When the lesson's release is live the supervisor
    opens a 24-hour probation window monitored by `ops/watchdog.py` (loaded from the preserved `lkg` snapshot). During
    probation, local code faults—a crash loop in the supervisor's own record of unplanned exits, or more than three
@@ -708,6 +715,7 @@ Each rail exists because something went wrong once. The failure is the specifica
 | Correction bundling | Twelve diagnosis tasks from one argument | One silent diagnosis per quiet thread; after repeated corrections the next reply acts, and asks only when the instruction is unclear |
 | Strong language | The owner's anger passed over as venting, so no diagnosis follows | The runtime marks such a message by a list of his words; the reply must call it a correction or not before it goes out, and the verdict is recorded either way |
 | Durable outbox | A reply lost during an outage | Written to disk first, retried in order, stalls visible |
+| Pre-effect transport & inference boundary | An idle keep-alive socket reset on a `"typing…"` ping aborting a turn before any model ran; a CLI `ResultError` (`ECONNREFUSED`) or step-zero transcript-wrapper safeguard false-positive stopping a turn while fallback routes were open | `OwnerBot` isolates per-thread HTTP sessions, evicts 45s-idle sockets, retries connection resets on a fresh session, bounds `download_file` timeouts, and makes `send_chat_action` non-fatal ahead of history mutation; `classify_claude_failure` unifies `ResultError` and `ResultMessage`, `run_turn` resets `tool_ids` in workers too, and before any tool executes (`not has_acted`) transient drops retry once then fail over (including step-zero CLI safeguard false-positives to non-Anthropic routes without cooldown), while post-tool replay stays forbidden |
 | Announced routes | Two days on a fallback model unannounced | A missing route is announced; a changed client runs the self-test |
 | Truthful live status | A dead process shown idle; planned restarts counted as crashes | Status from process identity; unknowns shown as unknown |
 | Lesson approval | Agents changing their own rules | Owner's words only; a trial first where the skill has benchmark cases, and where it has none the owner's explicit choice, never an exception handler's |
@@ -1025,6 +1033,8 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-12-15 | Forty-eight hours after the self-code engine shipped, every proposal reaching the dashboard was still a skill edit: `corrections.BRIEF` still told background diagnoses they did not control the runtime, `remember`/`lesson` lacked tool actions for `propose_code_spec`, `boundary.py` blocked read-only `src/tabularium/` inspection and un-remapped worktree writes before `worktree.remap_inputs`, `settle_go` recorded `spec_approved` without starting the engineer worktree build, and `app.js` badged every card `skill edit` | Connected all five live seams: `corrections.BRIEF`, `dockets.BRIEF` and `GUIDANCE.md` route root causes across skills, delegation contracts and `src/tabularium/` code; `remember(kind='lesson')` and `lesson(action='propose_code' / 'gate_code')` run `propose_code_spec` and write `protected_report.md` on `layers.PROTECTED`; `boundary.py` grants learning roles read-only `src/tabularium/` and `tests/` inspection (excluding private roles and `.env`/`POLICY.md`) plus `allowed_paths`-checked worktree writes; `settle_go` and `self_checks` drive `start_code_build` and `poll_builds` (`default_replay_gate` + all four gates) to promote `Harness edit` -> `Harness release`, rendered with distinct badges and actions in `app.js` |
 | 2026-12-17 | The first live diagnosis after wiring the self-code tools still proposed a `SKILL.md ## Lessons` entry for a Telegram long-message wall (with an incident date baked into the rule): the diagnosis worker searched only `SKILL.md` for `"Keep responses concise"`—missing `telegram_prompt` in `src/tabularium/agents/`—and nothing refused `SKILL.md` band-aids for runtime/channel mechanics | `layers.modifiable_layer_map` injects the live `src/tabularium/` and `delegation_contract` module map into every diagnosis and docket brief (ordered runtime-code-first), while `check_identity_ledger_misroute` and `check_rule_incident_leak` refuse `SKILL.md` ledger band-aids for channel formatting, worker/tool execution, memory/context pipelines and delegation sizing (naming the exact runtime module to target) and refuse incident dates embedded in rule prose |
 | 2026-12-17 | "Sent", then "not sent" for one email: the conversation was told its restarted task was not running and sent the mail itself, while the task, reading its own empty inbox, was refused the owner's address | Work under way is read from recorded states, not a list of operations; workers read the owner's messages from the conversation's inbox; one owner and one receipt per email; a provider's safety refusal is named |
+| 2026-12-17 | Clicking Apply on the first four-gate-passed `Harness release` card appeared to do nothing: a suite test run inside the candidate worktree cached untracked 3D asset files that `worktree.merge_task` then refused as outside `allowed_paths`, the error toast rendered two screens above the button below a leftover skill-trial table, and open dashboard tabs kept yesterday's script across releases | `run_code_gates` cleans untracked files created during gate execution and `merge_task` ignores untracked cache files already identical in the live directory; `code_spec` proposals suppress prompt-wording trial panels; `/api/state` carries the loaded release digest so open tabs reload on release, and card errors render inline above the clicked button — completing the first live agent-built `Harness release` through 24h probation into `lkg.json` |
+| 2026-12-19 | Two turns failed before reaching any model when `send_chat_action("typing")` after 20–40 minutes of quiet hit a dead pooled Telegram socket (`WinError 10054`) after already appending the user's message to memory, while `claude_agent_sdk` `0.2.163+` raised `ResultError` (`ECONNREFUSED`) past the error table and step-zero transcript-wrapper `[reasoning_extraction]` false-positives stopped turns despite healthy fallback routes | `OwnerBot` owns Telegram HTTP transport once (`CUSTOM_REQUEST_SENDER`: per-thread sessions isolating `getUpdates`, 45s idle eviction, fresh-session reset retry, bounded `download_file` timeouts, and non-fatal `send_chat_action` ordered before history mutation); `classify_claude_failure` unifies `ResultError` and `ResultMessage`, `run_turn` resets `tool_ids` in workers too, and `provider_routing` enforces one `has_acted` pre-effect boundary: step-zero transport/5xx drops retry once then fail over, step-zero CLI safeguard false-positives hand off to non-Anthropic routes without cooldown, and post-tool replay stays blocked |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
