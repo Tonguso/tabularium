@@ -54,7 +54,25 @@ def validate(value):
             raise ValueError('The model must match the selected provider.')
         seen.add(kind)
         clean.append({'kind': kind, 'model': model})
-    return {'enabled': True, 'routes': clean}
+    result = {'enabled': True, 'routes': clean}
+    if 'side_calls' in value:
+        overrides = value['side_calls']
+        if not isinstance(overrides, dict) or any(not re.fullmatch('[a-z][a-z0-9_]{0,63}', key) for key in overrides):
+            raise ValueError('Invalid side_calls mapping')
+        result['side_calls'] = {key:validate({'routes':rows})['routes'] for key, rows in overrides.items()}
+    return result
+
+
+def side_warnings(folder):
+    warnings = []
+    for path in Path(folder).glob('side_*.json'):
+        try:
+            state = read(path)
+            if state.get('failures', 0) >= 3:
+                warnings.append(f"{path.stem[5:]}: {state['failures']} consecutive failures; retry after {time.ctime(state['retry_at'])}.")
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            continue
+    return warnings
 
 
 def read(path, default=None):
@@ -72,6 +90,10 @@ def config(root):
 
 
 def save(root, value):
+    if isinstance(value, dict) and 'side_calls' not in value:
+        previous = read(Path(root)/'routing.json')
+        if isinstance(previous, dict) and 'side_calls' in previous:
+            value = dict(value, side_calls=previous['side_calls'])
     value = validate(value)
     value.update(revision=uuid.uuid4().hex, updated=time.time())
     atomic_json(Path(root)/'routing.json', value)

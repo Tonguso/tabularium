@@ -22,7 +22,7 @@ EXAM_DAYS = 7
 EXAM_ITEMS = 10           # questions asked
 EXAM_POOL = 30            # candidate messages sampled; the examiner skips the ones with nothing to remember
 MIN_CHARS, MAX_CHARS = 40, 600
-EXAMINER_ALIAS = "haiku"
+
 CONSOLIDATION_TOOLS = ("read_memory",)   # isolates `memory.md` when A/B testing a consolidation candidate
 RECALL_TOOLS = ("read_memory", "search_conversations", "read_conversation_excerpt")
 EXAM_TOOLS = CONSOLIDATION_TOOLS         # retained alias for callers inspecting consolidation tool scope
@@ -116,14 +116,8 @@ def pick_sources(recall, chat, days=EXAM_DAYS, n=EXAM_POOL, seed=None, now=None)
 
 def examiner_call(runtime, prompt, schema):
     """One examiner call with the answer requested as structured output in `schema`."""
-    from tabularium.models import structured
-    model = runtime.ANTHROPIC_MODEL_ALIASES[EXAMINER_ALIAS]
-    text, resp = structured.answer(runtime.anthropic_client, model, roster.fill(EXAMINER_SYSTEM), prompt, schema, timeout=60.0)
-    try:
-        runtime._inbox.record_event("response", model, "api", "anthropic", getattr(resp, "usage", None), role="examiner")
-    except Exception:
-        pass
-    return text
+    from tabularium.core.side_call import side_call
+    return side_call(runtime, 'examiner', roster.fill(EXAMINER_SYSTEM), prompt, schema)[0]
 
 
 def ask_agent(runtime, chat, question, mode: str = "consolidation"):

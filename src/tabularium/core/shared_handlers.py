@@ -74,13 +74,13 @@ class SharedHandlers:
             self._last_language_hint = hint
         return hint or self._last_language_hint
 
-    def _responses_call(self, client, *, model, instructions, input_items, tools, plan_mode):
+    def _responses_call(self, client, *, model, instructions, input_items, tools, plan_mode, text_format=reply_envelope.OPENAI_TEXT):
         self._inbox.record_event("attempt", model, "subscription" if plan_mode else "api", "openai")
         if not plan_mode:
             return client.responses.create(
                 model=model, instructions=instructions, input=input_items, tools=tools,
                 reasoning={"effort": self.OPENAI_REASONING_EFFORT}, max_output_tokens=16000, store=False, prompt_cache_key=self._cache_key(),
-                text=reply_envelope.OPENAI_TEXT, include=["reasoning.encrypted_content"]), "", [], []
+                text=text_format, include=["reasoning.encrypted_content"]), "", [], []
 
         # ChatGPT plan-sharing requires streaming and forbids max_output_tokens.
         functions = [tool for tool in tools if tool.get("type") == "function"]
@@ -92,7 +92,7 @@ class SharedHandlers:
             with client.responses.create(
                     model=model, instructions=instructions, input=input_items, tools=namespaced,
                     reasoning={"effort": self.OPENAI_REASONING_EFFORT}, store=False, stream=True, prompt_cache_key=self._cache_key(),
-                    text=reply_envelope.OPENAI_TEXT, include=["reasoning.encrypted_content"]) as stream:
+                    text=text_format, include=["reasoning.encrypted_content"]) as stream:
                 completed = None
                 output_text = []
                 output_items = []

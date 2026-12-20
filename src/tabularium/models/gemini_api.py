@@ -180,11 +180,7 @@ class GeminiGenerate:
         return body
 
     def call(self, body):
-        response = self.post(ENDPOINT.format(model=self.model), json=body, timeout=(30, 600),
-                             headers={"x-goog-api-key": self.agent.GEMINI_API_KEY, "Content-Type": "application/json"})
-        if response.status_code != 200:
-            raise GeminiAPIError(response.status_code, response.text)
-        return response.json()
+        return generate(self.agent, self.model, body, (30, 600), self.post)
 
     def exchange(self, api_messages):
         agent = self.agent
@@ -249,3 +245,12 @@ class GeminiGenerate:
         truncated = finish == "MAX_TOKENS"
         stop = "" if finish in ("STOP", "MAX_TOKENS", "") or calls else finish.lower()
         return Exchange(text=text, blocks=blocks, calls=calls, truncated=truncated, stop=stop, history=api_messages)
+
+
+def generate(agent, model, body, timeout, post=None):
+    post = post or requests.post
+    response = post(ENDPOINT.format(model=model), json=body, timeout=timeout,
+                         headers={"x-goog-api-key": agent.GEMINI_API_KEY, "Content-Type": "application/json"})
+    if response.status_code != 200:
+        raise GeminiAPIError(response.status_code, response.text)
+    return response.json()

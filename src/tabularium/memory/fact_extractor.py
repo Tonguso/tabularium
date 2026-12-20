@@ -119,13 +119,10 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
         atomic_json(_state_path(agent_dir), state)
         return {"recorded": [], "scanned": len(rows)}
 
-    examiner = examiner or (
-        (lambda prompt, schema: memory_exam.examiner_call(runtime, prompt, schema))
-        if getattr(runtime, "anthropic_client", None) is not None
-        else None
-    )
     if examiner is None:
-        return {"recorded": [], "scanned": 0}
+        from tabularium.core.side_call import side_call
+        def examiner(prompt, schema):
+            return side_call(runtime, 'fact_extractor', roster.fill(memory_exam.EXAMINER_SYSTEM), prompt, schema)[0]
 
     mem_path = agent_dir / "memory.md"
     if not mem_path.exists():
@@ -184,4 +181,7 @@ def flush(runtime) -> dict:
     if inbox is not None and hasattr(inbox, "idle_seconds") and inbox.idle_seconds() < QUIET_SECONDS:
         return {"recorded": [], "scanned": 0}
     from tabularium.channels.owner_telegram import OWNER_CHAT_ID
+    from tabularium.core.side_call import ready
+    if not ready(runtime, 'fact_extractor'):
+        return {'recorded':[], 'scanned':0}
     return extract_for_chat(runtime, OWNER_CHAT_ID)

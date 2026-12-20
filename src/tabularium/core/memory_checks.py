@@ -13,8 +13,8 @@ class MemoryChecks:
         """Report clean-up candidates in memory.md; the agent proposes them to the owner on his next turn."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.memory import memory_review, memory_exam
-        examiner = ((lambda prompt, schema: memory_exam.examiner_call(self, prompt, schema))
-                    if getattr(self, "anthropic_client", None) is not None else None)
+        def examiner(prompt, schema):
+            return memory_exam.examiner_call(self, prompt, schema)
         result = memory_review.run(self.AGENT_DIR, chat=OWNER_CHAT_ID, recall=self._recall, examiner=examiner)
         print(f"[memory_review] {result['candidates']} candidate(s); core {result['core_lines']} of {result['total_lines']} lines; "
               f"{len(result.get('changed_facts', []))} fact(s) his later messages changed" + (f"; stopped early: {result['error']}" if result.get('error') else ""))
@@ -62,9 +62,14 @@ class MemoryChecks:
         due = requested or last is None or time.time() - last["time"] >= self.CORRECTION_EVAL_SECONDS
         if not due or self._inbox.idle_seconds() < self.CORRECTION_EVAL_QUIET:
             return None
+        from tabularium.core.side_call import ready, side_call
+        if not ready(self, 'correction_judge'):
+            return None
+        def judge(prompt):
+            return side_call(self, 'correction_judge', correction_eval.JUDGE_SYSTEM, prompt, correction_eval.JUDGE_SCHEMA)[0]
         flag.unlink(missing_ok=True)
         self.ensure_initialised(OWNER_CHAT_ID)
-        record = correction_eval.run(self, OWNER_CHAT_ID, quiet=lambda: self._inbox.idle_seconds() > 0, reuse=not requested)
+        record = correction_eval.run(self, OWNER_CHAT_ID, judge=judge, quiet=lambda: self._inbox.idle_seconds() > 0, reuse=not requested)
         correction_eval.save(self.AGENT_DIR, record)
         print(f"[correction_eval] {correction_eval.summary(record)} ({record['seconds']}s)")
         return record

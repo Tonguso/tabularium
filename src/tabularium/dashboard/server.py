@@ -229,6 +229,7 @@ def state():
         except sqlite3.Error:agent['failures']=[]
         agent['commands']=[read_json(p) for p in sorted((folder/'ui_commands').glob('*.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:3]]
         # Routes currently skipped and why (route_<kind>.json cooldowns): a fallback must be visible, not silent.
+        agent['errors'].extend(routing.side_warnings(folder))
         agent['route_blocks']=[]
         for kind in routing.KINDS:
             block=read_json(folder/f'route_{kind}.json')

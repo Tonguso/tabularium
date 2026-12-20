@@ -81,9 +81,6 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         "fable 5":    "claude-fable-5",
         "fable 5.1":  "claude-fable-5-1",
     }
-    _TIER_ORDER  = ["haiku", "sonnet", "opus", "fable"]
-    _TIER_LATEST = {"haiku": "claude-haiku-4-5", "sonnet": "claude-sonnet-5-5",
-                    "opus": "claude-opus-5-5",  "fable": "claude-fable-5-1"}
     EMAIL_TOOLS_ANTHROPIC = [
         {
             "name": "read_email",
@@ -314,9 +311,11 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         return self.openai_models.get(chat_id, self.OPENAI_MODEL_DEFAULT)
 
     def advisor_model_for(self, model: str) -> str:
-        tier = next((t for t in self._TIER_ORDER if t in model), "sonnet")
-        above = self._TIER_ORDER[min(self._TIER_ORDER.index(tier) + 1, len(self._TIER_ORDER) - 1)]
-        return self._TIER_LATEST[above]
+        try:
+            config = self._routing.config(self.AGENT_DIR)
+            return config.get('side_calls', {}).get('advisor', config['routes'])[0]['model']
+        except (ValueError, OSError):
+            return ''
 
     def get_provider(self, chat_id: int) -> str:
         if self._routing.provider():
@@ -452,24 +451,12 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         self._speak(chat_id, text)
 
     def tool_consult_advisor(self, request: str, chat_id: int) -> str:
-        advisor = self.advisor_model_for(self.get_anthropic_model(chat_id) if self.get_provider(chat_id) == "anthropic" else self.get_openai_model(chat_id))
+        from tabularium.core.side_call import side_call
         try:
-            self._inbox.record_event('attempt', advisor, 'api', 'anthropic', role='advisor')
-            resp = self.anthropic_client.messages.create(
-                model=advisor,
-                max_tokens=2048,
-                system=[{"type": "text", "text": self.ADVISOR_SYSTEM, "cache_control": dict(self.CACHE_CONTROL)}],
-                messages=[{"role": "user", "content": request}],
-            )
-            u = getattr(resp, "usage", None)
-            self._inbox.record_event("response", advisor, "api", "anthropic", u, role="advisor")
-            if u is not None:
-                print(f"[usage-advisor] {advisor}  in={getattr(u, 'input_tokens', 0)}  "
-                      f"out={getattr(u, 'output_tokens', 0)}")
-            parts = [b.text for b in resp.content if getattr(b, "type", None) == "text"]
-            return f"ADVISOR ({advisor}):\n" + ("\n".join(parts).strip() or "(no response)")
-        except Exception as e:
-            return f"Advisor unavailable: {e}"
+            text, route = side_call(self, 'advisor', self.ADVISOR_SYSTEM, request)
+            return f"ADVISOR ({route['model']}):\n{text}"
+        except Exception as exc:
+            return f'Advisor unavailable: {exc}'
 
     def _inspect_review_files(self, evidence: str) -> list:
         """Attach independent machine inspection (`verify_artifact` + bounded text sample) for local deliverable paths
@@ -495,42 +482,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             inspected.append(info)
         return inspected
 
-    def _call_reviewer_provider(self, provider: str, system: str, packet: str, chat_id: int):
-        """Execute one stateless adversarial review call on the selected provider family."""
-        if provider == "openai" and self.OPENAI_API_KEY:
-            import openai
-            model = self.OPENAI_MODEL_DEFAULT
-            self._inbox.record_event("attempt", model, "api", "openai", role="reviewer")
-            client = openai.OpenAI(api_key=self.OPENAI_API_KEY, timeout=120.0, max_retries=0)
-            resp = client.responses.create(model=model, instructions=system, input=packet, max_output_tokens=2500)
-            self._inbox.record_event("response", model, "api", "openai", getattr(resp, "usage", None), role="reviewer")
-            text = getattr(resp, "output_text", "") or ""
-            return model, text.strip()
-        if provider == "gemini" and self.GEMINI_API_KEY:
-            from tabularium.models import gemini_api
-            model = self.GEMINI_MODEL_DEFAULT
-            self._inbox.record_event("attempt", model, "api", "gemini", role="reviewer")
-            data = gemini_api.request(self.GEMINI_API_KEY, model, {
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": packet}]}],
-                "generationConfig": {"maxOutputTokens": 2500},
-            })
-            self._inbox.record_event("response", model, "api", "gemini", data.get("usageMetadata"), role="reviewer")
-            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-            return model, "\n".join(p.get("text", "") for p in parts if p.get("text")).strip()
-        primary = self.get_anthropic_model(chat_id) if self.get_provider(chat_id) == "anthropic" else self.get_openai_model(chat_id)
-        model = self.advisor_model_for(primary)
-        self._inbox.record_event("attempt", model, "api", "anthropic", role="reviewer")
-        response = self.anthropic_client.with_options(timeout=120.0, max_retries=0).messages.create(
-            model=model, max_tokens=2500,
-            system=[{"type": "text", "text": system, "cache_control": dict(self.CACHE_CONTROL)}],
-            messages=[{"role": "user", "content": packet}])
-        self._inbox.record_event("response", model, "api", "anthropic", getattr(response, "usage", None), role="reviewer")
-        answer = "\n".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
-        return model, answer
-
     def tool_specialist_review(self, role, question, evidence, chat_id, proposed_answer="", counterevidence="", delivery_id="", worker_providers=None):
-        from tabularium.learning.specialist_review import parse_verdict, pick_reviewer_provider, prompt
+        from tabularium.learning.specialist_review import parse_verdict, prompt
         try:
             inspected = self._inspect_review_files(evidence)
             enriched = evidence
@@ -558,17 +511,19 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                             break
             except Exception:
                 worker_providers = []
-        available = {"anthropic": bool(self.ANTHROPIC_API_KEY), "openai": bool(self.OPENAI_API_KEY), "gemini": bool(self.GEMINI_API_KEY)}
-        provider = pick_reviewer_provider(worker_providers or [], self.get_provider(chat_id), available)
+        from tabularium.core.side_call import side_call
+        provider = None
         path = self.AGENT_DIR / "reports" / "specialist_reviews" / (str(time.time_ns()) + ".json")
         record = {"role": role, "provider": provider, "worker_providers": list(worker_providers or []),
-                  "cross_provider": bool(worker_providers and provider not in worker_providers),
+                  "cross_provider": False,
                   "chat": chat_id, "packet": json.loads(packet), "delivery_id": delivery_id,
-                  "status": "started", "independence": "fresh context; cross-provider adversarial disprover"}
+                  "status": "started", "independence": "fresh context; another provider first when the routing has one"}
         from tabularium.core.agent_runtime import atomic_json
         atomic_json(path, record)
         try:
-            model, answer = self._call_reviewer_provider(provider, system, packet, chat_id)
+            answer, route = side_call(self, 'reviewer', system, packet, timeout=120, avoid=tuple(worker_providers or ()))
+            model, provider = route['model'], route['kind'].split('_')[0]
+            record.update(provider=provider, cross_provider=bool(worker_providers and provider not in worker_providers))
             verdict, disproved_items = parse_verdict(answer)
             record.update(model=model, status="finished" if answer else "empty", answer=answer,
                           verdict=verdict, disproved_items=disproved_items)
