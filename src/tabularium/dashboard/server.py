@@ -366,6 +366,8 @@ class Handler(BaseHTTPRequestHandler):
             static['/messaging.js']=('messaging.js','text/javascript; charset=utf-8')
             static['/agents.apk']=('android/build/agents.apk','application/vnd.android.package-archive')
             static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
+            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
+            static['/assets/tabularium.svg']=('assets/tabularium.svg','image/svg+xml')
             static['/manifest.webmanifest']=('manifest.webmanifest','application/manifest+json')
             static['/assets/app-icon-512.png']=('assets/tabularium.svg','image/svg+xml')
             static['/assets/apple-touch.png']=('assets/tabularium.svg','image/svg+xml')

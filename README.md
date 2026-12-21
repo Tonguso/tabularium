@@ -276,7 +276,7 @@ To cite the software, see `CITATION.cff`.
 
 ## Status
 
-Version 0.9.6. It runs daily, and it is not yet a drop-in product:
+Version 0.9.7. It runs daily, and it is not yet a drop-in product:
 
 - Cross-platform core, Windows desktop optional. The engine, supervisor, local browser mode (`127.0.0.1:8220`),
   `/openai connect` ChatGPT Plus/Pro OAuth sign-in (`POSIX0600:` on Linux/macOS, DPAPI on Windows), MCP client bridge,

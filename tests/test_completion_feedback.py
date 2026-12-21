@@ -132,7 +132,7 @@ class CompletionFeedback(unittest.TestCase):
         self.assertIn('did not declare a complete result',json.dumps(wires[1]))
         self.assertEqual(len(messages),2)
 
-    def test_ordinary_success_waits_and_explicit_blockers_add_no_model_calls(self):
+    def test_ordinary_success_and_waits_add_no_model_calls_and_a_stop_without_a_question_adds_one(self):
         from tabularium.core.reply_envelope import Reply
         from tabularium.records.task_decisions import finish
         for mode in ('success','blocked','waiting','question','decision','delegate','trial','cancelled'):
@@ -159,8 +159,17 @@ class CompletionFeedback(unittest.TestCase):
             self.assertIsNone(store.completion(1))
             if mode in ('decision','cancelled'):
                 continue  # the normal boundary ends the turn before another model response
-            answer,wires,messages=self.scripted(agent,[result])
-            self.assertEqual(len(wires),1,mode)
+            if mode in ('blocked','waiting'):
+                # 2026-12-21: a worker that stops and asks nothing is asked once which it means, before it ends;
+                # until then these added no call and the runtime asked the owner "carry on, or drop it?" instead.
+                answer,wires,messages=self.scripted(agent,[result,result])
+                self.assertEqual(len(wires),2,mode)
+                self.assertIn('put that exact decision',json.dumps(wires[1]))
+                self.assertEqual(store.finish(1,answer),'needs_attention')
+                self.assertEqual(store.decisions(1,1),[])
+            else:
+                answer,wires,messages=self.scripted(agent,[result])
+                self.assertEqual(len(wires),1,mode)
             self.assertEqual(receipt.read_bytes(),before)
 
     def test_unrepaired_failure_stops_and_cannot_pass(self):
@@ -208,7 +217,7 @@ class CompletionFeedback(unittest.TestCase):
             return turn_loop.Exchange(text=json.dumps(done))
         result,wires,messages=self.scripted(agent,[done,another_failure,dict(reply='Saved')])
         self.assertEqual(len(wires),3)
-        self.assertEqual(agent._background.finish(1,result),'needs_answer')   # stopped short after the repairs: Alex decides
+        self.assertEqual(agent._background.finish(1,result),'needs_attention')   # stopped short after the repairs: it rests, and asks nothing (2026-12-21)
     def test_session_limit_does_not_reset_failed_completion_budget(self):
         from tabularium.core import turn_loop
         agent,artifact,receipt=self.prepared()

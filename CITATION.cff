@@ -5,7 +5,7 @@ title: "Tabularium: An Owner-Judged Agent Framework"
 authors:
   - family-names: Tong
     given-names: Hogan
-version: 0.9.6
+version: 0.9.7
 date-released: 2026-12-21
 license: Apache-2.0
 repository-code: "https://github.com/Tonguso/tabularium"

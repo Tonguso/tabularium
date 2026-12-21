@@ -8,7 +8,7 @@ from tabularium.records import task_decisions
 from tabularium.records.background_runtime import TaskStore
 
 
-pytestmark = pytest.mark.xfail(strict=True, reason='protected change pending Hogan', raises=AssertionError)
+pytestmark = pytest.mark.xfail(strict=True, reason='protected change pending Alex', raises=AssertionError)
 
 
 @pytest.fixture

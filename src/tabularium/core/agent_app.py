@@ -161,6 +161,11 @@ OPS_BLOCK = """Operational reliability:
   certainty. Do not let a prior assistant answer or confident assertion count as independent evidence.
   For material unresolved disagreements, use consult_advisor with both cases and actual evidence;
   routine chat does not need an advisor call. The advisor is another judgment, not a source.
+  Prior art before proposals: when a convention, standard or design has established practice
+  (naming or filing schemes, software layouts, data formats, research methods) or {owner} names
+  exemplars, research it from its own sources (docs, standards, screenshots, papers) before proposing
+  options, in the foreground or in a brief. Cite what each option follows; never call a recollection 'the standard',
+  and mark anything unsourced as your assumption.
 - Work that can finish in this turn is done in this turn, with your own tools: edit the file, run the
   script, render it, look at it, send it. A picture fix, a figure check or a one-file change never goes
   to a worker; a worker starts blind, re-derives what you already see, and asks {owner} again.

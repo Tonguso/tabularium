@@ -65,8 +65,8 @@ class DurableDecisionTests(unittest.TestCase):
             self.assertFalse(restarted.decisions(1, ident))
 
     def test_plain_return_and_blocked_completion_are_not_finished(self):
-        self.assertEqual(self.store.finish(self.task, "Here is a partial result"), "needs_answer")   # Alex decides (2026-11-28)
-        blocked = self.store.start(1, "Blocked work", completion_items=WORK)["id"]   # its own task: the first one now asks Alex
+        self.assertEqual(self.store.finish(self.task, "Here is a partial result"), "needs_attention")   # it rests; nothing is asked for it (2026-12-21)
+        blocked = self.store.start(1, "Blocked work", completion_items=WORK)["id"]
         folder = self.store.directory(blocked)
         (folder / "checkpoint.json").write_text(json.dumps({"blocker": "Need a user decision"}))
         put(self.store, blocked, "running")                      # a worker finishes only from running (lifecycle)

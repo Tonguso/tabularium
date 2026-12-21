@@ -39,7 +39,7 @@ class ParkedActions:
     def _email_hold(self, chat_id, inputs):
         """None when the email may go, else the parked ask or a refusal. The owner's instruction is the consent
         (2026-11-14), and for an email his instruction is on record: every recipient has to be an address he wrote
-        in this chat, or one of an exact email he approved before. A page or an inbound email can ask for a send
+        in this chat, one of an exact email he approved before, or one a question named and his answer approved. A page or an inbound email can ask for a send
         to any address; an address that is only in what the agent read is not his word (2026-11-26). In thirty days
         every one of about 120 sends went to an address he had written, so this asks him nothing he sees today."""
         from tabularium.records import task_decisions
@@ -60,7 +60,8 @@ class ParkedActions:
             return None
         if self.BACKGROUND_TASK_ID:
             return Refused("NOT sent: " + ", ".join(unknown) + f" is not an address {roster.owner()} has written in this chat, and a worker "
-                           "cannot ask him. Ask with task_decision, naming the recipient and why; the foreground prepares the exact email.")
+                           "cannot ask him. Ask with task_decision, naming the exact address and why: once his answer approves it you can "
+                           "send, or the foreground prepares the exact email.")
         return self._park(chat_id, "send_email", inputs,
                           "An email to an address you have not written in this chat: " + ", ".join(unknown) + "\n"
                           f"To: {inputs.get('to', '')}\nSubject: {inputs.get('subject', '')}\n\n{str(inputs.get('body', ''))[:600]}")

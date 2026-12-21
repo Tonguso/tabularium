@@ -7,6 +7,10 @@ hand-off to Cal or Vit. Three ways in, each tested here against today's rule:
 - a review with an item not met left the request looking unread, so the task could never end, though its result
   had reached Alex (the vendor survey);
 - a worker that stopped short with nothing else working on it was left for whoever noticed.
+
+2026-12-21 (Alex: [quote removed]): for that third way the runtime asked him a question of its own, "carry on, or drop
+it?", and asked it again 18 minutes after his "do not ask again". The question is gone: a worker that stops is
+asked once, before it ends, what it needs or to go on, and its own message is what reaches him.
 """
 import json
 import tempfile
@@ -18,7 +22,7 @@ from agent_harness import make_agent, put
 from tabularium.core.reply_envelope import Reply
 from tabularium.records import verification
 from tabularium.records.background_runtime import WAITING
-from tabularium.records.task_decisions import STOPPED_SHORT
+from tabularium.records import task_decisions
 
 WORK = [{"item": "Do what the brief asks", "check": "Read the result", "critical": True}]
 
@@ -52,11 +56,11 @@ class WhoActsNext(unittest.TestCase):
         self.assertEqual(len(steer), 1)
         self.assertIn("req-1", steer[0]["text"])
         self.assertIn("delegate(action='result'", steer[0]["text"])
-        # The same delivery is handed back once. A worker that ends again without reviewing it is Alex's question.
+        # The same delivery is handed back once. A worker that ends again without reviewing it stops, and asks nothing.
         self.store.acknowledge([c["id"] for c in steer])
         put(self.store, self.task, "running")                              # the worker runs again and ends again
-        self.assertEqual(self.end(), "needs_answer")
-        self.assertEqual(self.store.decisions(1, self.task)[0]["question"], STOPPED_SHORT)
+        self.assertEqual(self.end(), "needs_attention")
+        self.assertEqual(self.store.decisions(1, self.task), [])
 
     def test_the_poll_and_the_ending_hand_back_with_one_instruction(self):
         self.hand_off()
@@ -94,13 +98,35 @@ class WhoActsNext(unittest.TestCase):
         self.assertEqual(evidence["gaps"], ["req-1: items [2] not met"])
         self.assertNotIn("Delegated requirements not accepted", json.dumps(evidence["reasons"]))
 
-    def test_a_worker_that_stops_short_asks_owner_once_in_its_own_message(self):
-        self.assertEqual(self.end("blocked", "The site refused the login, so the data is not downloaded."), "needs_answer")
-        pending = self.store.decisions(1, self.task)
-        self.assertEqual([d["question"] for d in pending], [STOPPED_SHORT])
-        self.assertEqual(self.store.completion(self.task)["decision_id"], pending[0]["id"])
-        text = (self.store.directory(self.task) / "result.txt").read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("The site refused the login") and text.endswith(STOPPED_SHORT))
+    def test_a_worker_that_stops_short_reaches_owner_in_its_own_words_and_asks_nothing_for_itself(self):
+        said = "The site refused the login, so the data is not downloaded."
+        self.assertEqual(self.end("blocked", said), "needs_attention")
+        self.assertEqual(self.store.decisions(1, self.task), [])            # old rule: "carry on, or drop it?"
+        self.assertEqual(self.store.completion(self.task)["decision_id"], 0)
+        self.assertEqual((self.store.directory(self.task) / "result.txt").read_text(encoding="utf-8"), said)
+
+    def test_after_his_carry_on_a_second_stop_does_not_ask_him_again(self):
+        # 2026-12-21, task 1719: answered "carry on, do not ask again" at 07:47; at 08:05 the worker delivered and
+        # said the rest waited for his verdict on the dashboard, and the runtime asked the same question again.
+        asked = self.store.ask(1, self.task, "Merge and release now?")
+        task_decisions.answer_record(self.store, 1, asked["id"], "Carry on, do not ask again.", '{"quote": "carry on"}')
+        self.store.acknowledge([c["id"] for c in self.store.pending_controls(self.task)])
+        put(self.store, self.task, "running")
+        said = "Released. The last item waits for your verdict on the dashboard."
+        self.assertEqual(self.end("blocked", said), "needs_attention")
+        self.assertEqual(self.store.decisions(1, self.task), [])
+        self.assertEqual((self.store.directory(self.task) / "result.txt").read_text(encoding="utf-8"), said)
+
+    def test_a_worker_about_to_stop_without_a_question_is_asked_once_what_it_needs(self):
+        self.agent.BACKGROUND_TASK_ID = str(self.task)
+        stop = Reply("Fixed, not merged yet.", task_outcome="blocked")
+        note = task_decisions.completion_feedback(self.agent, 1, stop)      # old rule: nothing, then the owner was asked
+        self.assertIn("put that exact decision", note["content"])
+        self.assertIn("do the remaining work now", note["content"])
+        self.assertIsNone(task_decisions.completion_feedback(self.agent, 1, stop))          # once: it may stand by its stop
+        self.agent._completion_feedback.clear()
+        asks = Reply("Fixed, not merged.", task_outcome="waiting", question="Merge to master now?")
+        self.assertIsNone(task_decisions.completion_feedback(self.agent, 1, asks))           # its own question is enough
 
     def test_an_instruction_that_arrived_during_the_turn_goes_to_the_worker(self):
         self.store.control(1, self.task, "steer", "Also cover ETH.")

@@ -10,12 +10,14 @@ from tabularium.records.worker_lease import busy
 from tabularium.records import lifecycle, sqlite_db
 TOOL = {
     "name": "task_decision",
-    "description": "Persist a task's question BEFORE asking it; list unanswered decisions; answer using an exact user quote. When {owner}'s current message is the answer, give decision_id and the quote and leave source_id out; otherwise give source_id from search_conversations. A Telegram reply identifies a candidate question only. Record an answer only when his words actually resolve it; clarification and unrelated instructions leave it pending. Answer queues continuation atomically. Never substitute an assistant suggestion for the user's decision. For an exact action answering a worker's pending question, prepare with its decision_id, tool and inputs: this reuses that decision and requests exact approval. Prepare does not execute or approve anything, and it is never a way to ask approval for your own action: run that action; the runtime parks it by itself if it needs {owner}'s word. Parked actions are approved only by his own yes.",
+    "description": "Persist a task's question BEFORE asking it; list unanswered decisions; answer using an exact user quote. When {owner}'s current message is the answer, give decision_id and the quote and leave source_id out; otherwise give source_id from search_conversations. A Telegram reply identifies a candidate question only. Record an answer only when his words actually resolve it; clarification and unrelated instructions leave it pending. Answer queues continuation atomically. Never substitute an assistant suggestion for the user's decision. For an exact action answering a worker's pending question, prepare with its decision_id, tool and inputs: this reuses that decision and requests exact approval. Prepare does not execute or approve anything, and it is never a way to ask approval for your own action: run that action; the runtime parks it by itself if it needs {owner}'s word. Parked actions are approved only by his own yes. When his answer approves an email address the question named, list it in recipients: that is his word for mailing it, so that email is not held for a second yes.",
     "input_schema": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["list", "ask", "answer", "prepare"]},
         "task_id": {"type": "integer"}, "question": {"type": "string"},
         "decision_id": {"type": "integer"}, "answer": {"type": "string"},
         "source_id": {"type": "integer"}, "quote": {"type": "string"},
+        "recipients": {"type": "array", "items": {"type": "string"},
+                       "description": "With answer: the email addresses his answer approves. Each must be in the question he was asked."},
         "tool": {"type": "string", "enum": ["send_email", "execute_command"]},
         "inputs": {"type": "object"}},
         "required": ["action"]},
@@ -195,16 +197,20 @@ def by_message(store, chat, message_id):
 
 
 def approved_recipients(store, chat):
-    """The recipients of the exact emails the owner approved in this chat: his yes to one is his word for its address."""
+    """The addresses the owner approved in this chat through a decision: the recipients of an exact email he said yes
+    to, and an address a question named that his answer approved (answer_record). Either is his word for it."""
     from tabularium.tools.agentmail import addresses
     db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         rows = db.execute("SELECT action FROM decisions WHERE chat=? AND kind='action' AND state='answered' "
                           "AND json_extract(action,'$.tool')='send_email'", (chat,)).fetchall()
+        named = db.execute("SELECT action FROM decisions WHERE chat=? AND kind='question' AND state IN ('answered','delivered') "
+                           "AND json_extract(action,'$.recipients') IS NOT NULL", (chat,)).fetchall()
     finally:
         db.close()
     sent = [json.loads(row[0])["inputs"] for row in rows]
-    return {a.lower() for inputs in sent for a in addresses(inputs.get("to")) + addresses(inputs.get("cc"))}
+    return ({a.lower() for inputs in sent for a in addresses(inputs.get("to")) + addresses(inputs.get("cc"))}
+            | {a for row in named for a in json.loads(row[0])["recipients"]})
 
 
 def settle_action(store, chat, decision, approved, source, outcome=""):
@@ -264,7 +270,7 @@ def finish_action(store, chat, decision, outcome):
         db.close()
 
 
-def answer_from_current(agent, chat, decision, answer, quote):
+def answer_from_current(agent, chat, decision, answer, quote, recipients=()):
     """Answer a decision from the message the owner sent in this turn: no archive search, the quote is checked against
     that message itself."""
     inbox = agent._inbox
@@ -280,7 +286,7 @@ def answer_from_current(agent, chat, decision, answer, quote):
     if not quote.strip() or quote not in text:
         raise ValueError(f"The quote is not in {roster.owner()}'s current message.")
     return answer_record(agent._background, chat, decision, answer,
-                         json.dumps({"message_id": message_id, "quote": quote}, ensure_ascii=False))
+                         json.dumps({"message_id": message_id, "quote": quote}, ensure_ascii=False), recipients)
 
 
 def genuine_source(store, chat, source):
@@ -297,7 +303,7 @@ def genuine_source(store, chat, source):
     return path == (store.agent_dir / "task_state" / "inbox.sqlite3").resolve() and "#job=" in source
 
 
-def answer_user(store, chat, decision, answer, source_id, quote):
+def answer_user(store, chat, decision, answer, source_id, quote, recipients=()):
     path = store.agent_dir / "task_state/conversation_recall.sqlite3"
     db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     try:
@@ -318,13 +324,17 @@ def answer_user(store, chat, decision, answer, source_id, quote):
         if not row[3] or datetime.fromisoformat(row[3]).timestamp() + 60 < decision_row[0]:
             raise ValueError("The quoted answer predates this decision.")
     return answer_record(store, chat, decision, answer, json.dumps(
-        {"source_id": source_id, "quote": quote}, ensure_ascii=False))
+        {"source_id": source_id, "quote": quote}, ensure_ascii=False), recipients)
 
 
-def answer_record(store, chat, decision, answer, source):
-    """One commit: resolution + durable control + runnable state. Caller verifies authority."""
+def answer_record(store, chat, decision, answer, source, recipients=()):
+    """One commit: resolution + durable control + runnable state. Caller verifies authority.
+    `recipients` are the email addresses his answer approves. Only an address the question itself named can be one:
+    he was shown it and answered. They are kept on the decision and read by approved_recipients, so the email gate
+    does not ask him a second time about an address he has just confirmed (2026-12-20, the Kindle address)."""
     if not answer.strip():
         raise ValueError("Supply the answer.")
+    approved = sorted({str(a).strip().lower() for a in recipients or () if str(a).strip()})
     db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     db.row_factory = sqlite3.Row
     try:
@@ -338,6 +348,12 @@ def answer_record(store, chat, decision, answer, source):
             raise ValueError("Decision is no longer pending.")
         if row["kind"] == "action":
             raise ValueError(f"A parked action runs only on {roster.owner()}'s own yes to it, not through task_decision.")
+        absent = [a for a in approved if a not in row["question"].lower()]
+        if absent:
+            raise ValueError("Not in the question he was asked: " + ", ".join(absent) + ". An address he was not shown "
+                             "is not approved by his answer; send the email and the runtime asks him about it.")
+        if approved:
+            db.execute("UPDATE decisions SET action=? WHERE id=?", (json.dumps({"recipients": approved}), decision))
         task = db.execute("SELECT status FROM tasks WHERE id=?", (row["task"],)).fetchone()
         if row["task"] == 0:
             db.execute("UPDATE decisions SET state='answered',answer=?,source=?,updated=? WHERE id=?",
@@ -583,15 +599,12 @@ def finish(store, ident, result, *, commit=True, notes=None):
             else:
                 state = "needs_attention"
             evidence["reasons"].append("Unaccepted dependencies: " + ", ".join(d["request_id"] for d in pending))
-        stopped_short = (commit and state == "needs_attention" and not isolated and not delegated
-                         and getattr(result, "task_outcome", "none") != "completed")
-        if stopped_short:
-            # Stopped short with nothing else working on it: the owner decides. A worker that claimed completion and
-            # failed a check stays needs_attention, the delivered work the dashboard's Checks are for.
-            now = time.time()
-            decision = db.execute("INSERT INTO decisions(task,chat,question,created,updated) VALUES (?,?,?,?,?)",
-                                  (ident, task["chat"], STOPPED_SHORT, now, now)).lastrowid
-            state = "needs_answer"
+        # A worker that ends short of its brief with nobody else to act rests in needs_attention, and its own message
+        # says where the work stands. Until 2026-12-21 the runtime added a question of its own here ("I stopped before
+        # this was finished... carry on, or drop it?"): twelve times in three weeks, six never answered, five answered
+        # "carry on", and on 2026-12-21 asked again 18 minutes after his "do not ask again", under a result that
+        # already said the rest waited for his verdict on the dashboard. What a worker needs from him it asks itself
+        # (unasked_feedback, before it ends); a question with nothing in it is not asked for it.
         evidence.update(state=state, checked_at=time.time(), decision_id=decision)
         if state != "finished" or errors:
             evidence.update(passed=False, verdict="unverified")
@@ -602,30 +615,35 @@ def finish(store, ident, result, *, commit=True, notes=None):
         lifecycle.move(db, ident, operation, state, "Completion: " + state + "; " + "; ".join(evidence["reasons"]),
                        notified=1 if state in (lifecycle.WAITING, "queued") else 0, data=evidence)
         db.commit()
-        if stopped_short:
-            # The question goes out under the worker's own message, which the monitor sends once the worker exits.
-            result_file = folder / "result.txt"
-            text = result_file.read_text(encoding="utf-8") if result_file.exists() else ""
-            result_file.write_text((text.rstrip() + "\n\n" if text.strip() else "") + STOPPED_SHORT, encoding="utf-8")
         return state
     finally:
         db.close()
 
 
-STOPPED_SHORT = "I stopped before this was finished, and nothing else is working on it. Should I carry on, or drop it?"
+UNASKED = ("You are ending this task short of its brief without a question, and nobody else is working on it. "
+           "Which is it? (1) Someone must decide something before you can go on: put that exact decision and its options "
+           "in `question`. (2) The rest waits on something already in someone's hands: say what and where in the reply, "
+           "and end as you are. (3) Neither: nothing stops you, so do the remaining work now instead of reporting it. "
+           "An earlier instruction to carry on still stands. This is runtime feedback, not a message from {owner}.")
 
 
 def completion_feedback(agent, chat, result):
     """Give a repairable final draft its existing completion evidence while tools are still available."""
     from tabularium.core.reply_envelope import retry_note
-    if (not agent.BACKGROUND_TASK_ID or not getattr(result, 'complete', False)
-            or getattr(result, 'task_outcome', 'none') in ('blocked', 'waiting')):
+    if not agent.BACKGROUND_TASK_ID or not getattr(result, 'complete', False):
         return None
     decision = finish(agent._background, int(agent.BACKGROUND_TASK_ID), result, commit=False)
     if decision['state'] != 'needs_attention' or not decision['reasons']:
         return None
-    reasons = tuple(decision['reasons'])
     seen = agent._completion_feedback.setdefault(chat, [])
+    if getattr(result, 'task_outcome', 'none') in ('blocked', 'waiting'):
+        # Once: a worker that stops and asks nothing says which of three things it means, or goes on. The runtime
+        # used to ask the owner for it, in words that told him nothing (finish).
+        if getattr(result, 'question', '') or UNASKED in seen:
+            return None
+        seen.append(UNASKED)
+        return retry_note(agent, 'completion', result, roster.fill(UNASKED))
+    reasons = tuple(decision['reasons'])
     # Two repair turns at most; repeating the same failure is not progress. Kept across session limits.
     if reasons in seen or len(seen) >= 2:
         return None
@@ -771,10 +789,11 @@ def execute(agent, chat, inputs):
         elif action == "answer":
             if agent.BACKGROUND_TASK_ID:
                 raise ValueError("The foreground agent records user answers.")
+            named = inputs.get("recipients") or ()
             if inputs.get("source_id"):
-                result = store.answer(chat, inputs["decision_id"], inputs["answer"], inputs["source_id"], inputs["quote"])
+                result = answer_user(store, chat, inputs["decision_id"], inputs["answer"], inputs["source_id"], inputs["quote"], named)
             else:
-                result = answer_from_current(agent, chat, inputs["decision_id"], inputs["answer"], inputs["quote"])
+                result = answer_from_current(agent, chat, inputs["decision_id"], inputs["answer"], inputs["quote"], named)
         else:
             raise ValueError("Use list, ask, answer or prepare.")
         return json.dumps(result, ensure_ascii=False)

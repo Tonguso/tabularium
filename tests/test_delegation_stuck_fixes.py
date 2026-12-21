@@ -13,7 +13,6 @@ from tabularium.core.reply_envelope import Reply
 from tabularium.models import provider_routing
 from tabularium.records import lifecycle
 from tabularium.records.background_runtime import DELEGATE_MAX_WAIT_SECONDS, WAITING
-from tabularium.records.task_decisions import STOPPED_SHORT
 
 
 WORK = [{"item": "Deliver reversal literature pack", "check": "Read saved report", "critical": True}]
@@ -49,8 +48,7 @@ class DelegationStuckFixesTests(unittest.TestCase):
         state = store.finish(tid, Reply(report_text, task_outcome="none"))
         self.assertEqual(state, "needs_attention")
         self.assertEqual(store.decisions(1, tid), [])
-        saved = (store.directory(tid) / "result.txt").read_text(encoding="utf-8")
-        self.assertNotIn(STOPPED_SHORT, saved)
+        self.assertEqual((store.directory(tid) / "result.txt").read_text(encoding="utf-8"), report_text)
 
         # Explicit QUESTION from the specialist still parks in needs_answer for Cato
         tid2 = store.start(1, "Clarify scope", extra={"notify_telegram": False}, completion_items=WORK)["id"]
