@@ -173,7 +173,6 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
     """Store provenance in the existing memory file; validate source identity and verbatim quote."""
     import json
     import hashlib
-    from contextlib import closing
     from datetime import datetime, timezone
     kinds = {"user_preference", "user_decision", "domain_fact", "assistant_proposal", "observation", "inference"}
     if kind not in kinds or not content.strip() or not quote.strip():
@@ -189,10 +188,8 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
         raise ValueError("Validity end precedes start.")
     if source.startswith("message:"):
         ident = int(source.split(":", 1)[1])
-        with closing(recall.connect()) as db:
-            row = db.execute("SELECT * FROM messages WHERE id=? AND chat=?", (ident, str(chat))).fetchone()
-        if row is None or quote not in row["text"]:
-            raise ValueError("Source message or exact quote not found for this chat.")
+        row = recall.fact_source(chat, ident, quote)
+        source = f"message:{row['id']}"
         from tabularium.memory.conversation_recall import is_background_source
         row_source = row["source"] if "source" in row.keys() else ""
         if (kind.startswith("user_") or kind == "domain_fact") and (row["speaker"] != "user" or is_background_source(row_source)):

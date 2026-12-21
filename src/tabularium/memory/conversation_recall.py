@@ -122,6 +122,32 @@ class ConversationRecall:
             return db.execute("SELECT id FROM messages WHERE chat=? AND speaker='user' AND text=? ORDER BY id DESC LIMIT 1",
                               (str(chat), text.strip())).fetchone()[0]
 
+    def fact_source(self, chat, ident, quote):
+        """Match a citation against archive ids and the incoming header's chat-local message id."""
+        inbox = self.path.with_name('inbox.sqlite3')
+        job = None
+        if inbox.exists():
+            with closing(sqlite3.connect(inbox.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                job = db.execute('SELECT id FROM jobs WHERE chat=? AND message=?', (chat, ident)).fetchone()
+        with closing(self.connect()) as db:
+            archive = db.execute('SELECT * FROM messages WHERE chat=? AND id=?', (str(chat), ident)).fetchone()
+            incoming = None
+            if job:
+                query = 'SELECT * FROM messages WHERE chat=? AND fingerprint=?'
+                params = (str(chat), f'inbox:{chat}:{job[0]}')
+                incoming = db.execute(query, params).fetchone()
+                if incoming is None:
+                    self.ingest_saved(chat)  # The live turn may precede the next incremental import.
+                    incoming = db.execute(query, params).fetchone()
+        if archive and incoming and archive['id'] != incoming['id']:
+            if (quote in archive['text']) == (quote in incoming['text']):
+                raise ValueError(f'Quote must match exactly one of archive id {ident} and inbox message '
+                                 f'{ident} (archive id {incoming["id"]}).')
+        for row in (archive, incoming):
+            if row and quote in row['text']:
+                return row
+        raise ValueError('Source message or exact quote not found for this chat.')
+
     def ingest_saved(self, chat):
         """Incremental recovery from retained conversations and durable incoming Telegram requests using watermarks."""
         files = list(self.root.glob(f"conversation_{chat}.json"))
