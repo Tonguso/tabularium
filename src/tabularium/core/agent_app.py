@@ -997,12 +997,21 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         return {"provider": provider, "model": self.CHATGPT_PLAN_MODEL if provider == "openai" else api_model,
                 "api_model": api_model, "advisor": self.advisor_model_for(api_model), "route": route}
 
+    def _trial_notice_sender(self):
+        def _send(chat, text):
+            self.outbox().put(chat, [str(text)], channel="dashboard", original=str(text))
+            return True
+        return _send
+
     def main(self) -> None:
         self.on_main()
         self._inbox.start()
         self.outbox().start()                    # delivers anything queued while Telegram was unreachable
         threading.Thread(target=self._recover_recent_photos, daemon=True, name="image-recovery").start()
-        self._background.monitor(lambda chat, text, reply_to=None: self.send_message(chat, text, reply_to=reply_to))
+        self._background.monitor(
+            lambda chat, text, reply_to=None: self.send_message(chat, text, reply_to=reply_to),
+            trial_send=self._trial_notice_sender(),
+        )
         from tabularium.ops.operations import capabilities
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.ops.agent_control import start_controls

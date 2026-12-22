@@ -62,13 +62,22 @@ RUNTIME_WORDS = {
     'restarted': ("I was restarted in the middle of something, so I stopped there. I've held your other messages rather "
                   "than risk repeating anything. Send /pending to see them, and tell me what to pick up.",
                   '我刚才做到一半被重启了，所以停在了那里。为了不重复操作，您其他的消息我先保留着。发送 /pending 可以查看，然后告诉我从哪里继续。'),
+    'queued': ("I'm still on your earlier messages; this one is queued behind them. /stop cancels current and queued work.",
+               '我还在处理您前面的消息，这一条已经排在后面了。发送 /stop 可以取消当前和排队中的工作。'),
+    'task_stopped': ("The background work stopped before I could finish. I've kept the request and saved progress, so it can be picked up from there.",
+                     '后台工作在我完成之前停下来了。请求和已保存的进度都在，随时可以从那里接着做。'),
+    'worker_failed': ("I could not finish '{label}' (background task {task}) and have stopped trying; it is listed under attention on the dashboard.",
+                      '抱歉，我没能完成后台任务“{label}”（#{task}），已经停止重试；它已列在控制面板的待处理列表里。'),
+    'worker_failed_declined': ("I could not finish '{label}' (background task {task}) and have stopped trying; it is listed under attention on the dashboard. The AI provider's safety filter blocked it.",
+                               '抱歉，我没能完成后台任务“{label}”（#{task}），已经停止重试；它已列在控制面板的待处理列表里。这条被 AI 服务商的安全过滤拦下了。'),
 }
 
 
-def runtime_words(kind, sample=''):
+def runtime_words(kind, sample='', **fmt):
     """RUNTIME_WORDS[kind] in Chinese when `sample`, the owner's message, is mostly Chinese; else in English."""
     sample = sample or ''
-    return RUNTIME_WORDS[kind][len(_CJK.findall(sample)) / max(len(sample.strip()), 1) > 0.15]
+    template = RUNTIME_WORDS[kind][len(_CJK.findall(sample)) / max(len(sample.strip()), 1) > 0.15]
+    return template.format(**fmt) if fmt else template
 
 
 def _payload_text(payload):
@@ -253,7 +262,8 @@ class DurableInbox:
             if added:
                 atomic_json(self.directory / 'requests' / f'{chat}_{message.message_id}.json', message.json)
                 if waiting >= 2 and not sibling:     # one running and one already waiting: this is third in line, say so once
-                    self.notify(chat, 'Still on your earlier messages; this one is queued behind them. /stop cancels current and queued work.')
+                    sample = getattr(message, 'text', None) or getattr(message, 'caption', None) or ''
+                    self.notify(chat, runtime_words('queued', sample))
                 self.wake.set()
         return accept
 

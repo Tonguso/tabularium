@@ -350,6 +350,28 @@ class TaskStore:
                                if ahead else f"queued: task {ident} will start at the next monitor tick")
         return task
 
+    def _kill_watched_pids(self, ident) -> None:
+        """Terminate detached child processes recorded in `checkpoint.json` (`wait_for_pids`) when a task is cancelled."""
+        cp_path = self.directory(ident) / "checkpoint.json"
+        if not cp_path.is_file():
+            return
+        try:
+            cp = json.loads(cp_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        pids = [int(p) for p in (cp.get("wait_for_pids") or []) if int(p) > 0 and int(p) != os.getpid()]
+        if not pids:
+            return
+        cp["wait_for_pids"] = []
+        atomic_json(cp_path, cp)
+        from tabularium.core import execution_host
+        for pid in pids:
+            if self.local_pid_alive(pid):
+                try:
+                    execution_host.kill_tree(pid)
+                except Exception:
+                    pass
+
     def control(self, chat, ident, action, text="", origin="owner"):
         if origin not in ("owner", "coordinator", "runtime"):
             raise ValueError("origin must be owner, coordinator or runtime.")
@@ -382,6 +404,7 @@ class TaskStore:
                     lifecycle.move(db, ident, "cancel", "cancelled", note)
                 from tabularium.records import worktree
                 worktree.discard_task(self, ident)
+                self._kill_watched_pids(ident)
             elif action == "resume":
                 if task["status"] == "superseded":
                     raise ValueError("This task was superseded. Follow its recorded successor: " + task["note"])
@@ -1596,6 +1619,7 @@ class TaskStore:
         independent of result ownership, acknowledged only after sending succeeds. Never the exception name or the
         worker's internal note: those are the task's attention segment on the dashboard (2026-10-31, the owner on
         "Worker error: ReplyMissing. Inspect worker.log...": "what the hell is this")."""
+        from tabularium.core.agent_runtime import runtime_words
         db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
@@ -1603,9 +1627,9 @@ class TaskStore:
                                    "JOIN tasks t ON t.id=f.task WHERE f.notified=0"))
             for row in rows:
                 task = dict(row)
-                delivered = send(task["chat"], f"{self.display} could not finish '{self.label(task)}' (background task "
-                                 f"{task['task']}) and has stopped trying; it is listed under attention on the dashboard."
-                                 + (" The AI provider's safety filter blocked it." if DECLINED_NOTE in (task["note"] or "") else ""))
+                kind = "worker_failed_declined" if DECLINED_NOTE in (task["note"] or "") else "worker_failed"
+                msg = runtime_words(kind, task.get("request") or "", label=self.label(task), task=task["task"])
+                delivered = send(task["chat"], msg)
                 if delivered is False:
                     raise OSError("Worker failure notification was not delivered")
                 db.execute("UPDATE worker_failures SET notified=1 WHERE task=?", (task["task"],))
@@ -1613,7 +1637,7 @@ class TaskStore:
         finally:
             db.close()
 
-    def tick(self, send):
+    def tick(self, send, trial_send=None):
         self.retry_interrupted()
         if time.time()-self.last_monitor>60:
             self.last_monitor=time.time()
@@ -1651,7 +1675,7 @@ class TaskStore:
         self.reap_orphans()
         from tabularium.learning import trials
         from tabularium.learning import lesson_cases
-        trials.reconcile(self, send)
+        trials.reconcile(self, trial_send or send)
         lesson_cases.reconcile(self)
         self.report_worker_failures(send)
         self.launch_next()
@@ -1662,6 +1686,10 @@ class TaskStore:
                 continue  # A decision may be durable before its worker has saved the final result.
             if task["status"] == "interrupted":
                 continue  # failure ledger owns crash delivery, including delegated work
+            if task["status"] in ("cancelled", "superseded"):
+                with self.db() as db:
+                    db.execute("UPDATE tasks SET notified=1 WHERE id=?", (task["id"],))
+                continue
             # Delivery ownership is checked here for every state producer, including atomic decision transitions.
             context = self.task_context(task["id"])
             if self.for_caller(task["id"], context):             # reports to the caller, not the chat
@@ -1669,12 +1697,13 @@ class TaskStore:
                     db.execute("UPDATE tasks SET notified=1 WHERE id=?", (task["id"],))
                 continue
             result = self.directory(task["id"]) / "result.txt"
-            text = result.read_text(encoding="utf-8") if result.exists() and task["status"] in ("finished", "needs_attention", "needs_answer", "capped", "infeasible") else task["note"]
-            # Internal task titles/statuses belong in management views, not conversation.
-            if task['status'] == 'cancelled':
-                text = "I've stopped the background work. Anything already saved is still available."
-            elif task['status'] not in ('finished', 'needs_attention', 'needs_answer', 'capped'):
-                text = "The background work stopped before I could finish. I've kept the request and saved progress, so it can be picked up from there."
+            if result.exists() and task["status"] in ("finished", "needs_attention", "needs_answer", "capped", "infeasible"):
+                text = result.read_text(encoding="utf-8")
+            elif task["status"] in ("finished", "needs_attention", "needs_answer", "capped"):
+                text = task["note"]
+            else:
+                from tabularium.core.agent_runtime import runtime_words
+                text = runtime_words("task_stopped", task.get("request") or "")
             decision = (self.completion(task['id']) or {}).get('decision_id', 0)
             if decision and any(d['id'] == decision for d in self.decisions(task['chat'])):
                 from tabularium.core.reply_envelope import Reply
@@ -1686,12 +1715,12 @@ class TaskStore:
             with self.db() as db:
                 db.execute("UPDATE tasks SET notified=1 WHERE id=?", (task["id"],))
 
-    def monitor(self, send):
+    def monitor(self, send, trial_send=None):
         self.monitoring = True          # start() may launch directly once the queue is being served
         def loop():
             while True:
                 try:
-                    self.tick(send)
+                    self.tick(send, trial_send=trial_send)
                 except Exception as exc:
                     print("[background] monitor:", type(exc).__name__)
                 time.sleep(2)

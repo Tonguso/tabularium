@@ -1,6 +1,6 @@
 [project]
 name = "tabularium"
-version = "0.9.9"
+version = "0.9.10"
 description = "An owner-judged agent framework: the records decide, not anyone's word."
 readme = "README.md"
 license = { file = "LICENSE" }

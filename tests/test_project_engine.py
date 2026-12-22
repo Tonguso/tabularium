@@ -64,7 +64,7 @@ class ProjectEngine(unittest.TestCase):
         self.assertEqual(tasks.get(t["id"])["status"],"interrupted")
         self.assertEqual(json.loads((tasks.directory(t["id"])/"context.json").read_text())["retries"],2)
         tasks.report_worker_failures(lambda c,text:notices.append(text)); tasks.report_worker_failures(lambda c,text:notices.append(text))
-        self.assertEqual(notices,["Cato could not finish 'Read research' (background task %d) and has stopped trying; it is listed under attention on the dashboard."%t["id"]])
+        self.assertEqual(notices,["I could not finish 'Read research' (background task %d) and have stopped trying; it is listed under attention on the dashboard."%t["id"]])
     def test_unfinished_external_action_blocks_automatic_rerun(self):
         tasks=TaskStore(self.root); t=tasks.start(1,"Send the report", completion_items=WORK)
         actions=tasks.directory(t["id"])/"task_state"/"actions"; actions.mkdir(parents=True)
