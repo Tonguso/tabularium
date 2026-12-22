@@ -18,6 +18,7 @@ class ReleaseFlow(unittest.TestCase):
         self.children=[supervisor.Child(n) for n in roster.agents()+('dashboard',)]
         for name,value in [('ROOT',self.root),('STATE',self.root/'logs/supervisor_state.json')]:
             p=patch.object(supervisor,name,value);p.start();self.addCleanup(p.stop)
+        self.real_identity=release.identity
         p=patch.object(release,'identity',return_value=self.target,create=True);p.start();self.addCleanup(p.stop)
         p=patch.object(release,'uncommitted',return_value=[]);p.start();self.addCleanup(p.stop)
         p=patch.object(release,'LOADED',self.target,create=True);p.start();self.addCleanup(p.stop)
@@ -37,14 +38,61 @@ class ReleaseFlow(unittest.TestCase):
         self.assertEqual(r['status'],'queued')
         self.assertFalse(any(self.root.glob('*/task_state/drain')))
         self.request();self.assertEqual(self.record()['id'],r['id'])
-    def test_failed_suite_never_drains_or_starts_components(self):
+    def test_failed_suite_never_drains_and_never_runs_the_failed_source(self):
         self.request()
         future=Future();future.set_exception(RuntimeError('suite failed'))
         job=supervisor.release_step(self.children,None,lambda *a:future)
         supervisor.release_step(self.children,job,lambda *a:future)
         self.assertEqual(self.record()['status'],'failed')
         self.assertFalse(any(self.root.glob('*/task_state/drain')))
-        self.assertFalse(supervisor.release_allows_start('coordinator',self.record(),self.root))
+        self.assertNotIn('tested',self.record())
+    def test_a_release_that_fails_or_is_still_testing_leaves_the_last_completed_one_starting(self):
+        # 2026-12-21 13:53 a release was refused; the machine restarted on 2026-12-22 15:42 and the supervisor started
+        # nothing for six hours: a failed record named no release to run, so no start was allowed.
+        old={'commit':'older','digest':'older'}
+        atomic_json(self.root/'dashboard/restart_status.json',
+                    {'id':'r0','status':'complete','target':old,'tested':old,'components':[c.name for c in self.children]})
+        self.request()
+        self.assertEqual(self.record()['running'],old)
+        for stage in ('queued','testing','failed'):
+            r=dict(self.record(),status=stage);atomic_json(self.root/'dashboard/restart_status.json',r)
+            self.assertTrue(supervisor.release_allows_start('coordinator',r,self.root),stage)       # old rule: no start
+            self.assertEqual(release.current(self.root),old,stage)                            # never the untested target
+        self.request()                                                # the next request still knows what is running
+        self.assertEqual((self.record()['status'],self.record()['running']),('queued',old))
+        r=dict(self.record(),status='complete',tested=self.target);atomic_json(self.root/'dashboard/restart_status.json',r)
+        self.assertEqual(release.current(self.root),self.target)
+    def test_the_supervisor_runs_the_running_release_not_the_checkout(self):
+        # 2026-12-22 15:44: after the machine restarted the supervisor ran the checkout as it stood, a commit whose
+        # release had been refused the day before. Agents and workers already ran the released snapshot.
+        import json
+        from tabularium import cli
+        checkout=self.root/'checkout';(checkout/'.git').mkdir(parents=True)
+        seen={}
+        def call(argv,**kw):
+            seen.update(argv=argv,env=kw['env']);return 75
+        package=self.root/'.release/tested/src/tabularium';(package/'ops').mkdir(parents=True)
+        with patch.object(release,'REPO',checkout), patch.object(release,'current',return_value=self.target), patch('subprocess.call',side_effect=call):
+            (package/'ops/release.py').write_text('# a release from before the supervisor ran a snapshot\n',encoding='utf-8')
+            self.assertIsNone(cli.supervisor_on_the_release(self.root))        # it would not know its checkout
+            (package/'ops/release.py').write_text(f'CHECKOUT = "{release.CHECKOUT}"\n',encoding='utf-8')
+            self.assertEqual(cli.supervisor_on_the_release(self.root),75)
+        self.assertEqual(seen['argv'][-1],'supervisor')
+        path=seen['env']['PYTHONPATH'].split(os.pathsep)
+        self.assertEqual(path[0],str(self.snapshot))
+        self.assertNotIn(str(release.PACKAGE.parent),path)
+        self.assertEqual(seen['env'][release.CHECKOUT],str(checkout))
+        # The process that then runs is that snapshot: it starts the supervisor itself, knows what it loaded, and
+        # still has the checkout it tests and exports releases from. Nothing it starts is told of a checkout.
+        (package/release.MARKER).write_text(json.dumps(self.target),encoding='utf-8')
+        with patch.object(release,'PACKAGE',package), patch.object(release,'REPO',checkout), patch('subprocess.call',side_effect=AssertionError('started again')):
+            self.assertIsNone(cli.supervisor_on_the_release(self.root))
+            with patch.object(release,'identity',self.real_identity):
+                self.assertEqual(release.identity(),self.target)
+        with patch.dict(os.environ,{release.CHECKOUT:str(checkout)}):
+            self.assertEqual(release.repo(package),checkout)
+        self.assertIsNone(release.repo(package))
+        self.assertNotIn(release.CHECKOUT,os.environ)
     def stage_tested(self):
         self.request();r=self.record();r['status']='draining';r['tested']=self.target
         r['previous']={n:'old-'+n for n in r['components']}

@@ -56,7 +56,7 @@ def request_restart(agents=None, root=None):
     if release.uncommitted():
         raise RuntimeError('Commit tracked changes before requesting a release')
     # Shared runtime code has no independently deployable agent subset.
-    return release.queue(root, release.identity())['components']
+    return release.queue(root, release.source())['components']
 
 
 

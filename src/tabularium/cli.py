@@ -26,6 +26,31 @@ TEMPLATES = Path(__file__).resolve().parent / "templates"
 LEGACY = {"status", "restart", "start", "open", "eval", "lessons", "exam", "review", "corrections"}
 
 
+def supervisor_on_the_release(home):
+    """Run the supervisor from the snapshot of the release that is running, as every agent and worker already runs,
+    and return its exit code; None when this process is the one to run it (it is that snapshot, or the package is
+    installed and has no checkout). The supervisor is told where the checkout is, because it tests and exports
+    releases from there. Until 2026-12-22 the supervisor ran whatever the checkout held when it started: after a
+    machine restart that was code no release had tested (2026-12-22 15:44: a commit refused the day before)."""
+    import subprocess
+    from tabularium.ops import release
+    from tabularium.paths import child_env
+    if release.REPO is None or (release.PACKAGE / release.MARKER).exists():
+        return None
+    src = release.snapshot(release.current(home), home)
+    try:      # a release from before this arrangement would not know its checkout, and could test nothing
+        knows = src is not None and release.CHECKOUT in (src / "tabularium" / "ops" / "release.py").read_text(encoding="utf-8")
+    except OSError:
+        knows = False
+    if not knows:
+        return None
+    env = child_env(home, **{release.CHECKOUT: release.REPO})
+    others = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p not in (str(src), str(release.PACKAGE.parent))]
+    env["PYTHONPATH"] = os.pathsep.join([str(src), *others])
+    return subprocess.call([sys.executable, "-m", "tabularium", "--home", str(home), "supervisor"], env=env, cwd=str(home),
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 INIT_OPTIONS = ("--key", "--name", "--short", "--title", "--owner")
 
 
@@ -164,6 +189,9 @@ def main(argv=None):
         from tabularium.dashboard import server
         server.main()
     elif command == "supervisor":
+        code = supervisor_on_the_release(home)
+        if code is not None:
+            sys.exit(code)
         from tabularium.ops import supervisor
         supervisor.main()
     elif command == "worker":

@@ -337,6 +337,21 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 _git(self.home, "commit", "-m", message)
             release._enforce_lesson_release_rules(self.home, release.identity(self.home))
 
+            # 2026-12-21: that lesson is released and on probation, so last-known-good still stands behind it. A second
+            # lesson approved in that time is one new change over what is running; it was refused for a day, and so
+            # was every other release. Two lesson changes that are both new are still refused.
+            (self.home / "dashboard").mkdir(exist_ok=True)
+            (self.home / "dashboard" / "restart_status.json").write_text(
+                json.dumps({"id": "rel-0", "status": "failed", "target": {}, "running": release.identity(self.home)}), encoding="utf-8")
+            for key in ("next", "third"):
+                (self.home / "src" / "tabularium" / "tools" / "sample_calc.py").write_text(f"# {key}\n", encoding="utf-8")
+                _git(self.home, "add", "src/tabularium/tools/sample_calc.py")
+                _git(self.home, "commit", "-m", f"Harness lesson-{key}: a lesson")
+                if key == "next":
+                    release._enforce_lesson_release_rules(self.home, release.identity(self.home))
+            with self.assertRaisesRegex(RuntimeError, "lesson-next, lesson-third"):
+                release._enforce_lesson_release_rules(self.home, release.identity(self.home))
+
             # R7: release lock in restart_status.json ('draining') refuses merge_task
             (self.home / "dashboard" / "restart_status.json").write_text(
                 json.dumps({"id": "rel-1", "status": "draining", "target": multi_target, "tested": multi_target}),
@@ -350,6 +365,61 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "release.*in flight|draining|locked"):
                 worktree.merge_task(eng_store, tid, home_dir=self.home)
             worktree.discard_task(eng_store, tid)
+
+    def test_a_lesson_whose_release_fails_is_taken_back_and_returns_to_the_owners_list(self):
+        # 2026-12-21: two approved lessons were merged, their releases were refused, and the commits stayed in the
+        # checkout with the lessons reading 'applied'. Nothing ran them and nothing said so.
+        from concurrent.futures import Future
+        from tabularium.learning import learning
+        from tabularium.ops import release, supervisor
+
+        calc = self.home / "src" / "tabularium" / "tools" / "sample_calc.py"
+        before = calc.read_text(encoding="utf-8")
+
+        def approved_and_merged(n):
+            key = learning.propose(self.coord_dir, 1, f"Divisor multiplied instead of divided ({n})", "message:7", "engineering")
+            calc.write_text(before + f"# lesson {n}\n", encoding="utf-8")
+            _git(self.home, "add", "src/tabularium/tools/sample_calc.py")
+            _git(self.home, "commit", "-m", f"Harness {key}: divide")
+            _git(self.home, "tag", "-f", f"harness/{key}")
+            learning._update(self.coord_dir, 1, key, lambda d: d.update(
+                status="applied", applied={"code_release": True},
+                proposal={"code_spec": True, "release_ready": True, "method_path": str(calc), "layer": "code",
+                          "current_text": "return price * factor", "new_text": "# Fix divisor", "at": 1.0}))
+            release.queue(self.home, release.identity(self.home), lesson_key=key)
+            return key
+
+        def supervisor_step(error):
+            job = Future(); job.set_exception(error)
+            with mock.patch.object(supervisor, "ROOT", self.home):
+                supervisor.release_step([], None, lambda *a, **kw: job)
+            return _request(self.home)
+
+        with mock.patch.object(release, "REPO", self.home), mock.patch.object(release, "ROOT", self.home), \
+             mock.patch("tabularium.channels.owner_telegram.OWNER_CHAT_ID", 1):
+            key = approved_and_merged(1)
+            record = supervisor_step(RuntimeError("Tests failed in tests; see logs/release-tests.log"))
+            self.assertEqual(record["status"], "failed")
+            self.assertIn("taken back", record["message"])
+            self.assertEqual(calc.read_text(encoding="utf-8"), before)
+            self.assertTrue(_git(self.home, "log", "-1", "--format=%an|%s").stdout.startswith(f"{roster.owner()}|Revert {key}"))
+            lesson = learning.read(self.coord_dir, 1, key)
+            self.assertEqual((lesson["status"], lesson["proposal"]["release_ready"]), ("proposed", False))
+            card = next(c for c in learning.proposals(self.coord_dir, 1) if c["key"] == key)
+            self.assertEqual(card["badge"], "release failed")
+            self.assertIn("Tests failed in tests", card["returned"])
+
+            # A release that ends because the checkout moved on while it was tested says nothing about the lesson:
+            # its commit stays, and the next release carries it.
+            key = approved_and_merged(2)
+            (self.home / "src" / "tabularium" / "tools" / "other.py").write_text("# another author\n", encoding="utf-8")
+            _git(self.home, "add", "src/tabularium/tools/other.py")
+            _git(self.home, "commit", "-m", "An author's own change")
+            with mock.patch.object(supervisor, "ROOT", self.home):
+                supervisor.release_step([], None, lambda *a, **kw: None)
+            self.assertEqual(_request(self.home)["status"], "failed")
+            self.assertIn("# lesson 2", calc.read_text(encoding="utf-8"))
+            self.assertEqual(learning.read(self.coord_dir, 1, key)["status"], "applied")
 
     # 5.6, 5.7, 5.8, 5.9, R2, R6: Full code lifecycle: gates.json, schema walk (5.10), persisted-format check (R6), Harness release commit authorship, and rollback
     def test_code_gates_schema_walk_release_commit_and_rollback(self):
@@ -610,6 +680,13 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             _git(self.home, "commit", "-m", "Harness lesson-w3: healthy divide")
             _git(self.home, "tag", "harness/lesson-w3")
             cand3 = release.identity(self.home)
+            # The probation follows the release that completed on cand3. A commit made after it and never released is
+            # not what is running, and is not what gets promoted (2026-12-21: last-known-good became an untested commit).
+            (self.home / "dashboard" / "restart_status.json").write_text(
+                json.dumps({"id": "rel-w3", "status": "complete", "target": cand3, "tested": cand3}), encoding="utf-8")
+            (self.home / "src" / "tabularium" / "tools" / "later.py").write_text("# committed after the release, never released\n", encoding="utf-8")
+            _git(self.home, "add", "src/tabularium/tools/later.py")
+            _git(self.home, "commit", "-m", "An author's later change")
             watchdog.start_probation(self.home, lesson_key="lesson-w3", release_target=cand3, lkg_target=lkg_id, now=t0 + 300)
             mid = watchdog.step(self.home, live_view=healthy_view, now=t0 + 300 + 3600, notify_fn=notifications.append)
             self.assertEqual(mid["action"], "monitoring")

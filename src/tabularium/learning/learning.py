@@ -669,6 +669,10 @@ def proposals(root, chat):
                 returned = "All 4 pre-release gates passed in the isolated engineer worktree. Apply merges, commits, and queues the certified release; Drop discards the worktree."
                 badge = '4/4 gates passed'
                 tried, passed = True, True
+            elif d.get('code_build_failed') and p.get('build_status') == 'release_failed':
+                returned = ("You approved its release, and the release failed: " + d['code_build_failed'].get('reason', 'unknown') +
+                            " The change was taken back out of the code and is not running. Apply builds it again; Drop discards it.")
+                badge = 'release failed'
             elif d.get('code_build_failed'):
                 returned = f"Isolated worktree build or gate check failed: {d['code_build_failed'].get('reason', 'unknown')}. Apply retries the worktree build; Drop discards it."
                 badge = 'gate failed'

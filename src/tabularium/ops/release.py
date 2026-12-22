@@ -72,12 +72,18 @@ def in_use(base):
     return busy
 
 
+CHECKOUT = "TABULARIUM_CHECKOUT"
+
+
 def repo(start=PACKAGE):
     """The Git checkout that holds the package, else None: an installed package has no release of its own, a home
     that is a Git repository of its own data is not the code's version, and a snapshot (RELEASE.json beside the
-    package) is the export of a commit, whatever checkout it sits under."""
+    package) is the export of a commit, whatever checkout it sits under. One process runs a snapshot and still has a
+    checkout: the supervisor, which the command line moves onto the released snapshot and tells where the checkout
+    is (CHECKOUT), because it tests and exports releases from there."""
     if (start / MARKER).exists():
-        return None
+        named = os.environ.get(CHECKOUT, "")
+        return Path(named) if named and (Path(named) / ".git").exists() else None
     for folder in (start, *start.parents):
         if (folder / ".git").exists():
             return folder
@@ -85,6 +91,7 @@ def repo(start=PACKAGE):
 
 
 REPO = repo()
+os.environ.pop(CHECKOUT, None)             # for this process alone: nothing it starts inherits a checkout
 
 
 def commit(checkout=None):
@@ -129,10 +136,10 @@ def identity(checkout=None):
     An installed package without a checkout is fingerprinted from its own files, so startup and adoption still agree."""
     import hashlib
     digest = hashlib.sha256()
+    if not checkout and (PACKAGE / MARKER).exists():          # a snapshot carries the identity it was exported as
+        return json.loads((PACKAGE / MARKER).read_text(encoding="utf-8"))
     repo = Path(checkout) if checkout else REPO
     if repo is None:
-        if (PACKAGE / MARKER).exists():                       # a snapshot carries the identity it was exported as
-            return json.loads((PACKAGE / MARKER).read_text(encoding="utf-8"))
         for path in sorted(p for p in PACKAGE.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
             if path.suffix in ('.py', '.bat', '.json', '.js', '.html', '.css'):
                 digest.update(path.relative_to(PACKAGE).as_posix().encode() + b'\0')
@@ -149,6 +156,11 @@ def identity(checkout=None):
         digest.update(name.encode()+b'\0')
         digest.update((repo/name).read_bytes())
     return {'commit': commit(repo), 'digest': digest.hexdigest()}
+
+
+def source():
+    """The code a release would be made of: the checkout as it stands, or this process's own where there is none."""
+    return identity(REPO)
 
 
 def archive(commit_id):
@@ -236,16 +248,22 @@ def snapshot(target, root=None):
 
 
 def current(root=None):
-    """The release a fresh component runs: the tested one while a release is in flight or was the last to complete,
-    else the checkout's commit as it stands. A crash restart therefore never runs untested code."""
-    path = Path(root or ROOT) / "dashboard" / "restart_status.json"
-    try:
-        request = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        request = {}
-    if request.get("tested") and request.get("status") in ("draining", "complete"):
-        return request["tested"]
-    return identity()
+    """The release a fresh component runs: the tested one once a release is replacing processes or has completed;
+    until then, and after a release that failed, the last one that completed (`running`, carried from record to
+    record by queue). A crash restart or a cold start therefore never runs untested code and never waits for a
+    release. Only a home that has completed no release yet runs the checkout as it stands.
+    Until 2026-12-22 a record that was queued, testing or failed named no release to run, so the supervisor started
+    nothing: a release refused on 2026-12-21 13:53 left every agent and the dashboard off after the machine
+    restarted the next day, for six hours, with nothing said."""
+    record = request(root)
+    if record.get("tested") and record.get("status") in ("draining", "complete"):
+        return record["tested"]
+    if record.get("running"):
+        return record["running"]
+    lkg = read_lkg(root)
+    if lkg.get("commit") and lkg.get("digest"):
+        return {"commit": lkg["commit"], "digest": lkg["digest"]}
+    return source()
 
 
 ACTIVE = ("queued", "testing", "draining")
@@ -280,6 +298,9 @@ def queue(root, target, **labels) -> dict:
         raise RuntimeError("A release is already active; finish it before requesting another")
     record = {"id": uuid.uuid4().hex, "agent": "all", "status": "queued", "target": target,
               "components": [*roster.agents(), "dashboard"], "updated": time.time(), **labels}
+    running = prior.get("tested") if prior.get("status") == "complete" else prior.get("running")
+    if running:                                   # what is running does not change because a release is asked for
+        record["running"] = running
     atomic_json(base / "dashboard" / "restart_status.json", record)
     return record
 
@@ -294,7 +315,7 @@ def test_version(root, target):
     package has no suites to run (it was tested when it was built)."""
     import sys
     from tabularium import config
-    if not same_source(identity(), target) or uncommitted():
+    if not same_source(source(), target) or uncommitted():
         raise RuntimeError('Source changed before tests; request a new release')
     if REPO is None:
         return target
@@ -318,7 +339,7 @@ def test_version(root, target):
         finally: output.close()
         if result.returncode:
             raise RuntimeError(f'Tests failed in {directory}; see logs/release-tests.log')
-    if not same_source(identity(), target) or uncommitted():
+    if not same_source(source(), target) or uncommitted():
         raise RuntimeError('Source changed during tests; request a new release')
     return target
 
@@ -429,18 +450,21 @@ def inspect_commits_since_lkg(repo_dir: Path, lkg_commit: str, target_commit: st
 
 
 def _enforce_lesson_release_rules(root, target) -> None:
-    """One lesson change is on probation at a time, and none touches `layers.PROTECTED`. Other authors' commits may
-    ride in the same release or follow during the probation: a rollback reverts the lesson's own commit, so it does
-    not need the release to hold nothing else."""
+    """A release brings in one new lesson change at most, and none touches `layers.PROTECTED`. Other authors' commits
+    may ride in the same release: a rollback reverts the lesson's own commit, so it does not need the release to hold
+    nothing else. New means not in the release now running. Until 2026-12-22 the count ran from last-known-good,
+    which stands still for the 24 hours of a lesson's probation: a second lesson the owner approved in that time was
+    merged and then refused here (2026-12-21 11:34 and 13:53), and so was every other release until the probation
+    ended. A lesson released during another's probation takes the probation over (supervisor.release_step)."""
     if REPO is None or not target or not target.get("commit"):
         return
-    lkg = read_lkg(root)
-    if not lkg.get("commit"):
+    base = (request(root).get("running") or read_lkg(root)).get("commit")
+    if not base:
         return
-    _, lesson_commits = inspect_commits_since_lkg(REPO, lkg["commit"], target["commit"])
+    _, lesson_commits = inspect_commits_since_lkg(REPO, base, target["commit"])
     if len(lesson_commits) > 1:
         keys = [c["lesson_key"] for c in lesson_commits]
-        raise RuntimeError(f"Refusing release: more than one lesson commit since the last known good release ({', '.join(keys)}).")
+        raise RuntimeError(f"Refusing release: more than one lesson change that is not in the running release ({', '.join(keys)}).")
     from tabularium.learning import layers
 
     for lesson in lesson_commits:
@@ -497,9 +521,16 @@ def rollback(root, lesson_key: str, *, checkout=None, chat: int | None = None) -
 
     Refused, with nothing changed, when another release is in flight, when something is already staged (the revert
     would be committed together with it), or when the revert does not apply cleanly."""
-    from tabularium.core import roster
-
     base_root = Path(root or ROOT).resolve()
+    sha, repo_dir = _revert_lesson(base_root, lesson_key, checkout, f"Revert {lesson_key}: rollback harness lesson change")
+    queued = queue(base_root, identity(repo_dir), rollback_of=lesson_key)
+    _lesson_record(base_root, lesson_key, chat, lambda d: d.update(status="rolled_back", rolled_back_at=time.time()))
+    return {"rolled_back": True, "lesson_key": lesson_key, "reverted_commit": sha, "release": queued["target"]}
+
+
+def _revert_lesson(base_root, lesson_key, checkout, message):
+    """Revert a lesson's commit, the owner as author. Refused, with nothing changed, while a release is in flight,
+    when something is staged, or when the revert does not apply cleanly. Returns the reverted commit and the checkout."""
     repo_dir = Path(checkout) if checkout else REPO
     if repo_dir is None:
         raise RuntimeError("No Git checkout available for rollback.")
@@ -515,21 +546,44 @@ def rollback(root, lesson_key: str, *, checkout=None, chat: int | None = None) -
         _git_done(repo_dir, "revert", "--abort", timeout=15)
         raise RuntimeError(f"git revert failed for {lesson_key}: {rev.stderr.strip()[:300]}")
     try:
-        commit_as_owner(repo_dir, f"Revert {lesson_key}: rollback harness lesson change")
+        commit_as_owner(repo_dir, message)
     except RuntimeError:
         _git_done(repo_dir, "revert", "--abort", timeout=15)
         raise
-    queued = queue(base_root, identity(repo_dir), rollback_of=lesson_key)
+    return sha, repo_dir
+
+
+def _lesson_record(base_root, lesson_key, chat, change):
+    """Apply `change` to the lesson's record, kept by the coordinator, when it is one that was applied."""
+    from tabularium.core import roster
 
     coordinator = roster.by_role("coordinator")
-    if coordinator is not None and (base_root / coordinator.name / "task_state").is_dir():
-        from tabularium.learning import learning
-        if chat is None:
-            from tabularium.channels.owner_telegram import OWNER_CHAT_ID as chat
-        if any(key == lesson_key for key, _ in learning._lessons(base_root / coordinator.name, chat, ("applied", "verified"))):
-            learning._update(base_root / coordinator.name, chat, lesson_key,
-                             lambda d: d.update(status="rolled_back", rolled_back_at=time.time()))
-    return {"rolled_back": True, "lesson_key": lesson_key, "reverted_commit": sha, "release": queued["target"]}
+    if coordinator is None or not (base_root / coordinator.name / "task_state").is_dir():
+        return
+    from tabularium.learning import learning
+    if chat is None:
+        from tabularium.channels.owner_telegram import OWNER_CHAT_ID as chat
+    if any(key == lesson_key for key, _ in learning._lessons(base_root / coordinator.name, chat, ("applied", "verified"))):
+        learning._update(base_root / coordinator.name, chat, lesson_key, change)
+
+
+def withdraw(root, lesson_key: str, reason: str, *, checkout=None, chat: int | None = None) -> dict:
+    """A lesson's change whose release failed is taken back: its commit is reverted and the lesson returns to the
+    owner's list as a proposal, saying why. Nothing is released from here: the change never ran. Until 2026-12-22 the
+    commit stayed in the checkout and the lesson read 'applied': two lessons the owner had approved on 2026-12-21
+    were not running for a day, every later release carried them or was refused with them, and nothing said so."""
+    base_root = Path(root or ROOT).resolve()
+    sha, _ = _revert_lesson(base_root, lesson_key, checkout, f"Revert {lesson_key}: its release failed")
+    said = " ".join(str(reason).split())[:300]
+
+    def back(d):
+        d["status"] = "proposed"
+        d.pop("applied", None)
+        d.setdefault("proposal", {}).update(release_ready=False, build_status="release_failed")
+        d["code_build_failed"] = {"reason": said, "at": time.time()}
+
+    _lesson_record(base_root, lesson_key, chat, back)
+    return {"withdrawn": True, "lesson_key": lesson_key, "reverted_commit": sha}
 
 
 def cli_main(home_dir: Path, argv: list[str]) -> str:

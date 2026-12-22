@@ -40,6 +40,7 @@ DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to {deleg
          "brief": {"type": "string", "description": "Self-contained brief: question, scope, inputs/paths."},
          "purpose": {"type": "string", "description": "Short label of what this request is for."},
          "task_type": {"type": "string", "enum": ["basket_build", "basket_verification", "research", "engineering", "probe", "other"], "description": "Optional; for the cost history. Defaults to other."},
+         "then": {"type": "array", "items": {"type": "string"}, "description": "submit from the chat: the steps of the owner's request still to do after acceptance (e.g. merge, release, push); the receiving task carries them out before delivering"},
          "completion_items": {"type": "array", "items": verification.ITEM, "description": "submit/rescope: numbered definition of done, critical first, at most 3 critical / 6 total (more = two requests), item 1 early:true."},
          "output_path": {"type": "string", "description": "submit: where the delegate saves its deliverable; must be inside its writable paths (see its card)."},
          "brief_lesson": {"type": "string", "description": "accept with a critical item not met: what the brief should have said or sized differently."},
@@ -173,7 +174,7 @@ class CoordinatorApp(AgentApp):
                       task_type: str = "", completion_items=None, size_reason: str = "", verdicts=None, items=None, guesses_verdict: str = "",
                       note: str = "", sizing=None, output_path: str = "", override_reason: str = "", brief_lesson: str = "",
                       delegation_reason: str = "", reason_detail: str = "", direct_cost_tokens: int = 0,
-                      fields=None, delivery_id="", inputs_from=None, _runner=None) -> str:
+                      fields=None, delivery_id="", inputs_from=None, _runner=None, then=None) -> str:
         """Wrap tabularium.delegation.delegate_local (its credential checks and audit) and keep the per-task register."""
         stop_rule = stop_rule or budget          # 'budget' was the old name of the free-text stop rule (renamed 2026-10-08)
         known = delegates()
@@ -477,17 +478,24 @@ class CoordinatorApp(AgentApp):
             # The foreground handed work over: the delegate is already running. The owner that will receive, accept
             # and deliver its result is born parked, so the hand-off holds no worker slot (2026-10-21).
             who = peer.short
+            follow_up = []
+            if then:
+                steps = " ".join(f"{n}. {step}" for n, step in enumerate(then, 1))
+                delivery = f". Then, before delivering: {steps}\nDeliver to {roster.owner()} only when these are done or genuinely blocked; routine approved steps need no new approval."
+                follow_up = [{"item": step, "check": "Evidence in the task's actions that this step was done, or the blocker stated in the reply", "critical": True} for step in then]
+            else:
+                delivery = f", and deliver the outcome to {roster.owner()}. If the brief context names work for after acceptance, do it before delivering."
             owner = self._background.start(
                 chat_id, f"Receive {who}'s work for {roster.owner()}: {' '.join((title or purpose).split())[:120]} (request {request_id}). "
                          f"When it returns, read it with delegate(action='result', agent='{agent}', request_id='{request_id}'), "
-                         f"accept it against the completion items, and deliver the outcome to {roster.owner()}.",
+                         f"accept it against the completion items{delivery}",
                 context="Brief sent to the delegate:\n" + brief, extra={"delegation_owner": request_id},
                 parked_on={"agent": agent, "request_id": request_id, "purpose": purpose},
                 completion_items=[{"item": f"{who}'s result for request {request_id} read, reviewed against its completion "
                                            f"items, and the outcome delivered to {roster.owner()}",
                                    "check": f"Acceptance of request {request_id} is recorded for its current delivery, "
                                             f"and the reply to {roster.owner()} states what was met and what was not",
-                                   "critical": True}])
+                                   "critical": True}] + follow_up)
             target, handed_off = owner["id"], True
             response["owner_task"] = owner["summary"]
         else:

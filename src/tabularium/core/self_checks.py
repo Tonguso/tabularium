@@ -144,14 +144,12 @@ class SelfChecks:
         return True
 
     def run_lesson_digest(self):
-        """Weekly: the skill edits awaiting the owner's go, sent by the runtime, so a proposal never depends on the agent
-        remembering to show it (2026-11-01: 40 proposals had sat unseen; the owner: [quote removed]). The dashboard lists the same edits at any time."""
+        """Record the weekly digest locally. Pending edits appear only on the dashboard."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.core.agent_runtime import atomic_json
         from tabularium.learning import learning
         text = learning.awaiting_go(self.AGENT_DIR, OWNER_CHAT_ID) if self.config.role.learns else ""
-        sent = bool(text) and self.send_message(OWNER_CHAT_ID, text)
-        atomic_json(self.AGENT_DIR / "task_state" / "lesson_digest.json", {"time": time.time(), "sent": bool(sent), "chars": len(text)})
+        atomic_json(self.AGENT_DIR / "task_state" / "lesson_digest.json", {"time": time.time(), "sent": False, "chars": len(text)})
         return text
 
     def _cli_changed(self):

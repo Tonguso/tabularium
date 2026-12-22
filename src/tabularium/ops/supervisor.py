@@ -328,13 +328,13 @@ def release_complete(request, view, loaded):
 
 
 def release_allows_start(name, request, root):
-    """A release in flight decides which source a fresh process may run; a completed release is history. Until
-    2026-10-29 a 'complete' record on an older commit blocked every start forever, silently: the supervisor that
-    came back after the fleet outage started nothing for the four minutes the owner watched."""
-    if not request or name not in request.get('components', []) or request.get('status') == 'complete':
+    """Only a release that is replacing processes holds a start back: its tested source must be exportable and the
+    component's workers done. In every other state a fresh process starts at once, on the release that last
+    completed (release.current): a release being tested, or one that failed, changes nothing that runs. Until
+    2026-10-29 a 'complete' record on an older commit blocked every start forever, silently; until 2026-12-22 a
+    queued, testing or failed one did (the machine restarted a day after a refused release and nothing came back)."""
+    if not request or name not in request.get('components', []) or request.get('status') != 'draining':
         return True
-    if request.get('status') not in ('draining', 'complete'):
-        return False
     try:                                   # the tested release must be exportable; the working tree may have moved on
         if release.REPO is not None and release.snapshot(request.get('tested'), root) is None:
             return False
@@ -363,14 +363,17 @@ def release_step(children, job, submit):
     if not request.get('target') or request.get('status') in ('complete', 'failed'):
         return None
     try:
-        if not release.same_source(release.identity(), request['target']):
+        if not release.same_source(release.source(), request['target']):
             raise RuntimeError('Source changed; commit it and request a new release')
         if request['status'] in ('queued', 'testing'):
             if job is None:
                 job = submit(release.certify, ROOT, request['target'], [n for n in request['components'] if n in roster.agents()])
                 request['status'] = 'testing'
             if job.done():
-                request['tested'] = job.result()
+                try:
+                    request['tested'] = job.result()
+                except Exception as exc:
+                    raise Unfit(str(exc)) from exc
                 request['status'] = 'draining'
                 request['previous'] = {c.name: c.instance for c in children}
                 job = None
@@ -407,8 +410,30 @@ def release_step(children, job, submit):
     except Exception as exc:
         request.update(status='failed', message=str(exc), updated=time.time())
         job = None
+        atomic_json(path, request)
+        if isinstance(exc, Unfit) and request.get('lesson_key') and release.same_source(release.source(), request['target']):
+            request['message'] += take_back(request['lesson_key'], str(exc))
     atomic_json(path, request)
     return job
+
+
+class Unfit(RuntimeError):
+    """The release's own source was judged and failed: a rule, a suite or a probe. Anything else that ends a release
+    (the checkout moved on while it was tested) says nothing about the source."""
+
+
+def take_back(lesson_key, reason):
+    """A lesson's change that failed its release leaves the checkout and returns to the owner's list
+    (release.withdraw). Returns what to add to the release's message."""
+    try:
+        release.withdraw(ROOT, lesson_key, reason)
+        return f' The change of {lesson_key} was taken back out of the code; it is on the list again with this reason.'
+    except Exception as exc:
+        print(f'[supervisor] could not take back {lesson_key}: {type(exc).__name__}: {exc}')
+        notify_owner(f'The release of {lesson_key} failed ({reason[:200]}) and its change could not be taken back out of '
+                     f'the code: {str(exc)[:200]} It is not running. To take it back by hand once that is cleared: '
+                     f'tabularium release rollback {lesson_key}')
+        return f' The change of {lesson_key} could not be taken back: {str(exc)[:200]}'
 
 
 _WATCHDOGS = {}
