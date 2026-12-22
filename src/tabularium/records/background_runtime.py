@@ -242,6 +242,26 @@ class TaskStore:
         except (OSError, ValueError):
             return {}
 
+    def for_caller(self, ident, context=None, db=None):
+        """True when the task's result goes back to whoever in the runtime asked for it (another agent's request, or
+        the runtime's own work on itself: a diagnosis, a method review, a trial), not to the owner. The one place
+        that says so: delivery, the worker's finish and the dashboard all ask here. Until 2026-12-22 delivery and
+        finish each worked it out and the dashboard did not ask at all, so its Checks list, addressed to the owner,
+        showed a method review's instruction to the agent and another agent's research request."""
+        context = self.task_context(ident) if context is None else context
+        if context.get("notify_telegram") is False:
+            return True
+        table = self.role.request_table
+        if not table:
+            return False
+        def asked(db):
+            return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
+                        and db.execute(f"SELECT 1 FROM {table} WHERE task=?", (int(ident),)).fetchone())
+        if db is not None:
+            return asked(db)
+        with self.db() as own:
+            return asked(own)
+
     def get(self, ident):
         with self.db() as db:
             row = db.execute("SELECT * FROM tasks WHERE id=?", (int(ident),)).fetchone()
@@ -1103,6 +1123,7 @@ class TaskStore:
                 if len(rows) == 10:
                     break
         for row in rows:
+            row["for_caller"] = self.for_caller(row["id"])
             row["delegations"] = self.delegations(row["id"])
             if row["delegations"]:
                 row["delegation_note"] = "Check these: unread requests block the worker's delivery."
@@ -1642,19 +1663,8 @@ class TaskStore:
             if task["status"] == "interrupted":
                 continue  # failure ledger owns crash delivery, including delegated work
             # Delivery ownership is checked here for every state producer, including atomic decision transitions.
-            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
-            try:
-                table = self.role.request_table
-                mapped = table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone()
-                if mapped and db.execute(f"SELECT 1 FROM {table} WHERE task=?", (task["id"],)).fetchone():
-                    db.execute("UPDATE tasks SET notified=1 WHERE id=?", (task["id"],))
-                    db.commit()
-                    continue
-            finally:
-                db.close()
-            context_file = self.directory(task["id"]) / "context.json"
-            context = json.loads(context_file.read_text(encoding="utf-8")) if context_file.exists() else {}
-            if context.get("notify_telegram") is False:          # delegate requests report to the caller, not the chat
+            context = self.task_context(task["id"])
+            if self.for_caller(task["id"], context):             # reports to the caller, not the chat
                 with self.db() as db:
                     db.execute("UPDATE tasks SET notified=1 WHERE id=?", (task["id"],))
                 continue

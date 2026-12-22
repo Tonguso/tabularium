@@ -154,3 +154,23 @@ class WhoActsNext(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhoTheResultIsFor(unittest.TestCase):
+    def test_the_store_says_which_tasks_report_to_a_caller_and_not_to_the_owner(self):
+        # 2026-12-22 (Alex, at the dashboard's Checks list: [quote removed]): the list addressed to him showed a
+        # method review's instruction to the agent, twice, and another agent's research request. Delivery already
+        # knew these report to their caller; the dashboard had no way to ask.
+        from tabularium.core import roster
+        from tabularium.records.background_runtime import TaskStore
+        with tempfile.TemporaryDirectory() as tmp:
+            role = roster.role_of("librarian")
+            store = TaskStore(Path(tmp), role)
+            own = store.start(1, "Study he asked for", completion_items=WORK)["id"]
+            review = store.start(1, "[Method review] Docket d1", "", extra={"notify_telegram": False})["id"]
+            asked = store.start(1, "Research another agent asked for", completion_items=WORK)["id"]
+            with store.db() as db:
+                db.execute(f"CREATE TABLE IF NOT EXISTS {role.request_table}(request_id TEXT, digest TEXT, task INTEGER, deadline REAL, created REAL)")
+                db.execute(f"INSERT INTO {role.request_table} VALUES('r1','d',?,0,0)", (asked,))
+            for_caller = {row["id"]: row["for_caller"] for row in store.status(1)}
+            self.assertEqual(for_caller, {own: False, review: True, asked: True})

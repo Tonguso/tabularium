@@ -558,11 +558,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
         raw_wait_pids = [int(p) for p in ((checkpoint or {}).get("wait_for_pids") or []) if int(p) > 0]
         waiting_pids = [p for p in raw_wait_pids if hasattr(store, "local_pid_alive") and store.local_pid_alive(p)]
-        req_table = getattr(store.role, "request_table", None)
-        delegated = bool(context.get("notify_telegram") is False or (
-            req_table and db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (req_table,)).fetchone()
-            and db.execute(f"SELECT 1 FROM {req_table} WHERE task=?", (ident,)).fetchone()
-        ))
+        delegated = store.for_caller(ident, context, db)
         if decisions:
             state = "needs_attention" if isolated else "needs_answer"
             evidence["reasons"].append("An unanswered decision remains.")
