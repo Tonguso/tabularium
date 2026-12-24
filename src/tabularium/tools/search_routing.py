@@ -7,7 +7,6 @@ Search order for every agent (the owner, 2026-10-06):
 Each route uses that provider's own live web search:
     openai_*      Responses API with the native web_search tool (plan token or API key)
     anthropic_subscription  Claude Code's built-in WebSearch tool through the Agent SDK
-    gemini_subscription     Antigravity CLI's built-in search_web tool
     anthropic_api           Messages API with the web_search server tool ($10 / 1k searches)
 A route still cooling down in the main router is skipped. A route that fails or returns no
 web-search evidence hands over to the next one. No credentials are stored or returned here.
@@ -159,136 +158,6 @@ def _claude_subscription(agent, query, model, *, system=INSTRUCTIONS, search=Tru
     return (final.result or "").strip()
 
 
-def _gemini_subscription(agent, query, model, *, system=INSTRUCTIONS, search=True, timeout=90):
-    import queue
-    import subprocess
-    import tempfile
-    import threading
-    from tabularium.models import subscription_runtime as sr
-    from tabularium.models.gemini_subscription import (
-        _extract_log_conversation_id, _kill_process_tree, _read_agy_log,
-        _write_session_files, cleanup_agy_conversation,
-    )
-    cli = sr.find_gemini_cli()
-    if not cli:
-        raise RuntimeError("Antigravity CLI is not installed")
-    temp_session = tempfile.TemporaryDirectory(prefix="tabularium_agy_search_", ignore_cleanup_errors=True)
-    session_dir = Path(temp_session.name)
-    log_file = session_dir / "agy.log"
-    settings_file, _ = _write_session_files(
-        session_dir, system, tools=("search_web",) if search else (), enable_mcp=False)
-    used = False
-    final = None
-    conv_id = None
-    stderr_text = ""
-    log_text = ""
-    events = queue.Queue()
-    lock = sr.GeminiStartLock().acquire()
-    proc = None
-    try:
-        proc = subprocess.Popen(
-            [cli, "--input-format", "stream-json", "--output-format", "stream-json",
-             "--model", model, "--agent", "tabularium", "--settings", str(settings_file),
-             "--log-file", str(log_file), "--print-timeout", f"{int(timeout)}s",
-             "--disable-slash-commands", "--dangerously-skip-permissions"],
-            cwd=str(session_dir), env=sr.gemini_subscription_env(),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-
-        def pump_stdout():
-            try:
-                for raw in iter(proc.stdout.readline, ""):
-                    line = raw.strip()
-                    if not line:
-                        continue
-                    try:
-                        events.put(("stream", json.loads(line)))
-                    except ValueError:
-                        continue
-            finally:
-                events.put(("eof", None))
-
-        def pump_stderr():
-            nonlocal stderr_text
-            try:
-                stderr_text = proc.stderr.read() or ""
-            except Exception:
-                pass
-
-        def feed_stdin():
-            try:
-                proc.stdin.write(json.dumps({"event": "user", "message": {"content": (f"Search the web for: {query}" if search else query)}}, ensure_ascii=False) + "\n")
-                proc.stdin.flush()
-                proc.stdin.close()
-            except (OSError, ValueError):
-                pass
-
-        threading.Thread(target=pump_stdout, daemon=True, name="gemini-search-stdout").start()
-        stderr_thread = threading.Thread(target=pump_stderr, daemon=True, name="gemini-search-stderr")
-        stderr_thread.start()
-        threading.Thread(target=feed_stdin, daemon=True, name="gemini-search-stdin").start()
-
-        deadline = time.time() + timeout + 5
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                raise RuntimeError("Gemini search timed out")
-            try:
-                kind, ev = events.get(timeout=min(1.0, remaining))
-            except queue.Empty:
-                continue
-            if kind == "eof":
-                break
-            if ev.get("event") == "init":
-                if lock.held:
-                    lock.release()
-                conv_id = ev.get("conversation_id") or conv_id
-            elif ev.get("event") == "step_update":
-                if lock.held:
-                    lock.release()
-                step = ev.get("step_update") or {}
-                conv_id = step.get("conversation_id") or conv_id
-                if step.get("step_type") == "tool" and step.get("tool_name") == "search_web":
-                    used = True
-            elif ev.get("event") == "result":
-                if lock.held:
-                    lock.release()
-                final = ev.get("result") or {}
-                conv_id = final.get("conversation_id") or conv_id
-        stderr_thread.join(timeout=2)
-    finally:
-        lock.release()
-        if proc is not None:
-            if proc.poll() is None:
-                _kill_process_tree(proc)
-            else:
-                try:
-                    proc.wait(timeout=2)
-                except Exception:
-                    pass
-            for stream in (proc.stdout, proc.stderr):
-                try:
-                    stream.close()
-                except Exception:
-                    pass
-        log_text = _read_agy_log(log_file)
-        cleanup_agy_conversation(conv_id or _extract_log_conversation_id(log_text))
-        temp_session.cleanup()
-    if not isinstance(final, dict) or final.get("status") != "SUCCESS":
-        detail = ((final or {}).get("error") or "") + " " + stderr_text + " " + log_text[-4000:]
-        if any(x in detail.lower() for x in sr.GEMINI_AUTH_FAILURE_TEXT):
-            raise RuntimeError(sr.GEMINI_SIGN_IN_REASON)
-        raise RuntimeError("Gemini search did not finish: " + str((final or {}).get("error") or "no result")[:160])
-    if not search:
-        return final.get("response"), final.get("usage")
-    if not used:
-        raise NoEvidence("answered without searching")
-    _record(agent, model, "subscription", "gemini-cli", final.get("usage"))
-    return (final.get("response") or "").strip()
-
-
 def _anthropic_api(agent, query, model):
     if not agent.ANTHROPIC_API_KEY:
         raise RuntimeError("no Anthropic API key configured")
@@ -312,7 +181,6 @@ PROVIDERS = {
     "openai_subscription": lambda a, q, m: _openai(a, q, m, plan_mode=True),
     "openai_api": lambda a, q, m: _openai(a, q, m, plan_mode=False),
     "anthropic_subscription": _claude_subscription,
-    "gemini_subscription": _gemini_subscription,
     "anthropic_api": _anthropic_api,
 }
 

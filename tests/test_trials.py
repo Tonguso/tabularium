@@ -229,14 +229,52 @@ class Trials(unittest.TestCase):
         card = self.card()
         self.assertEqual(card['trial'], dict(
             verdict='passed', runs=2, evidence=record['report'],
-            pass_means="with the new wording, each of the 2 runs meets every check of the edit's own test, and no other test of this skill comes out worse.",
+            headline="With the new wording, each of the 2 runs met every check of the edit's own test, and none of the skill's 1 other test did worse.",
+            pass_means="with the new wording, each of the 2 runs must meet every check of the edit's own test, and no other test of this skill may do worse than with the current wording.",
             own=[dict(id=f'{self.key}-case', own=True, name=f'{self.key}-case', task='Save result.txt containing C',
-                      checks=[dict(name='value', current=[False, False], new=[True, True])])],
+                      checks=[dict(name='value', current=[False, False], new=[True, True])],
+                      score='Checks met with the current wording: 0 of 1 checks in run 1, 0 of 1 checks in run 2. '
+                            'With the new wording: 1 of 1 checks in run 1, 1 of 1 checks in run 2.')],
             others=[dict(id='dev', own=False, name='Keep the archive. Never delete it', task='Save result.txt containing A',
                          checks=[dict(name='The saved value is the one asked for', current=[False, False], new=[False, False])],
-                         outcome='unchanged', note='fails with both wordings; its own edit is not applied yet')]))
+                         score='Checks met with the current wording: 0 of 1 checks in run 1, 0 of 1 checks in run 2. '
+                               'With the new wording: 0 of 1 checks in run 1, 0 of 1 checks in run 2.',
+                         outcome='same', note='the new wording did as well as the current one; the edit this test was written for is not applied yet')]))
         for evidence in ('input=', 'cached=', 'quality=', 'paired screening', 'Allowance', 'TRIAL DONE'):   # the evidence file is not the card
             self.assertNotIn(evidence, card['shown'])
+
+    def test_a_run_the_judge_gave_no_verdict_on_is_not_a_run_the_wording_failed(self):
+        """2026-12-24, the owner, at a card headed "not measured" with one line reading "WORSE ... fails with both
+        wordings": "The wording has more ticks, why does it still say worse?" The other test had been judged once
+        in four runs (the current wording, 3 of 4 checks); the three unjudged runs counted as scores of zero."""
+        def run(case, arm, attempt, marks):
+            items = [dict(id=f'R{n}', status={True: 'passed', False: 'failed', None: 'unverified'}[m],
+                          reason='Judge unverified: ValueError' if m is None else 'read') for n, m in enumerate(marks, 1)]
+            return dict(case=case, arm=arm, attempt=attempt, status='finished',
+                        grade=dict(passed=all(m is True for m in marks), quality=sum(m is True for m in marks) / len(marks), items=items))
+        cases = [dict(id='lesson-x-case', request='List the stocks.', requirements=[dict(id='R1', description='Names quoted'), dict(id='R2', description='Prose in Chinese')]),
+                 dict(id='lesson-y-case', rule='Say what goes in.', request='Explain the models.', requirements=[dict(id='R1'), dict(id='R2')])]
+        record = dict(folder='trials/lesson-x/abc', cases=cases, report='report.md', outcomes=[
+            run('lesson-x-case', 'baseline', 1, [False, True]), run('lesson-x-case', 'variant', 1, [True, True]),
+            run('lesson-x-case', 'baseline', 2, [False, True]), run('lesson-x-case', 'variant', 2, [None, None]),
+            run('lesson-y-case', 'baseline', 1, [None, None]), run('lesson-y-case', 'variant', 1, [None, None]),
+            run('lesson-y-case', 'baseline', 2, [True, False]), run('lesson-y-case', 'variant', 2, [None, None])])
+        card = trials.summary(record)
+        self.assertEqual(card['verdict'], 'not measured')
+        self.assertEqual(card['headline'], '4 of the 8 runs could not be judged (shown as –), so this trial says nothing for or against '
+                                           'the new wording. What was judged is below.')
+        self.assertEqual(card['own'][0]['score'], 'Checks met with the current wording: 1 of 2 checks in run 1, 1 of 2 checks in run 2. '
+                                                  'With the new wording: 2 of 2 checks in run 1, run 2 not judged.')
+        other = card['others'][0]
+        self.assertEqual((other['outcome'], other['note']), ('not judged', 'too few of its runs were judged to compare the two wordings'))
+        self.assertFalse(trials.clean_pass(record))
+        # Judged in every run, a wording that meets fewer checks is still worse, and the card says where
+        record['outcomes'][3:] = [run('lesson-x-case', 'variant', 2, [True, True]),
+                                  run('lesson-y-case', 'baseline', 1, [True, False]), run('lesson-y-case', 'variant', 1, [False, False]),
+                                  run('lesson-y-case', 'baseline', 2, [True, False]), run('lesson-y-case', 'variant', 2, [False, False])]
+        card = trials.summary(record)
+        self.assertEqual((card['verdict'], card['others'][0]['outcome']), ('not passed', 'worse'))
+        self.assertEqual(card['headline'], 'In the other test "Say what goes in" the new wording did worse than the current one.')
 
     def test_a_run_that_did_not_finish_is_shown_as_not_measured(self):
         self.start(); self.settle(crash=True)

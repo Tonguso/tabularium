@@ -10,7 +10,6 @@ from tabularium.core.agent_runtime import atomic_json
 ACTIVE = ContextVar('primary_route', default=None)
 KINDS = {'openai_subscription': 'ChatGPT subscription',
          'anthropic_subscription': 'Claude subscription',
-         'gemini_subscription': 'Gemini subscription',
          'openai_api': 'OpenAI API (paid)', 'anthropic_api': 'Anthropic API (paid)',
          'gemini_api': 'Gemini API (paid)'}
 
@@ -281,9 +280,6 @@ def run(agent, messages, chat):
                     if kind == 'anthropic_subscription':
                         from tabularium.models.subscription_runtime import run_claude
                         result = run_claude(agent, messages, chat, route['model'])
-                    elif kind == 'gemini_subscription':
-                        from tabularium.models.subscription_runtime import run_gemini
-                        result = run_gemini(agent, messages, chat, route['model'])
                     elif kind == 'anthropic_api':
                         result = agent.run_turn_anthropic(messages, chat)
                     elif kind == 'gemini_api':

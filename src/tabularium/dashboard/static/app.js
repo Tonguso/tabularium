@@ -44,10 +44,10 @@ function waitingItems(d){let out=[];for(let [n,a]of Object.entries(d.agents)){fo
 // A finished trial on an edit's card: the verdict, what a pass is, the task given, and per check what each run did.
 function trialMark(met){return el('td',met===null?'–':met?'✓':'✗','trial-mark '+(met===null?'none':met?'yes':'no'))}
 function trialTable(t,runs){let wrap=el('div',undefined,'tablewrap'),table=el('table',undefined,'trial-table'),top=el('tr'),sub=el('tr');let cur=el('th','Current wording'),neu=el('th','New wording');cur.colSpan=neu.colSpan=runs;top.append(el('th','Check'),cur,neu);sub.append(el('th',''));for(let side=0;side<2;side++)for(let i=1;i<=runs;i++)sub.append(el('th','run '+i,'trial-run'));table.append(top,sub);for(let c of t.checks){let tr=el('tr');tr.append(el('td',c.name),...c.current.map(trialMark),...c.new.map(trialMark));table.append(tr)}wrap.append(table);return wrap}
-function trialPanel(t){let box=el('section',undefined,'trial');box.append(el('p','Trial: '+t.verdict+(t.verdict==='not measured'?' (a run did not finish or could not be graded)':''),'trial-verdict '+(t.verdict==='passed'?'yes':t.verdict==='not passed'?'no':'none')),el('p','A pass: '+t.pass_means,'trial-line'));
-for(let test of t.own){box.append(el('h4',t.others.length?'Its own test':'Test: '+test.name));if(test.task)box.append(el('p','Task given: '+test.task,'trial-line'));box.append(trialTable(test,t.runs))}
-if(t.others.length){box.append(el('h4','Other tests of this skill (must not get worse)'));for(let test of t.others){let d=el('details',undefined,'task-details trial-other'),s=el('summary');s.append(el('b',test.outcome,'trial-outcome '+(test.outcome==='worse'?'no':test.outcome==='better'?'yes':'none')),document.createTextNode(' '+test.name+' — '+test.note));d.append(s);if(test.task)d.append(el('p','Task given: '+test.task,'trial-line'));d.append(trialTable(test,t.runs));box.append(d)}}
-if(t.evidence)box.append(el('p','Run by run, with the files: '+t.evidence,'muted trial-line'));return box}
+function trialPanel(t){let box=el('section',undefined,'trial');box.append(el('p','Trial: '+({passed:'passed','not passed':'did not pass','not measured':'no result'}[t.verdict]||t.verdict),'trial-verdict '+(t.verdict==='passed'?'yes':t.verdict==='not passed'?'no':'none')));if(t.headline)box.append(el('p',t.headline,'trial-line'));box.append(el('p','To pass: '+t.pass_means,'muted trial-line'),el('p','In the tables: ✓ the check was met, ✗ it was missed, – the run could not be judged. Each test was run '+t.runs+' time'+(t.runs===1?'':'s')+' with the skill as it is now (current wording) and '+t.runs+' with the edit in it (new wording).','muted trial-line'));
+for(let test of t.own){box.append(el('h4',t.others.length?'The test written for this edit':'Test: '+test.name));if(test.task)box.append(el('p','The agent was asked: '+test.task,'trial-line'));box.append(trialTable(test,t.runs));if(test.score)box.append(el('p',test.score,'trial-line'))}
+if(t.others.length){box.append(el('h4','The skill\'s other tests (the edit must not make them worse)'));for(let test of t.others){let d=el('details',undefined,'task-details trial-other'),s=el('summary');s.append(el('b',test.outcome,'trial-outcome '+(test.outcome==='worse'?'no':test.outcome==='better'?'yes':'none')),document.createTextNode(' Test of the rule “'+test.name+'”: '+test.note+'.'));d.append(s);if(test.task)d.append(el('p','The agent was asked: '+test.task,'trial-line'));d.append(trialTable(test,t.runs));if(test.score)d.append(el('p',test.score,'trial-line'));box.append(d)}}
+if(t.evidence)box.append(el('p','What every run wrote, with its files: '+t.evidence,'muted trial-line'));return box}
 function waitingCard(w){let c=el('article',undefined,'task task-needs_you'),b=el('div',undefined,'task-content');c.append(el('div',undefined,'task-marker'));let h=el('h3',shortTitle(w.title),'task-title');h.title=w.title||'';b.append(h);let m=el('div',undefined,'task-meta');m.append(el('span',agentName(w.agent),'task-agent'),badge(w.kind));if(w.layer&&w.layer!=='skill')m.append(badge(w.layer));if(w.skill)m.append(badge(w.skill));if(w.badge)m.append(badge(w.badge));m.append(el('small',w.key+' \u00b7 '+age(w.at),'muted'));b.append(m);
 if(w.returned)b.append(el('p',w.returned,'task-question'));
 if(!openWaiting.has(w.id)){b.append(button('Deal with it','waiting-open',{item:w.id},''));c.append(b);return c}
@@ -144,11 +144,10 @@ function renderConversation(d,row){let events=d.events||[],nodes=[];let submit=e
 async function downloadAudit(fmt,params=auditParams()){let p=new URLSearchParams(params);p.delete('offset');p.set('format',fmt);try{let r=await fetch('/api/communications/export?'+p,{cache:'no-store'});if(!r.ok)throw Error('Export unavailable. Narrow filters or check dashboard reload.');let url=URL.createObjectURL(await r.blob()),a=el('a');a.href=url;a.download='inter-agent-audit.'+fmt;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}catch(e){toast(e.message,true)}}
 $('audit-form').onsubmit=e=>{e.preventDefault();auditOffset=0;loadAudit()};$('audit-prev').onclick=()=>{auditOffset=Math.max(0,auditOffset-30);loadAudit()};$('audit-next').onclick=()=>{auditOffset+=30;loadAudit()};$('audit-close').onclick=()=>{$('audit-detail').hidden=true};for(let fmt of ['json','jsonl','txt'])$('audit-'+fmt).onclick=()=>downloadAudit(fmt);
 // Drafts survive status refreshes. Routes apply at the next new turn, not midway through a task.
-const routeKinds={openai_subscription:'ChatGPT subscription',anthropic_subscription:'Claude subscription',gemini_subscription:'Gemini subscription',openai_api:'OpenAI API · paid',anthropic_api:'Anthropic API · paid',gemini_api:'Gemini API · paid'};
+const routeKinds={openai_subscription:'ChatGPT subscription',anthropic_subscription:'Claude subscription',openai_api:'OpenAI API · paid',anthropic_api:'Anthropic API · paid',gemini_api:'Gemini API · paid'};
 const routeModels={
  openai:[['gpt-6.3-astra','GPT 6.3 Astra'],['gpt-6-sol','GPT 6 Sol'],['gpt-6-astra','GPT 6 Astra'],['gpt-6-luna','GPT 6 Luna'],['gpt-5.6-sol','GPT 5.6 Sol']],
- anthropic:[['claude-sonnet-5-5','Claude Sonnet 5.5'],['claude-opus-5-5','Claude Opus 5.5'],['claude-haiku-4-5','Claude Haiku 4.5'],['claude-fable-5-1','Claude Fable 5.1'],['claude-sonnet-5','Claude Sonnet 5']],
- gemini:[['gemini-4-carbon-high','Gemini 4 Carbon (High)'],['gemini-4-carbon-medium','Gemini 4 Carbon (Medium)'],['gemini-4-hydrogen-high','Gemini 4 Hydrogen (High)'],['gemini-4-hydrogen-xhigh','Gemini 4 Hydrogen (XHigh)'],['gemini-4-argon-high','Gemini 4 Argon (High)'],['gemini-3.8-flash-high','Gemini 3.8 Flash (High)'],['gemini-3.8-flash-medium','Gemini 3.8 Flash (Medium)']]
+ anthropic:[['claude-sonnet-5-5','Claude Sonnet 5.5'],['claude-opus-5-5','Claude Opus 5.5'],['claude-haiku-4-5','Claude Haiku 4.5'],['claude-fable-5-1','Claude Fable 5.1'],['claude-sonnet-5','Claude Sonnet 5']]
 };
 // The Gemini API names its models without the CLI's effort suffix (ListModels, 2026-11-15).
 const geminiApiModels=[['gemini-4-carbon','Gemini 4 Carbon'],['gemini-4-argon','Gemini 4 Argon'],['gemini-4-hydrogen','Gemini 4 Hydrogen'],['gemini-3.8-flash','Gemini 3.8 Flash']];
@@ -210,7 +209,7 @@ function appendAllowanceWindows(card,section,refreshing){
  if(!section?.windows?.length)card.append(el('p',refreshing?'Reading allowance…':'Allowance unavailable','muted'));
 }
 function renderSubscriptions(data){
- let oa=el('section',undefined,'panel allowance-card'),cl=el('section',undefined,'panel allowance-card'),gm=el('section',undefined,'panel allowance-card');
+ let oa=el('section',undefined,'panel allowance-card'),cl=el('section',undefined,'panel allowance-card');
  oa.append(el('h2','OpenAI subscription'),el('p','Remaining: not exposed','allowance-value'),el('p',data.openai?.note||'Reading saved connections…','muted'));
  for(let r of data.openai?.agents||[]){let status=r.authorized===null?'Status unavailable':!r.authorized?'Not authorized':r.limit_reported?'Usage limit reported':'Authorized';oa.append(el('p',agentName(r.agent)+': '+status));if(r.limit_reported&&r.retry_at)oa.append(el('small','Agent retry: '+resetTime(r.retry_at)+' — not a provider reset time','muted'))}
  oa.append(usageLink('https://chatgpt.com/settings/usage','Open OpenAI Usage →'));
@@ -221,12 +220,7 @@ function renderSubscriptions(data){
  cl.append(el('p',(clStale?'Last successful reading: ':'Updated ')+age(data.claude?.updated)+(data.refreshing?' · refreshing':''),'muted'));
  if(data.error)cl.append(el('p',data.error,'diagnostic-issue'));
  cl.append(usageLink('https://claude.ai/settings/usage','Open Claude Usage →'));
- gm.append(el('h2','Gemini subscription'));
- let gmStale=data.error||!data.gemini?.updated||Date.now()/1000-data.gemini.updated>600;
- appendAllowanceWindows(gm,data.gemini,data.refreshing);
- gm.append(el('p',(gmStale?'Last successful reading: ':'Updated ')+age(data.gemini?.updated)+(data.refreshing?' · refreshing':''),'muted'));
- gm.append(usageLink('https://one.google.com','Open Google One →'));
- $('subscriptions').replaceChildren(oa,cl,gm);
+ $('subscriptions').replaceChildren(oa,cl);
 }
 $('refresh-subscriptions').onclick=()=>action('/api/subscriptions/refresh',{});
 

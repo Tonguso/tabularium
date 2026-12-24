@@ -339,19 +339,33 @@ def by_case(record):
     mine = {lesson_cases.case_id(key, 'case'), lesson_cases.case_id(key, 'reserved')}
     rows = []
     for case in record.get('cases', []):
-        grades = {arm: [o.get('grade') or {} for o in record.get('outcomes', []) if o['case'] == case['id'] and o['arm'] == arm]
-                  for arm in ('baseline', 'variant')}
+        runs = {arm: [o for o in record.get('outcomes', []) if o['case'] == case['id'] and o['arm'] == arm] for arm in ('baseline', 'variant')}
+        grades = {arm: [o['grade'] for o in runs[arm] if judged(o)] for arm in runs}
+        mean = lambda gs: sum(g.get('quality', 0) for g in gs) / len(gs) if gs else 0.0
         rows.append(dict(id=case['id'], own=case['id'] in mine,
                          new=[bool(g.get('passed')) for g in grades['variant']], old=[bool(g.get('passed')) for g in grades['baseline']],
-                         new_quality=sum(g.get('quality', 0) for g in grades['variant']), old_quality=sum(g.get('quality', 0) for g in grades['baseline'])))
+                         new_quality=mean(grades['variant']), old_quality=mean(grades['baseline']),
+                         unjudged=sum(len(runs[arm]) - len(grades[arm]) for arm in runs)))
     if not any(r['own'] for r in rows):
         for r in rows:
             r['own'] = True
     return rows
 
 
+def judged(outcome):
+    """The run finished and the judge gave a verdict on every check: it says something about the wording."""
+    grade = outcome.get('grade') or {}
+    return outcome.get('status') == 'finished' and bool(grade) and not regression.ungraded([grade])
+
+
 def worse(row):
-    return sum(row['new']) < sum(row['old']) or row['new_quality'] < row['old_quality']
+    """The new wording did worse on this test than the current one, among the runs that were judged. A run the judge
+    gave no verdict on is not a run the wording failed: until 2026-12-23 it counted as a score of zero, and a test
+    judged once in four runs (the current wording, 0.75) was shown to the owner as 'worse' with the new wording."""
+    if not row['new'] or not row['old']:
+        return False
+    rate = lambda met: sum(met) / len(met)
+    return rate(row['new']) < rate(row['old']) or row['new_quality'] < row['old_quality']
 
 
 def unseen_inconclusive(record) -> bool:
@@ -368,7 +382,7 @@ def clean_pass(record):
     """The edit passes its own case in every run, leaves no skill case worse, and causes no unseen replay regression."""
     if record.get('scheduling_error') or not record.get('outcomes'):
         return False
-    if any(r['status'] != 'finished' for r in record['outcomes']):
+    if not measured(record):
         return False
     rows = by_case(record)
     if not all(r['new'] and r['old'] and not worse(r) and (all(r['new']) or not r['own']) for r in rows):
@@ -601,24 +615,58 @@ def summary(record, edit_of=None):
             return out
         checks = [dict(name=words(r.get('description') or r['id'], 160), current=marks('baseline', r['id']), new=marks('variant', r['id']))
                   for r in case.get('requirements', [])]
-        test = dict(id=case['id'], own=row['own'], name=words(case.get('rule'), 110) or case['id'], task=words(case.get('request'), 260), checks=checks)
+        def met(arm):
+            """'3 of 3 checks in run 1, run 2 not judged': what the table shows, in words."""
+            said = []
+            for n, attempt in enumerate(attempts):
+                column = [c[arm][n] for c in checks]
+                said.append(f"run {n + 1} not judged" if None in column or not column else
+                            f"{sum(column)} of {len(column)} checks in run {n + 1}")
+            return ', '.join(said)
+        test = dict(id=case['id'], own=row['own'], name=words(case.get('rule'), 110) or case['id'], task=words(case.get('request'), 260), checks=checks,
+                    score=f"Checks met with the current wording: {met('current')}. With the new wording: {met('new')}.")
         if not row['own']:
-            better = sum(row['new']) > sum(row['old']) or row['new_quality'] > row['old_quality']
-            test['outcome'] = 'worse' if worse(row) else 'better' if better else 'unchanged'
-            passing = lambda runs_met: 'passes' if runs_met and all(runs_met) else 'fails' if not any(runs_met) else 'passes in some runs'
-            test['note'] = (f"{passing(row['old'])} with both wordings" if passing(row['old']) == passing(row['new']) else
-                            f"{passing(row['old'])} with the current wording, {passing(row['new'])} with the new one")
+            better = bool(row['new'] and row['old']) and not worse(row) and (
+                sum(row['new']) / len(row['new']) > sum(row['old']) / len(row['old']) or row['new_quality'] > row['old_quality'])
+            test['outcome'] = ('not judged' if not row['new'] or not row['old'] else
+                               'worse' if worse(row) else 'better' if better else 'same')
+            test['note'] = {'not judged': 'too few of its runs were judged to compare the two wordings',
+                            'worse': 'the new wording met fewer of its checks than the current one',
+                            'better': 'the new wording met more of its checks than the current one',
+                            'same': 'the new wording did as well as the current one'}[test['outcome']]
             origin = next(iter(case.get('lesson_from') or []), '')
             stands = edit_of(origin) if edit_of and origin else ''
-            if stands and not all(row['old']):
-                test['note'] += {'proposed': '; its own edit is not applied yet', 'candidate': '; its own edit is not applied yet',
-                                 'retired': '; its own edit was dropped'}.get(stands, '')
+            if stands and row['old'] and not all(row['old']):
+                test['note'] += {'proposed': '; the edit this test was written for is not applied yet',
+                                 'candidate': '; the edit this test was written for is not applied yet',
+                                 'retired': '; the edit this test was written for was dropped'}.get(stands, '')
         tests.append(test)
     own, others = [t for t in tests if t['own']], [t for t in tests if not t['own']]
     every = f"each of the {len(attempts)} runs" if len(attempts) > 1 else 'the run'
-    return dict(verdict='passed' if clean_pass(record) else 'not passed' if measured(record) else 'not measured',
-                pass_means=(f"with the new wording, {every} meets every check of the edit's own test, and no other test of this skill comes out worse."
-                            if others else f"with the new wording, {every} meets every check of every test, and none scores lower than with the current wording."),
+    verdict = 'passed' if clean_pass(record) else 'not passed' if measured(record) else 'not measured'
+    total, unjudged = len(record['outcomes']), sum(r['unjudged'] for r in rows)
+    if verdict == 'passed':
+        headline = (f"With the new wording, {every} met every check" +
+                    (f" of the edit's own test, and none of the skill's {len(others)} other test{'s' if len(others) > 1 else ''} did worse."
+                     if others else ", and no test scored lower than with the current wording."))
+    elif verdict == 'not measured':
+        headline = (record.get('scheduling_error') and "The trial's runs could not be started, so there is nothing to compare." or
+                    f"{unjudged} of the {total} runs could not be judged (shown as –), so this trial says nothing for or against the new wording. "
+                    "What was judged is below.")
+    else:
+        why = []
+        for test, row in zip(tests, rows):
+            if row['own'] and not all(row['new']):
+                missed = [c['name'] for c in test['checks'] if False in c['new']]
+                why.append("the new wording missed " + ('; '.join(f'"{m}"' for m in missed[:3]) if missed else 'a check') +
+                           (" in its own test" if others else f' in the test "{test["name"]}"'))
+            elif worse(row):
+                why.append(("in its own test " if row['own'] else f'in the other test "{test["name"]}" ') + "the new wording did worse than the current one")
+        headline = (('; '.join(why) or "the new wording did not meet the rule for a pass")[0].upper() +
+                    ('; '.join(why) or "the new wording did not meet the rule for a pass")[1:] + '.')
+    return dict(verdict=verdict, headline=headline,
+                pass_means=(f"with the new wording, {every} must meet every check of the edit's own test, and no other test of this skill may do worse than with the current wording."
+                            if others else f"with the new wording, {every} must meet every check of every test, and none may score lower than with the current wording."),
                 runs=len(attempts), own=own, others=others, evidence=record.get('report', ''))
 
 
