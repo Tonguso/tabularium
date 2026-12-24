@@ -84,7 +84,7 @@ def validate_all_schemas() -> dict:
     errors: list[str] = []
     strict_schemas = [
         ("reply_envelope.SCHEMA", reply_envelope.SCHEMA),
-        ("regression.GRADE_SCHEMA", regression.GRADE_SCHEMA),
+        ("regression.grade_schema", regression.grade_schema(["R1", "R2"])),
         ("correction_eval.JUDGE_SCHEMA", correction_eval.JUDGE_SCHEMA),
         ("replay.PAIRWISE_SCHEMA", replay.PAIRWISE_SCHEMA),
         ("trials.CRITIC_SCHEMA", trials.CRITIC_SCHEMA),

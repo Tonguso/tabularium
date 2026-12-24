@@ -28,14 +28,23 @@ class Evaluation(unittest.TestCase):
         (self.root/'result.json').write_text(json.dumps(values),encoding='utf-8')
 
     def test_subjective_coverage_must_be_exact_and_typed(self):
-        valid=[dict(id='A',met=True,reason='A present'),dict(id='B',met=True,reason='B present')]
-        for rows in (valid[:1], valid+[valid[0]], [valid[0],dict(id='C',met=True,reason='extra')],
-                     [valid[0],dict(id='B',met='true',reason='bad type')], []):
-            result=regression.grade(lambda p,s:json.dumps(dict(items=rows)),subjective(),'Candidate')
+        valid=dict(A=dict(reason='A present',met=True),B=dict(reason='B present',met=True))
+        for rows in (dict(A=valid['A']), dict(valid,C=dict(reason='extra',met=True)),
+                     dict(valid,B=dict(reason='bad type',met='true')), {}):
+            result=regression.grade(lambda p,s:json.dumps(dict(verdicts=rows)),subjective(),'Candidate')
             self.assertFalse(result['passed'])
             self.assertEqual([r['id'] for r in result['items']],['A','B'])
             self.assertTrue(all(r['status']=='unverified' for r in result['items']))
-        self.assertTrue(regression.grade(lambda p,s:json.dumps(dict(items=valid)),subjective(),'Candidate')['passed'])
+        self.assertTrue(regression.grade(lambda p,s:json.dumps(dict(verdicts=valid)),subjective(),'Candidate')['passed'])
+
+    def test_the_answer_asked_of_the_judge_has_one_place_per_requirement(self):
+        # 2026-12-24: asked for a free list, the judge wrote R1 twice (not met, then met) and added an R4 to a case
+        # numbered R1, R2, R3, R5; each grading was thrown away and half a trial's runs stood as not judged.
+        asked=[]
+        regression.grade(lambda p,s:asked.append(s) or '{}',subjective(),'Candidate')
+        verdicts=asked[0]['properties']['verdicts']
+        self.assertEqual((sorted(verdicts['properties']),sorted(verdicts['required']),verdicts['additionalProperties']),(['A','B'],['A','B'],False))
+        self.assertEqual(list(verdicts['properties']['A']['properties']),['reason','met'])          # the reason is written before the verdict
 
     def test_actual_deliverable_passes_without_a_model_judge(self):
         self.deliver()

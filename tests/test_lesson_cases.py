@@ -140,7 +140,7 @@ class LessonCases(unittest.TestCase):
         def answers(prompt, schema):
             seen.append(prompt)
             met = json.loads(prompt)["candidate"] == "ceiling"
-            return json.dumps({"items": [{"id": "tone", "met": met, "reason": "read"}]})
+            return json.dumps({"verdicts": {"tone": {"reason": "read", "met": met}}})
 
         def silent(prompt, schema):
             raise TimeoutError("no answer")
@@ -171,8 +171,8 @@ class LessonCases(unittest.TestCase):
         def judge(prompt, schema):
             calls.append(prompt)
             if len(calls) <= 2 * lesson_cases.RUNS:
-                return '{"items": [{"id": "tone", "met": true, "reason": "the reply uses'      # cut off mid-string
-            return json.dumps({"items": [{"id": "tone", "met": json.loads(prompt)["candidate"] == "ceiling", "reason": "read"}]})
+                return '{"verdicts": {"tone": {"reason": "the reply uses'      # cut off mid-string
+            return json.dumps({"verdicts": {"tone": {"reason": "read", "met": json.loads(prompt)["candidate"] == "ceiling"}}})
         with patch.object(regression, "api_judge", judge):
             lesson_cases.reconcile(self.store, now=1000)
             self.assertEqual(self.read(key)["status"], "calibrating")

@@ -131,7 +131,7 @@ class ResearchBenchmark(unittest.TestCase):
             return ident
         def judge(prompt, schema):
             calls.append(prompt)
-            return json.dumps({'items':[dict(id='decision_usefulness',met=True,reason='Test double: review handoff only')]})
+            return json.dumps({'verdicts':{'decision_usefulness':dict(reason='Test double: review handoff only',met=True)}})
         result = regression.run(self.root,store,1,[case],judge,starter=starter,waiter=lambda s,i:s.get(i)['status'],log=lambda *a:None)
         self.assertEqual(len(calls),1)
         self.assertTrue(result['cases'][0]['attempts'][0]['passed'])
