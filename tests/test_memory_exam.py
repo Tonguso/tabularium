@@ -66,9 +66,34 @@ class Exam(unittest.TestCase):
         record = me.run_exam(NS(), 1, examiner=examiner, ask=lambda q: ("", []), sources=[{"id": 1, "text": "x" * 50, "said_at": "2026-10-09"}])
         self.assertFalse(record["ok"]); self.assertIn("RuntimeError", record["error"])
 
-    def test_nothing_to_examine_passes(self):
+
+    def test_rename_after_original_source_is_visible_even_if_short(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        recall = ConversationRecall(tmp.name)
+        seed(recall, [("user", "Our analytics database library is called eqdpg and runs in two cities.", "2026-12-21 08:53"),
+                      ("user", "eqdpg改名叫eqdquantdb", "2026-12-21 13:03"),
+                      ("assistant", "eqdpg was renamed to fiction.", "2026-12-21 13:04")]
+             + [("user", f"Our database {n} is large.", f"2026-12-21 13:{10+n}") for n in range(8)])
+        picked = me.pick_sources(recall, 1, now=datetime(2026, 12, 22))
+        self.assertEqual([i["id"] for i in picked], [1])
+        self.assertIn("eqdquantdb", str(picked[0]))
+        self.assertNotIn("fiction", str(picked[0]))
+
+    def test_invalid_judgment_is_not_a_wrong_answer(self):
+        def examiner(prompt, schema):
+            if schema == me.QUESTION_SCHEMA:
+                return json.dumps(dict(question="What library?", expected="ABC", skip=False))
+            return "{}"
+        record = me.run_exam(NS(), 1, examiner=examiner, ask=lambda q: ("ABC", []),
+                             sources=[dict(id=4, said_at="2026-12-21", text="ABC")])
+        self.assertFalse(record["ok"])
+        self.assertTrue(record["error"])
+        self.assertEqual(record["wrong"], 0)
+
+    def test_nothing_to_examine_is_not_a_pass(self):
         record = me.run_exam(NS(), 1, examiner=lambda p: "{}", ask=lambda q: ("", []), sources=[])
-        self.assertTrue(record["ok"]); self.assertEqual(me.summary(record), "nothing to examine this week")
+        self.assertFalse(record["ok"]); self.assertEqual(me.summary(record), "nothing to examine this week")
 
 
 if __name__ == "__main__":

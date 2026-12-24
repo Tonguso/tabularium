@@ -1,173 +1,236 @@
-"""Memory consolidation with a check (2026-10-20): clean-ups from the weekly review go through the lesson flow.
+"""A cleanup is an ordered list of exact edits to one version of memory.
 
-The weekly review lists duplicates, expired facts and stale sections. Before this the agent proposed them in chat and,
-on the owner's yes, rewrote memory.md sentence by sentence through `remember old/new`, and nothing measured whether the
-agent still knew what it knew. Now a clean-up is a candidate copy of memory.md that is never live: the agent gathers
-the edits (`propose`), the memory exam runs against the candidate and against the live file on the same questions
-(`trial`), the owner sees both scores with the diff, and only his go applies it (`apply`). A correction the owner just gave
-still lands immediately through `remember old/new`; this path is for tidying, which is where the risk of losing
-something lives. One candidate at a time per agent, in task_state/memory_candidate.{md,json}."""
+Only the owner's parked action can commit that tested proposal. The two exam
+copies are private to the trial and are never a second editable source of truth.
+"""
 import difflib
 import hashlib
 import json
+from copy import copy
 import time
+from functools import wraps
 from pathlib import Path
+
 from tabularium.core import roster
-
 from tabularium.memory import memory_exam
-
-from tabularium.learning import trials
-from tabularium.memory.memory_store import atomic_text, backup
+from tabularium.memory.memory_store import atomic_text, backup, memory_lock
 
 
 def _digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _paths(agent_dir):
-    state = Path(agent_dir) / "task_state"
-    return state / "memory_candidate.md", state / "memory_candidate.json"
+def _meta(root):
+    return Path(root) / "task_state" / "memory_candidate.json"
 
 
-def status(agent_dir):
-    _, meta = _paths(agent_dir)
+def status(root):
     try:
-        return json.loads(meta.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return json.loads(_meta(root).read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
 
 
-def propose(agent_dir, old, new, reason=""):
-    """Add one exact edit to the candidate. `old` must occur once in the candidate text (or in memory.md for the first
-    edit); an empty `new` removes the passage. Returns the running count of edits."""
-    agent_dir = Path(agent_dir)
-    cand, meta = _paths(agent_dir)
-    if not old:
-        raise ValueError("A consolidation edit needs the exact current text (old).")
-    record = status(agent_dir)
+def _save(root, record):
+    atomic_text(_meta(root), json.dumps(record, ensure_ascii=False, indent=1))
+
+
+def _locked(fn):
+    """Share the memory writer's lock for short transactions, never across model calls."""
+    @wraps(fn)
+    def run(root, *args, **kwargs):
+        root = Path(root)
+        return memory_lock(root / "memory.md")(fn)(root, *args, **kwargs)
+    return run
+
+
+def _versions(root, record, rebase=False):
+    original = (Path(root) / "memory.md").read_bytes().decode("utf-8")
+    newline = "\r\n" if "\r\n" in original else "\n"
+
+    def matching_lines(value):
+        return value.replace("\r\n", "\n").replace("\n", newline)
+
+    if record and not rebase and record.get("base") != _digest(original):
+        raise ValueError("memory.md changed after this candidate was made. Use state=rebase and trial again.")
+    text = original
+    for number, edit in enumerate(record.get("edits", []), 1):
+        old = matching_lines(edit["old"])
+        count = text.count(old)
+        if not edit["old"] or count != 1:
+            raise ValueError(f"Edit {number} no longer applies. Its text occurs {count} times.")
+        text = text.replace(old, matching_lines(edit["new"]), 1)
+    return original, text
+
+
+@_locked
+def propose(root, old, new, reason=""):
+    record = status(root)
     if record.get("trial"):
-        raise ValueError(f"The candidate has been trialled; apply it, discard it, or wait for {roster.owner()}'s verdict before adding edits.")
-    live = agent_dir / "memory.md"
-    text = cand.read_text(encoding="utf-8") if cand.exists() else live.read_text(encoding="utf-8-sig")
-    if text.count(old) != 1:
-        raise ValueError(f"old occurs {text.count(old)} times in the candidate; it must occur exactly once.")
-    cand.parent.mkdir(parents=True, exist_ok=True)
-    cand.write_text(text.replace(old, new, 1), encoding="utf-8")
-    # The full edits and the live file's version are kept: apply refuses if memory.md changed since, and rebase
-    # replays these edits on the current file (Codex review 2026-10-20 reproduced a correction lost on apply).
-    base = record.get("base") or _digest(live.read_text(encoding="utf-8-sig"))
-    edits = record.get("edits", []) + [{"old": old, "new": new, "reason": reason[:200], "at": time.time()}]
-    meta.write_text(json.dumps({"edits": edits, "created": record.get("created") or time.time(), "trial": None,
-                                "base": base}, ensure_ascii=False, indent=1), encoding="utf-8")
-    return len(edits)
-
-
-def rebase(agent_dir):
-    """memory.md changed after the candidate was made (a correction landed): replay the edits on the current file.
-    The old trial no longer describes this candidate, so it is cleared and must run again."""
-    agent_dir = Path(agent_dir)
-    cand, meta = _paths(agent_dir)
-    record = status(agent_dir)
-    if not record.get("edits"):
-        raise ValueError("No candidate to rebase.")
-    text = (agent_dir / "memory.md").read_text(encoding="utf-8-sig")
-    for n, e in enumerate(record["edits"], 1):
-        if text.count(e["old"]) != 1:
-            raise ValueError(f"Edit {n} no longer applies to the current memory.md (its text occurs "
-                             f"{text.count(e['old'])} times); discard the candidate and propose again.")
-        text = text.replace(e["old"], e["new"], 1)
-    cand.write_text(text, encoding="utf-8")
-    record.update(base=_digest((agent_dir / "memory.md").read_text(encoding="utf-8-sig")), trial=None)
-    meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+        raise ValueError("Already trialled. Rebase or discard before changing the edits.")
+    if not old.strip() or old == new:
+        raise ValueError("Specify the exact current text and a change.")
+    record.setdefault("edits", []).append(dict(old=old, new=new, reason=reason[:200], at=time.time()))
+    record.setdefault("created", time.time())
+    original, candidate = _versions(root, record, rebase="base" not in record and len(record["edits"]) == 1)
+    if candidate == original:
+        raise ValueError("The edits cancel each other. Discard instead.")
+    record.update(base=_digest(original), trial=None)
+    _save(root, record)
     return len(record["edits"])
 
 
-def diff(agent_dir, limit=4000):
-    agent_dir = Path(agent_dir)
-    cand, _ = _paths(agent_dir)
-    a = (agent_dir / "memory.md").read_text(encoding="utf-8-sig").splitlines()
-    b = cand.read_text(encoding="utf-8").splitlines()
-    out = "\n".join(difflib.unified_diff(a, b, "memory.md", "candidate", lineterm="", n=1))
+@_locked
+def rebase(root):
+    record = status(root)
+    if not record.get("edits"):
+        raise ValueError("No candidate to rebase.")
+    original, _ = _versions(root, record, rebase=True)
+    record.update(base=_digest(original), trial=None)
+    _save(root, record)
+    return len(record["edits"])
+
+
+def _diff(original, candidate):
+    return "\n".join(difflib.unified_diff(original.splitlines(), candidate.splitlines(),
+                                          "memory.md", "candidate", lineterm="", n=1))
+
+
+def diff(root, limit=4000):
+    out = _diff(*_versions(root, status(root)))
     return out[:limit] + ("\n…" if len(out) > limit else "")
 
 
-def trial(runtime, chat, run=memory_exam.run_exam):
-    """The memory exam twice on the same questions: live memory, then the candidate standing in for memory.md
-    through the same per-process override that skill trials use. Records both; the model sees scores, not the key."""
-    agent_dir = Path(runtime.AGENT_DIR)
-    cand, meta = _paths(agent_dir)
-    if not cand.exists():
-        raise ValueError("No candidate: propose at least one edit first.")
-    seed = "memory-candidate-" + str(int(status(agent_dir).get("created") or 0))
-    sources = memory_exam.pick_sources(runtime._recall, chat, seed=seed)
-    import inspect
-    kw = {"mode": "consolidation"} if "mode" in inspect.signature(run).parameters else {}
-    before = run(runtime, chat, sources=sources, **kw)
-    with trials.local_override(agent_dir / "memory.md", cand):
-        after = run(runtime, chat, sources=sources, **kw)
-    record = status(agent_dir)
-    record["trial"] = {"time": time.time(), "before": _score(before), "after": _score(after),
-                       "items": [{"question": x["question"], "before": y["score"], "after": x["score"]}
-                                 for x, y in zip(after["items"], before["items"])]}
-    meta.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
-    return record["trial"]
+@_locked
+def _begin(root):
+    record = status(root)
+    if not record.get("edits"):
+        raise ValueError("No candidate. Propose at least one edit first.")
+    original, candidate = _versions(root, record)
+    # Starting a new comparison invalidates any previous approval, even if this run fails.
+    record.update(trial=None, started=time.time_ns())
+    _save(root, record)
+    return record, original, candidate
+
+
+@_locked
+def _finish(root, record, result):
+    if status(root) != record:
+        raise ValueError("Candidate changed during the trial. Run the trial again.")
+    _versions(root, record)
+    record["trial"] = result
+    _save(root, record)
+    return result
 
 
 def _score(rec):
-    return {"correct": rec["correct"], "partial": rec["partial"], "wrong": rec["wrong"], "error": rec.get("error", "")}
+    return {k: rec[k] for k in ("correct", "partial", "wrong", "error")}
 
 
-def apply(agent_dir):
-    """The owner said yes: the candidate becomes memory.md (old text backed up), the candidate is cleared."""
-    agent_dir = Path(agent_dir)
-    cand, meta = _paths(agent_dir)
-    record = status(agent_dir)
-    if not cand.exists():
-        raise ValueError("No candidate to apply.")
-    if not record.get("trial"):
-        raise ValueError(f"Run the trial first so {roster.owner()} sees the exam before and after.")
-    live = agent_dir / "memory.md"
-    current = live.read_text(encoding="utf-8-sig")
-    if record.get("base") and _digest(current) != record["base"]:
-        raise ValueError("memory.md changed after this candidate was made (a correction may have landed). "
-                         "Use state=rebase to replay the edits on the current file, then trial again.")
-    backup(live, current)
-    atomic_text(live, cand.read_text(encoding="utf-8"))
-    applied = {"applied": time.time(), "edits": len(record.get("edits", [])), "trial": record["trial"]}
-    (agent_dir / "task_state" / "memory_consolidated.json").write_text(json.dumps(applied, ensure_ascii=False, indent=1), encoding="utf-8")
-    discard(agent_dir)
-    return applied
+def trial(runtime, chat):
+    root = Path(runtime.AGENT_DIR)
+    record, original, candidate = _begin(root)
+    result = dict(time=time.time(), items=[], error="", candidate=_digest(candidate))
+    try:
+        sources = memory_exam.pick_sources(runtime._recall, chat, seed=str(record["created"]), edits=record["edits"])
+        prepared = memory_exam.prepare(sources, lambda prompt, schema: memory_exam.examiner_call(runtime, prompt, schema))
+        questions, _ = prepared
+        if not questions:
+            raise ValueError("No questions to compare.")
+        keys = {q["source_id"]: q for q in questions}
+        if len(keys) != len(questions):
+            raise ValueError("Duplicate question ID.")
+        # Tool calls can fan out to other threads. Give each exam its own reader,
+        # so both core context and parallel read_memory calls use the same bytes.
+        for side, text in (("before", original), ("after", candidate)):
+            reader = copy(runtime)
+            reader._exam_memory = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+            reader._turn_notes = {}
+            reader._repeat_calls = {}
+            reader._window_anchor = {}
+            exam = memory_exam.run_exam(reader, chat, prepared=prepared)
+            if exam["error"]:
+                raise ValueError(exam["error"])
+            indexed = {row["source_id"]: row for row in exam["items"]}
+            if (len(exam["items"]) != len(keys) or indexed.keys() != keys.keys()
+                    or any(indexed[i][f] != q[f] for i, q in keys.items() for f in ("question", "expected"))):
+                raise ValueError("Incomplete or mismatched exam.")
+            result[side] = _score(exam)
+            if side == "before":
+                result["items"] = [dict(source_id=i, question=q["question"], before=indexed[i]["score"])
+                                   for i, q in keys.items()]
+            else:
+                for item in result["items"]:
+                    item["after"] = indexed[item["source_id"]]["score"]
+    except Exception as exc:
+        result["error"] = str(exc)[:300] or type(exc).__name__
+    return _finish(root, record, result)
 
 
-def discard(agent_dir):
-    for p in _paths(agent_dir):
-        try:
-            p.unlink()
-        except OSError:
-            pass
+def _scores(trial):
+    def score(row):
+        return f"{row['correct']}/{row['partial']}/{row['wrong']}"
+    return (f"Memory exam on the same questions (correct/partial/wrong), live {score(trial['before'])} "
+            f"→ candidate {score(trial['after'])}.")
 
 
-def summary(agent_dir):
-    """What the agent tells the owner: the edits, and the exam before/after once trialled."""
-    record = status(agent_dir)
+@_locked
+def _review(root, runtime):
+    record = status(root)
+    original, candidate = _versions(root, record)
+    t = record.get("trial") or {}
+    if (not t.get("items") or t.get("error") or t.get("candidate") != _digest(candidate)
+            or not all(t.get(side) and not t[side].get("error") for side in ("before", "after"))):
+        raise ValueError("A complete, nonempty trial of these exact edits is required before approval.")
+    # Bind the owner's action to both versions, the comparison and this proposal, including a re-trial.
+    revision = _digest(json.dumps(record, sort_keys=True, ensure_ascii=False))
+    action = dict(kind="consolidate", state="apply", reason=revision)
+    if not runtime._approved("remember", **action):
+        if runtime._approving:
+            raise ValueError("The reviewed cleanup has changed. Request a fresh approval.")
+        changes = _diff(original, candidate)
+        ask = f"Apply this memory cleanup?\n{_scores(t)}\n\n{changes}"
+        if not changes or len(ask.encode("utf-16-le")) // 2 > 3800:
+            raise ValueError("The full change must fit in the approval message. Propose a smaller edit.")
+        return action, ask
+    live = root / "memory.md"
+    backup(live, original)
+    atomic_text(live, candidate)
+    applied = dict(applied=time.time(), edits=len(record["edits"]), trial=t, revision=revision)
+    atomic_text(_meta(root).with_name("memory_consolidated.json"), json.dumps(applied, ensure_ascii=False, indent=1))
+    discard(root)
+    return None, f"Applied {applied['edits']} edit(s) to memory.md. The old text is backed up."
+
+
+def apply(runtime, chat):
+    action, message = _review(runtime.AGENT_DIR, runtime)
+    return runtime._park(chat, "remember", action, message) if action else message
+
+
+@_locked
+def discard(root):
+    meta = _meta(root)
+    meta.unlink(missing_ok=True)
+    meta.with_suffix(".md").unlink(missing_ok=True)  # legacy materialized copy
+    meta.with_name("memory_trial_requested").unlink(missing_ok=True)
+
+
+def summary(root, include_diff=False):
+    record = status(root)
     if not record:
         return "No memory candidate."
-    lines = [f"Memory candidate: {len(record.get('edits', []))} edit(s)."]
-    for e in record.get("edits", []):
-        lines.append(f"- {e['reason'] or 'edit'}: “{e['old'][:80]}” → “{e['new'][:80] or '(removed)'}”")
-    if record.get("base"):
-        try:
-            if _digest((Path(agent_dir) / "memory.md").read_text(encoding="utf-8-sig")) != record["base"]:
-                lines.append("memory.md has changed since: rebase before trial or apply.")
-        except OSError:
-            pass
+    lines = [f"Memory candidate with {len(record['edits'])} edit(s)."]
+    try:
+        original, candidate = _versions(root, record)
+    except ValueError as exc:
+        return str(exc)
     t = record.get("trial")
-    if t:
-        b, a = t["before"], t["after"]
-        lines.append(f"Memory exam on the same questions: live {b['correct']}/{b['partial']}/{b['wrong']} "
-                     f"(correct/partial/wrong) → candidate {a['correct']}/{a['partial']}/{a['wrong']}."
-                     + (f" Exam error: {a['error'] or b['error']}" if a["error"] or b["error"] else ""))
-        lines.append(f"Awaiting {roster.owner()}'s go to apply.")
+    if not t:
+        lines.append("Run state=trial before requesting approval.")
+    elif t.get("error") or not t.get("candidate"):
+        lines.append("No valid comparison. " + (t.get("error") or "Run a new trial."))
     else:
-        lines.append(f"Not yet trialled: run the trial before showing it to {roster.owner()}.")
+        lines.extend([_scores(t), f"Use state=apply to request {roster.owner()}'s approval."])
+    if include_diff:
+        lines.append(_diff(original, candidate)[:4000])
     return "\n".join(lines)

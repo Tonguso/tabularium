@@ -165,9 +165,13 @@ def memory_path(root):
     return Path(trials.overridden(p) or p)
 
 
-def current_context(root, include_working=True):
-    root=Path(root); p=memory_path(root)
-    text=p.read_text(encoding='utf-8-sig') if p.exists() else ''
+def current_context(root, include_working=True, *, snapshot=None):
+    if snapshot is None:
+        p = memory_path(root)
+        text = p.read_text(encoding='utf-8-sig') if p.exists() else ''
+    else:
+        text = snapshot
+        include_working = False
     prefix=text.split(MARKER)[0] if MARKER in text else text.split('## Detail')[0]
     core=without_state(prefix,policy=True).strip()
     # Sourced facts below the detail marker are otherwise invisible at session start.
@@ -192,11 +196,14 @@ def current_context(root, include_working=True):
     if domain: core+='\n\n## Sourced domain facts\n'+'\n'.join(domain)
     return core + ('\n\n' + WorkingMemory(root).render() if include_working else '')
 
-def read_view(root):
-    root=Path(root); p=memory_path(root)
-    text=p.read_text(encoding='utf-8-sig') if p.exists() else ''
+def read_view(root, *, snapshot=None):
+    if snapshot is None:
+        p = memory_path(root)
+        text = p.read_text(encoding='utf-8-sig') if p.exists() else ''
+    else:
+        text = snapshot
     text=SECTIONS.sub(lambda m: '## Historical policy snapshot: '+m.group(1)+'\nNot current authority; consult POLICY.md and routing.json.\n'+m.group(2) if m.group(1).startswith(POLICY_TITLES) else m.group(0),text)
-    return without_state(text)+'\n'+WorkingMemory(root).render(historical=True)
+    return without_state(text) + ('' if snapshot is not None else '\n' + WorkingMemory(root).render(historical=True))
 
 
 # One tool contract for every agent; callers receive separate dictionaries.
@@ -230,13 +237,13 @@ def _memory_tool_schema():
                     'Use it whenever you find you would do something '
                     'differently next time, in the foreground too. kind=thread keeps working memory: '
                     'name, state (position + next step), done, pinned, owner_asked=true when {owner} '
-                    'asked to track or drop it. old+new corrects one exact existing sentence and '
+                    'asked to track or drop it. old+new alone (omit kind and state) immediately corrects one exact sentence and '
                     'archives the old wording. Read the relevant section first (read_memory) so you do '
                     'not duplicate. Removing whole sections is a maintenance script {owner} runs, not a '
                     'tool. kind=consolidate is for the weekly review clean-ups (merging duplicates, retiring '
                     'stale sections): old+new (new empty removes) accumulate into a candidate copy that is not '
                     'live; state=trial queues the memory exam on live and candidate alike (about two minutes); '
-                    "state=status shows edits and scores; state=apply only after {owner}'s go; state=rebase when memory.md changed "
+                    "state=status shows edits and scores; state=apply asks {owner} to approve that exact change and runs it only on yes; state=rebase when memory.md changed "
                     "since the candidate; state=discard drops it.",
      'input_schema': {'type': 'object',
                       'properties': {'kind': {'type': 'string',

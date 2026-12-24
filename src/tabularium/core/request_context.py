@@ -107,6 +107,9 @@ class RequestContext:
         self._current = {}
         if getattr(self, "_trial", None):
             return window
+        if getattr(self, "_exam_memory", None) is not None:
+            # Task notes, recent conversations and lessons could supply the answer independently.
+            return self._attach_core(window, chat_id, attach, "", "")
         window = self._pin_contract(window[:2]) + window[2:]
         if attach:
             window = self._attach_turn_notes(window, chat_id)
@@ -152,6 +155,9 @@ class RequestContext:
                     content = content + "\n\n" + live if isinstance(content, str) else list(content or []) + [{"type": "text", "text": live}]
                     window = window[:i] + [{**window[i], "content": content}] + window[i+1:]
                     break
+        return self._attach_core(window, chat_id, attach, live, evidence)
+
+    def _attach_core(self, window, chat_id, attach, live, evidence):
         core = self._load_core_memory()
         self._context_sizes.update(core_chars=len(core), live_state_chars=len(live),
                                    turn_notes_chars=len(self._turn_notes.get(chat_id, ("", ""))[1]))

@@ -21,29 +21,17 @@ class MemoryLostUpdate(unittest.TestCase):
         (self.root / "task_state").mkdir()
         (self.root / "memory.md").write_text("# Core\n- tea\n- tea, a lot\n", encoding="utf-8")
 
-    def trialled(self):
-        meta = self.root / "task_state" / "memory_candidate.json"
-        record = json.loads(meta.read_text(encoding="utf-8"))
-        record["trial"] = {"before": {"correct": 1, "partial": 0, "wrong": 0, "error": ""},
-                           "after": {"correct": 1, "partial": 0, "wrong": 0, "error": ""}, "items": []}
-        meta.write_text(json.dumps(record), encoding="utf-8")
-
     def test_a_correction_after_the_candidate_is_not_lost(self):
-        mc.propose(self.root, "- tea, a lot\n", "")                     # 1. the tidy-up candidate
+        mc.propose(self.root, "- tea, a lot\n", "")
         live = self.root / "memory.md"
-        live.write_text(live.read_text(encoding="utf-8") + "- Rent is due on the 3rd, not the 1st\n", encoding="utf-8")   # 2.
-        self.trialled()
-        with self.assertRaisesRegex(ValueError, "changed after this candidate"):
-            mc.apply(self.root)                                         # 3. refused, not applied over it
+        live.write_text(live.read_text(encoding="utf-8") + "- Rent is due on the 3rd, not the 1st\n", encoding="utf-8")
+        self.assertRaisesRegex(ValueError, "changed after this candidate", mc.diff, self.root)
         self.assertIn("rebase", mc.summary(self.root))
-        self.assertEqual(mc.rebase(self.root), 1)                       # the edit replayed on the current file
-        with self.assertRaisesRegex(ValueError, "trial"):
-            mc.apply(self.root)                                         # the old trial no longer applies
-        self.trialled()
-        mc.apply(self.root)
-        text = live.read_text(encoding="utf-8")
-        self.assertIn("Rent is due on the 3rd", text)                   # 4. the correction survives
-        self.assertNotIn("tea, a lot", text)
+        self.assertEqual(mc.rebase(self.root), 1)
+        self.assertIsNone(mc.status(self.root)["trial"])
+        self.assertIn("Rent is due on the 3rd", mc.diff(self.root))
+        self.assertIn("-- tea, a lot", mc.diff(self.root))
+        self.assertIn("tea, a lot", live.read_text(encoding="utf-8"))
 
     def test_rebase_stops_when_an_edit_no_longer_fits(self):
         mc.propose(self.root, "- tea, a lot\n", "")

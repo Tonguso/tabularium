@@ -371,7 +371,25 @@ def worse(row):
     if not row['new'] or not row['old']:
         return False
     rate = lambda met: sum(met) / len(met)
-    return rate(row['new']) < rate(row['old']) or row['new_quality'] < row['old_quality']
+    allowed = spare(len(row['new'])) / len(row['new']) + 1e-9
+    return rate(row['old']) - rate(row['new']) > allowed or row['old_quality'] - row['new_quality'] > allowed
+
+
+def spare(runs):
+    """How many of a wording's runs on one test may fall short without the trial reading it as the wording's doing:
+    one from five runs up, none below. The same wording, run five times on a test nothing had changed for, met
+    every check in three runs and fell short in two (2026-12-24); the rule written for two runs (every run, and
+    never behind by anything) failed an edit for one such run, and at five runs would fail one that turns no
+    success into four."""
+    return 1 if runs >= RUNS else 0
+
+
+def own_met(row):
+    """The edit did what it was written for on its own test: every judged run met every check, or all but the
+    spare one did and that is more runs than the current wording managed."""
+    new, old = row['new'], row['old']
+    short = len(new) - sum(new)
+    return bool(new) and (short == 0 or (short <= spare(len(new)) and bool(old) and sum(new) / len(new) > sum(old) / len(old)))
 
 
 def unseen_inconclusive(record) -> bool:
@@ -385,13 +403,13 @@ def unseen_inconclusive(record) -> bool:
 
 
 def clean_pass(record):
-    """The edit passes its own case in every run, leaves no skill case worse, and causes no unseen replay regression."""
+    """The edit does what it was written for on its own case (own_met), leaves no skill case worse, and causes no unseen replay regression."""
     if record.get('scheduling_error') or not record.get('outcomes'):
         return False
     if not measured(record):
         return False
     rows = by_case(record)
-    if not all(r['new'] and r['old'] and not worse(r) and (all(r['new']) or not r['own']) for r in rows):
+    if not all(r['new'] and r['old'] and not worse(r) and (own_met(r) or not r['own']) for r in rows):
         return False
     unseen = record.get('unseen_replay')
     if isinstance(unseen, dict):
@@ -640,6 +658,8 @@ def summary(record, edit_of=None):
                             'worse': 'the new wording met fewer of its checks than the current one',
                             'better': 'the new wording met more of its checks than the current one',
                             'same': 'the new wording did as well as the current one'}[test['outcome']]
+            if test['outcome'] == 'same' and (sum(row['new']) / len(row['new']) < sum(row['old']) / len(row['old']) or row['new_quality'] < row['old_quality']):
+                test['note'] = 'the new wording fell short in one run more than the current one, which is within what the same wording does from run to run'
             origin = next(iter(case.get('lesson_from') or []), '')
             stands = edit_of(origin) if edit_of and origin else ''
             if stands and row['old'] and not all(row['old']):
@@ -649,10 +669,17 @@ def summary(record, edit_of=None):
         tests.append(test)
     own, others = [t for t in tests if t['own']], [t for t in tests if not t['own']]
     every = f"each of the {len(attempts)} runs" if len(attempts) > 1 else 'the run'
+    loose = spare(len(attempts))
+    needed = (f"at least {len(attempts) - loose} of the {len(attempts)} runs must meet every check of {{where}} (and more runs than with the current wording, if one falls short)"
+              if loose else f"{every} must meet every check of {{where}}")
+    behind = "fall more than one run behind the current wording" if loose else None
+    own_rows = [r for r in rows if r['own']]
+    all_met = all(all(r['new']) for r in own_rows)
+    did = every if all_met else f"{sum(sum(r['new']) for r in own_rows)} of the {sum(len(r['new']) for r in own_rows)} runs"
     verdict = 'passed' if clean_pass(record) else 'not passed' if measured(record) else 'not measured'
     total, unjudged = len(record['outcomes']), sum(r['unjudged'] for r in rows)
     if verdict == 'passed':
-        headline = (f"With the new wording, {every} met every check" +
+        headline = (f"With the new wording, {did} met every check" +
                     (f" of the edit's own test, and none of the skill's {len(others)} other test{'s' if len(others) > 1 else ''} did worse."
                      if others else ", and no test scored lower than with the current wording."))
     elif verdict == 'not measured':
@@ -662,7 +689,7 @@ def summary(record, edit_of=None):
     else:
         why = []
         for test, row in zip(tests, rows):
-            if row['own'] and not all(row['new']):
+            if row['own'] and not own_met(row):
                 missed = [c['name'] for c in test['checks'] if False in c['new']]
                 why.append("the new wording missed " + ('; '.join(f'"{m}"' for m in missed[:3]) if missed else 'a check') +
                            (" in its own test" if others else f' in the test "{test["name"]}"'))
@@ -671,8 +698,8 @@ def summary(record, edit_of=None):
         headline = (('; '.join(why) or "the new wording did not meet the rule for a pass")[0].upper() +
                     ('; '.join(why) or "the new wording did not meet the rule for a pass")[1:] + '.')
     return dict(verdict=verdict, headline=headline,
-                pass_means=(f"with the new wording, {every} must meet every check of the edit's own test, and no other test of this skill may do worse than with the current wording."
-                            if others else f"with the new wording, {every} must meet every check of every test, and none may score lower than with the current wording."),
+                pass_means=(f"with the new wording, {needed.format(where="the edit's own test")}, and no other test of this skill may {behind or 'do worse than with the current wording'}."
+                            if others else f"with the new wording, {needed.format(where='every test')}, and none may {behind or 'score lower than with the current wording'}."),
                 runs=len(attempts), own=own, others=others, evidence=record.get('report', ''))
 
 

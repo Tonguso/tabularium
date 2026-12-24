@@ -36,7 +36,7 @@ class MemoryChecks:
                 f"{len(result['stale_active'])} ACTIVE sections without a recent date, {len(result.get('changed_facts', []))} "
                 f"sourced facts his later messages changed). When convenient, read it and propose "
                 f"the edits to {roster.owner()} in one short message; change nothing until he agrees. Clean-ups go through "
-                "remember(kind=consolidate): gather the edits, state=trial, show him the exam before/after, apply on his go.]")
+                "remember(kind=consolidate): gather the edits, state=trial, show him the exam before/after, state=apply sends him the exact change for approval.]")
 
     def run_memory_trial(self):
         """The memory exam on the live memory and on the consolidation candidate, same questions (2026-10-20)."""
@@ -45,7 +45,7 @@ class MemoryChecks:
         self.ensure_initialised(OWNER_CHAT_ID)
         with self.get_chat_lock(OWNER_CHAT_ID):
             t = memory_consolidation.trial(self, OWNER_CHAT_ID)
-        print(f"[memory_trial] live {t['before']} -> candidate {t['after']}")
+        print("[memory_trial]", memory_consolidation.summary(self.AGENT_DIR))
         return t
 
     def run_correction_eval(self):
@@ -82,5 +82,6 @@ class MemoryChecks:
         with self.get_chat_lock(OWNER_CHAT_ID):
             record = memory_exam.run_exam(self, OWNER_CHAT_ID)
         memory_exam.save(self.AGENT_DIR, record)
-        print(f"[memory_exam] {'passed' if record['ok'] else 'FAILED'}: {memory_exam.summary(record)} ({record['seconds']}s)")
+        verdict = "passed" if record["ok"] else "no result" if record["error"] or not record["items"] else "FAILED"
+        print(f"[memory_exam] {verdict}: {memory_exam.summary(record)} ({record['seconds']}s)")
         return record

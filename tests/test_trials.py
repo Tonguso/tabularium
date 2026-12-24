@@ -292,15 +292,55 @@ class Trials(unittest.TestCase):
         self.assertEqual(trial['verdict'], 'not measured')
         self.assertIn(None, [m for t in trial['own'] for c in t['checks'] for m in c['current'] + c['new']])
 
-    def own_and_another(self, wrote):
-        """A trial on the edit's own case and on another lesson's case of the same skill."""
+    def own_and_another(self, wrote, repetitions=2):
+        """A trial on the edit's own case and on another lesson's case of the same skill. `wrote` may take the
+        run's number (0, 1, ...) as a third argument."""
         own = f'{self.key}-case'
         self.corpus += [dict(id=own, version=1, request='Save result.txt containing C.', oracle=dict(basis='C', reviewed_by='test author'),
                              requirements=[dict(id='value', check=dict(kind='text', path='result.txt', expected='C'))])]
-        self.spec = dict(development_cases=[own, 'dev'], heldout_cases=[], repetitions=2, max_steps=12)
-        self.start(); self.settle(wrote=lambda run: wrote(run['case'] == own, run['arm'] == 'variant'))
+        self.spec = dict(development_cases=[own, 'dev'], heldout_cases=[], repetitions=repetitions, max_steps=12)
+        self.start()
+        seen = {}
+        def text(run):
+            n = seen[run['case'], run['arm']] = seen.get((run['case'], run['arm']), -1) + 1
+            return wrote(run['case'] == own, run['arm'] == 'variant', *([n] if repetitions != 2 else []))
+        self.settle(wrote=text)
         trials.reconcile(self.store, lambda *a: True)
         return self.record()
+
+    def test_at_five_runs_one_run_short_is_not_the_wording_s_doing(self):
+        """2026-12-24, the owner: [quote removed]. The same wording, run five times on a test nothing
+        had changed for, met every check three times and fell short twice. The rule written for two runs asked for
+        every run and failed an edit for any shortfall on another test."""
+        own_short = lambda own, new, n: ('C' if new and n else 'WRONG') if own else 'A'       # own test: new 4 of 5, current 0 of 5
+        record = self.own_and_another(own_short, repetitions=5)
+        self.assertTrue(trials.clean_pass(record))
+        card = trials.summary(record)
+        self.assertEqual(card['headline'], "With the new wording, 4 of the 5 runs met every check of the edit's own test, and none of the skill's 1 other test did worse.")
+        self.assertEqual(card['pass_means'], "with the new wording, at least 4 of the 5 runs must meet every check of the edit's own test (and more runs than with the current "
+                                             "wording, if one falls short), and no other test of this skill may fall more than one run behind the current wording.")
+
+    def test_at_five_runs_another_test_one_run_behind_does_not_fail_the_edit_and_two_do(self):
+        behind = lambda by: lambda own, new, n: ('C' if new else 'WRONG') if own else ('WRONG' if new and n < by else 'A')
+        record = self.own_and_another(behind(1), repetitions=5)
+        self.assertTrue(trials.clean_pass(record))
+        other = trials.summary(record)['others'][0]
+        self.assertEqual((other['outcome'], other['note']), ('same', 'the new wording fell short in one run more than the current one, which is within what the same wording does from run to run'))
+
+    def test_at_five_runs_two_runs_behind_on_another_test_fails_the_edit(self):
+        record = self.own_and_another(lambda own, new, n: ('C' if new else 'WRONG') if own else ('WRONG' if new and n < 2 else 'A'), repetitions=5)
+        self.assertFalse(trials.clean_pass(record))
+        self.assertEqual(trials.summary(record)['others'][0]['outcome'], 'worse')
+
+    def test_at_five_runs_four_of_five_is_not_a_pass_when_the_current_wording_does_as_well(self):
+        record = self.own_and_another(lambda own, new, n: ('C' if n else 'WRONG') if own else 'A', repetitions=5)      # both wordings 4 of 5
+        self.assertFalse(trials.clean_pass(record))
+        self.assertEqual(trials.summary(record)['verdict'], 'not passed')
+
+    def test_below_five_runs_every_run_still_has_to_meet_every_check(self):
+        record = self.own_and_another(lambda own, new, n: ('C' if new and n else 'WRONG') if own else 'A', repetitions=4)   # new 3 of 4
+        self.assertFalse(trials.clean_pass(record))
+        self.assertIn("each of the 4 runs must meet every check of the edit's own test, and no other test of this skill may do worse", trials.summary(record)['pass_means'])
 
     def test_an_edit_is_not_failed_for_a_test_the_current_skill_already_fails(self):
         """2026-12-08: a trial runs every approved case of the skill, and an edit had to pass them all. Two of three

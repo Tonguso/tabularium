@@ -12,10 +12,12 @@ from tabularium.memory.memory_store import append_unique, reconcile, record_fact
 class MemoryTools:
     """Part of AgentRuntime (tabularium.core.engine): methods and constants moved here unchanged on 2026-11-23."""
 
+    _exam_memory = None  # Only an isolated comparison reader has a frozen version.
+
     def tool_read_memory(self, section: str = "", query: str = "", offset: int = 0,
                          limit: int = 12000) -> str:
         try:
-            text = read_view(self.AGENT_DIR)
+            text = read_view(self.AGENT_DIR, snapshot=self._exam_memory)
             headings = list(re.finditer(r"^(#{1,6}) (.+)$", text, re.M))
             section, query = section.strip(), query.strip()
             if not section and not query:
@@ -167,35 +169,40 @@ class MemoryTools:
                 return Failed(str(exc))
             return (f"Lesson registered for {roster.owner()}'s go as " + shown["key"] + ". It reaches him on the dashboard and in the "
                     "weekly message, so send it only if he asks. Nothing changes until he approves it.\n" + shown["show_owner"])
-        if old or new:
-            if not (old and new):
-                return "A correction needs both old (exact, occurring once) and new."
-            return reconcile(self.MEMORY_FILE, old, new, reason or "Corrected through remember")
-        if kind == "thread":
-            return self.tool_work_thread(name, state, done, pinned, owner_asked)
         if kind == "consolidate":
             from tabularium.memory import memory_consolidation as mc
             try:
-                if old:
+                if old or new:
+                    if state or not old:
+                        return Failed("Use old and new to propose a cleanup, or state alone to manage it.")
                     n = mc.propose(self.AGENT_DIR, old, new, reason)
-                    return f"Edit {n} added to the memory candidate (not live). Add more, or state=trial to run the exam."
+                    return f"Edit {n} added to the candidate only. Use state=trial to compare both versions."
                 if state == "trial":
                     if not mc.status(self.AGENT_DIR):
-                        return Failed("No candidate: propose at least one edit first.")
+                        return Failed("No candidate. Propose at least one edit first.")
                     (self.AGENT_DIR / "task_state" / "memory_trial_requested").touch()
-                    return ("Trial queued: within a minute the memory exam runs on the live memory and on the candidate "
-                            f"(about two minutes). Then state=status shows both scores; show {roster.owner()} the scores and the edits.")
+                    return "Trial queued. Use state=status for results, then state=apply to request approval."
                 if state == "apply":
-                    done = mc.apply(self.AGENT_DIR)
-                    return f"Applied {done['edits']} edit(s) to memory.md; the old text is backed up."
+                    if self.BACKGROUND_TASK_ID:
+                        return Failed("The foreground agent must request approval for this cleanup.")
+                    return mc.apply(self, chat_id)
                 if state == "discard":
-                    mc.discard(self.AGENT_DIR); return "Memory candidate discarded."
+                    mc.discard(self.AGENT_DIR)
+                    return "Memory candidate discarded."
                 if state == "rebase":
                     n = mc.rebase(self.AGENT_DIR)
-                    return f"Replayed {n} edit(s) on the current memory.md. Run state=trial again before showing {roster.owner()}."
-                return mc.summary(self.AGENT_DIR) + ("\n\n" + mc.diff(self.AGENT_DIR) if mc.status(self.AGENT_DIR) else "")
-            except ValueError as exc:
+                    return f"Replayed {n} edit(s) on the current memory.md. Run state=trial again."
+                if state not in ("", "status"):
+                    return Failed("Unknown cleanup action.")
+                return mc.summary(self.AGENT_DIR, include_diff=True)
+            except (ValueError, OSError) as exc:
                 return Failed(str(exc))
+        if old or new:
+            if kind or state or not (old and new):
+                return Failed("An immediate correction needs both old and new, without kind or state. Use kind=consolidate for cleanup.")
+            return reconcile(self.MEMORY_FILE, old, new, reason or "Corrected through remember")
+        if kind == "thread":
+            return self.tool_work_thread(name, state, done, pinned, owner_asked)
         if kind == "note":
             if not content.strip():
                 return "A note needs content."
@@ -214,4 +221,4 @@ class MemoryTools:
         return WorkingMemory(self.AGENT_DIR).thread(name, state, done, pinned, owner_asked)
 
     def _load_core_memory(self) -> str:
-        return current_context(self.AGENT_DIR, include_working=not self.BACKGROUND_TASK_ID)
+        return current_context(self.AGENT_DIR, include_working=not self.BACKGROUND_TASK_ID, snapshot=self._exam_memory)

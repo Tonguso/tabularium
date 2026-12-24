@@ -98,6 +98,45 @@ class LiveEvidence(unittest.TestCase):
         self.save()
         self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in roster.agents()))
 
+    def test_live_background_worker_marks_idle_foreground_agent_as_working(self):
+        from tabularium.records.background_runtime import TaskStore
+        from tabularium.records.worker_lease import WorkerLease
+        librarian = roster.by_role('librarian').name
+        work = [{'item': 'Read paper', 'check': 'result saved', 'critical': True}]
+        store = TaskStore(self.root/librarian, roster.role(librarian))
+        t1 = store.start(1, 'First delegated research job', completion_items=work)['id']
+        t2 = store.start(1, 'Second delegated research job', completion_items=work)['id']
+        store.move(t1, 'claim', 'starting'); store.move(t1, 'run', 'running')
+        store.move(t2, 'claim', 'starting'); store.move(t2, 'run', 'running')
+
+        # Without a live OS worker lease, a database row alone does not falsely claim 'working'.
+        self.assertEqual(self.view()[librarian]['status'], 'ready')
+        self.assertEqual(self.view()[librarian]['phase'], 'idle')
+
+        lease1 = WorkerLease(store.directory(t1)/'worker.lock')
+        lease2 = WorkerLease(store.directory(t2)/'worker.lock')
+        self.addCleanup(lease2.close)
+        self.addCleanup(lease1.close)
+        self.assertTrue(lease1.acquire())
+        atomic_json(store.directory(t1)/'task_state/health.json', {'phase': 'tool:execute_command', 'last_progress': self.now+2.0})
+        view1 = self.view()[librarian]
+        self.assertEqual(view1['status'], 'working')
+        self.assertEqual(view1['phase'], 'worker: tool:execute_command')
+        self.assertEqual(view1['last_progress'], self.now+2.0)
+
+        self.assertTrue(lease2.acquire())
+        atomic_json(store.directory(t2)/'task_state/health.json', {'phase': 'model', 'last_progress': self.now+4.0})
+        view2 = self.view()[librarian]
+        self.assertEqual(view2['status'], 'working')
+        self.assertEqual(view2['phase'], '2 workers: tool:execute_command, model')
+        self.assertEqual(view2['last_progress'], self.now+4.0)
+
+        # Releasing the worker leases returns the idle-foreground agent to 'ready'.
+        lease2.close()
+        lease1.close()
+        self.assertEqual(self.view()[librarian]['status'], 'ready')
+        self.assertEqual(self.view()[librarian]['phase'], 'idle')
+
     def test_ready_requires_fresh_owned_health_and_live_supervisor(self):
         self.assertTrue(all(a['status'] == 'ready' for n,a in self.view().items() if n in roster.agents()))
         for name in roster.agents():

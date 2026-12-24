@@ -172,6 +172,43 @@ def matching_health(instance, pid, started, health):
                 and (pid is None or health['pid'] == pid) and health.get('last_progress', 0) >= started)
 
 
+def active_worker_activity(agent_dir):
+    """(phase, last_progress) across an agent's live background workers (tasks in lifecycle.WORKING holding a live OS
+    worker.lock), or (None, None) when no worker holds a lease."""
+    from contextlib import closing
+    import sqlite3
+    from tabularium.records import lifecycle
+    from tabularium.records.worker_lease import busy
+    bg = Path(agent_dir) / 'task_state/background'
+    db_path = bg / 'jobs.sqlite3'
+    if not db_path.is_file():
+        return None, None
+    placeholders = ','.join('?' for _ in lifecycle.WORKING)
+    try:
+        with closing(sqlite3.connect('file:' + db_path.as_posix() + '?mode=ro', uri=True, timeout=1)) as db:
+            rows = db.execute(f'SELECT id, status FROM tasks WHERE status IN ({placeholders}) ORDER BY id',
+                              lifecycle.WORKING).fetchall()
+    except sqlite3.Error:
+        return None, None
+    phases, latest = [], None
+    for ident, status in rows:
+        if status == 'queued':
+            continue
+        folder = bg / str(ident)
+        if not busy(folder / 'worker.lock'):
+            continue
+        wh = read_json(folder / 'task_state/health.json')
+        w_phase = wh.get('phase')
+        phases.append(w_phase if w_phase and w_phase != 'idle' else status)
+        wp = wh.get('last_progress')
+        if isinstance(wp, (int, float)) and (latest is None or wp > latest):
+            latest = wp
+    if not phases:
+        return None, None
+    summary = f'worker: {phases[0]}' if len(phases) == 1 else f'{len(phases)} workers: ' + ', '.join(phases[:3])
+    return summary, latest
+
+
 def live_status(root=None, now=None):
     """One evidence-based view for the CLI, dashboard and agent operations tool."""
     root, now = Path(root or ROOT), time.time() if now is None else now
@@ -195,6 +232,12 @@ def live_status(root=None, now=None):
         polling = bool(healthy and transport.get('pid') == health['pid'] and transport.get('poll_ok')
                        and now-transport.get('time', 0) < 90)
         phase = health.get('phase', 'unknown') if healthy else 'unknown'
+        worker_phase, worker_progress = active_worker_activity(root/name) if healthy and name != 'dashboard' else (None, None)
+        if healthy and phase == 'idle' and worker_phase:
+            phase = worker_phase
+        last_progress = health.get('last_progress') if matched else None
+        if worker_progress is not None and (last_progress is None or worker_progress > last_progress):
+            last_progress = worker_progress
         lifecycle = 'unknown' if not fresh or observed is None else ('stopped' if not running else 'starting')
         if healthy and name == 'dashboard':
             lifecycle = 'ready'
@@ -208,7 +251,7 @@ def live_status(root=None, now=None):
             lifecycle = 'backoff'
         result[name] = dict(status=lifecycle, phase=phase, pid=health.get('pid') if healthy else None,
                             running=running, health_fresh=healthy, polling_fresh=polling,
-                            last_progress=health.get('last_progress') if matched else None,
+                            last_progress=last_progress,
                             restart_pending=draining, starts=record.get('starts'),
                             instance=record.get('instance'), release=health.get('release') if healthy else None)
     return {'running': fresh, 'updated': state.get('updated'), 'agents': result,

@@ -329,7 +329,6 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         self.SAVE_CONFIRM_FILE = self.AGENT_DIR / "save_complete.flag"
         self.NIGHTLY_SAVE_PROMPT = cfg.nightly_save_prompt
 
-        self._execute_tool_impl = self._inbox.tool(self._execute_tool_impl)      # every tool call leaves an action record
         self.register_handlers()
 
         # Current authority comes from one maintained policy, never historical memory copies.
@@ -685,7 +684,8 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         # No budget line on every tool result: run_turn already delivers the notice once per turn, and the
         # per-result copy only added ~300 characters per call and hid identical failures from the guard.
         from tabularium.records import worktree
-        return self._execute_tool_impl(name, worktree.remap_inputs(inputs), chat_id)
+        # Bind to the active reader and inbox. Rehearsals have their own action store.
+        return self._inbox.tool(self._execute_tool_impl)(name, worktree.remap_inputs(inputs), chat_id)
 
     def _coordinator_solo_search_refusal(self, task_id: int):
         """Enforce multi-agent delegation in code when the coordinator runs >6 solo web/browser calls without the librarian."""

@@ -439,6 +439,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         last_sig = None
         end_at = time.monotonic() + 25.0
+        from tabularium.ops.supervisor import active_worker_activity as _worker_pulse
+        def _db_mtime(p):
+            best = p.stat().st_mtime_ns if p.exists() else 0
+            wal = p.with_name(p.name + '-wal')
+            if wal.exists():
+                best = max(best, wal.stat().st_mtime_ns)
+            return best
         while time.monotonic() < end_at:
             if (ROOT / 'dashboard/task_state/drain').exists():
                 break
@@ -446,12 +453,14 @@ class Handler(BaseHTTPRequestHandler):
             for name in roster.agents():
                 base = ROOT / name / 'task_state'
                 h = read_json(base / 'health.json')
-                out_m = (base / 'outbox.sqlite3').stat().st_mtime_ns if (base / 'outbox.sqlite3').exists() else 0
-                in_m = (base / 'inbox.sqlite3').stat().st_mtime_ns if (base / 'inbox.sqlite3').exists() else 0
-                jobs_m = (base / 'background/jobs.sqlite3').stat().st_mtime_ns if (base / 'background/jobs.sqlite3').exists() else 0
+                w_phase, w_prog = _worker_pulse(ROOT / name)
+                out_m = _db_mtime(base / 'outbox.sqlite3')
+                in_m = _db_mtime(base / 'inbox.sqlite3')
+                jobs_m = _db_mtime(base / 'background/jobs.sqlite3')
+                fg_phase = h.get('phase', 'idle')
                 pulse[name] = {
-                    'phase': h.get('phase', 'idle'),
-                    'last_progress': h.get('last_progress', 0),
+                    'phase': w_phase if fg_phase == 'idle' and w_phase else fg_phase,
+                    'last_progress': max(h.get('last_progress', 0) or 0, w_prog or 0),
                     'out_m': out_m, 'in_m': in_m, 'jobs_m': jobs_m,
                 }
             sig = json.dumps(pulse, sort_keys=True)
