@@ -276,6 +276,14 @@ class Trials(unittest.TestCase):
         self.assertEqual((card['verdict'], card['others'][0]['outcome']), ('not passed', 'worse'))
         self.assertEqual(card['headline'], 'In the other test "Say what goes in" the new wording did worse than the current one.')
 
+    def test_a_trial_that_names_no_number_runs_each_wording_five_times(self):
+        """2026-12-24, the owner, after two runs said [quote removed] and five said "passed" on the same edit:
+        "Make five runs the default for trials"."""
+        del self.spec['repetitions']
+        started = self.start()
+        self.assertEqual(len(started['tasks']), len(self.spec['development_cases'] + self.spec['heldout_cases']) * 2 * 5)
+        self.assertEqual(self.record()['repetitions'], 5)
+
     def test_a_run_that_did_not_finish_is_shown_as_not_measured(self):
         self.start(); self.settle(crash=True)
         self.store.retry_interrupted()

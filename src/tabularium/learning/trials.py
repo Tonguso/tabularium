@@ -74,6 +74,12 @@ def case_identity(case):
     return regression.fingerprint([{k: case.get(k) for k in ("request", "context")}])
 
 
+RUNS = 5          # per wording, per test, unless the trial names another number (1 to 5)
+# Until 2026-12-24 it was 2. On one edit a trial of 2 came out "did not pass" for a single weak run on another test;
+# the same trial at 5 passed, with the current wording the one that slipped twice. Two runs cannot tell a wording's
+# effect from the variation between runs.
+
+
 def start(agent_root, chat, key, spec, store):
     root = Path(agent_root).resolve()
     lesson = learning.read(root, chat, key)
@@ -94,7 +100,7 @@ def start(agent_root, chat, key, spec, store):
     ids = development + heldout
     if not development or len(set(ids)) != len(ids):
         raise ValueError("Benchmark cases must be nonempty, distinct and disjoint.")
-    repetitions, steps = spec.get("repetitions", 2), spec.get("max_steps", 12)
+    repetitions, steps = spec.get("repetitions", RUNS), spec.get("max_steps", 12)
     if type(repetitions) is not int or not 1 <= repetitions <= 5 or type(steps) is not int or not 1 <= steps <= 60:
         raise ValueError("Use 1–5 repetitions and 1–60 steps per run.")
     available = {c["id"]: c for c in regression.load_cases(root)}
