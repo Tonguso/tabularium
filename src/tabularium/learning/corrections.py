@@ -47,7 +47,7 @@ the lesson register when he chooses. He does not have to explain the error; work
       first (`read_file` or `Select-String` on `src/tabularium/`), quote an exact `anchor` snippet from the Python file, write
       `spec_markdown` (concise design fix + `'persisted formats touched: none'` or additive backward-compatible note) and `test_code`
       (a `unittest` module that FAILS on current code and passes once fixed), and call `remember(kind='lesson', content=..., source=..., cause=..., method_path='src/tabularium/...', anchor=..., spec_markdown=..., test_code=...)`
-      (or `lesson(action='propose_code', ...)`). The runtime runs the Red Check against LKG immediately and puts `Harness edit <key>` on {owner}'s dashboard.
+      (or `lesson(action='propose_code', ...)`). Include any companion non-protected files the test requires in `extra_allowed_paths`. The runtime runs the Red Check against LKG, builds in an isolated engineer worktree, runs all 4 gates, and shows `Harness release <key>` on {owner}'s dashboard only when 4/4 gates pass.
    b) Delegation contract (`skills/work-delegation/references/delegates/<agent>.json` or `skills/work-delegation/SKILL.md`) or
       Domain skill (`skills/<name>/SKILL.md`, `skills/<name>/checks/*.py`): record the cause and edit in one step (`remember`
       `kind='lesson'`: `content`, `cause`, `anchor` with `deletes` and two `alternatives` or `silent_at`, `explains`, `method_path`, `old`, `new` — never include incident dates or specific case nouns in `new`).

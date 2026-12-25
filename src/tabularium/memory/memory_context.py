@@ -232,7 +232,7 @@ def _memory_tool_schema():
                     'For runtime code (4), pass content, source, cause, method_path (`src/tabularium/...`), anchor (exact code line/snippet from method_path), '
                     'spec_markdown (change spec including `persisted formats touched: none` or additive backward-compatible note), and '
                     'test_code (a unittest regression test that fails on current code and passes once fixed): the runtime runs the Red Check '
-                    "against LKG and shows `Harness edit <key>` to {owner} on the dashboard (targets in `layers.PROTECTED` automatically write a protected report instead). "
+                    "against LKG, builds in an isolated engineer worktree, and shows `Harness release <key>` to {owner} on the dashboard once all 4 gates pass (targets in `layers.PROTECTED` automatically write a protected report instead). "
                     'Nothing changes until {owner} approves it. A reminder in SKILL.md for something runtime code caused or should enforce is a patch: fix the layer where the cause lives. '
                     'Use it whenever you find you would do something '
                     'differently next time, in the foreground too. kind=thread keeps working memory: '

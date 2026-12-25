@@ -561,8 +561,8 @@ def proposals(root, chat):
         if not p: continue
         trial = d.get('trial') or {}
         if trial.get('version') == 2 and not trial.get('notified'): continue   # running on his go: the runtime's work, not his
-        if p.get('code_spec') and p.get('build_status') == 'building' and not p.get('release_ready') and not d.get('code_build_failed'):
-            continue   # building in the engineer's isolated worktree after spec approval
+        if p.get('code_spec') and not p.get('release_ready') and p.get('build_status') != 'release_failed':
+            continue   # unverified code specs never sit on the owner's list; only 4/4-gated releases (or withdrawn releases) do
         revision = d.get('revision') or {}
         if revision.get('task'): continue      # failed the trial his go started: with its author for a different wording
         method = Path(p.get('method_path', ''))
@@ -579,6 +579,8 @@ def proposals(root, chat):
         shown = describe_cause(c, d.get('explains') or [key]) if c else ''
         if p.get('code_spec'):
             shown += f"TARGET ({layer_name}): {skill}\nCHANGE SPEC:\n{p.get('new_text', '')}"
+            if p.get('diff_preview'):
+                shown += f"\n\nVERIFIED WORKTREE DIFF:\n{p['diff_preview']}"
             if p.get('gates'):
                 g = p['gates']
                 g_summary = ', '.join(f"{gk}={'PASS' if (g.get(gk) or {}).get('ok') else 'FAIL'}"
@@ -809,20 +811,17 @@ def settle_go(root, chat, key, verdict, source_id, quote, store):
         from tabularium.learning import code_changes
         if verdict == 'drop it':
             out = code_changes.discard_code_release(root, chat, key, source_id, quote)
-            return f"Harness edit {key} retired. {out['note']}".strip()
-        if prop_now.get('release_ready') and str(quote).strip().startswith('Harness release '):
+            return f"Harness release {key} retired. {out['note']}".strip()
+        if prop_now.get('release_ready'):
             if verdict in ('apply it', 'apply it, no trial needed'):
                 rel = code_changes.apply_code_release(Path(root).resolve().parent, root, chat, key, source_id, quote)
                 return (f"Harness release {key} merged as {str(rel.get('commit') or '')[:12]}; its release is queued and the "
                         "agents come back on it once its tests pass.")
         if verdict in ('apply it', 'apply it, no trial needed'):
             owner_said(root, chat, source_id, quote)
-            _update(root, chat, key, lambda d: d.update(spec_approved={'source': f'message:{int(source_id)}', 'quote': quote, 'at': time.time()}))
-            if store is not None:
-                build = code_changes.start_code_build(Path(root).resolve().parent, root, chat, key)
-                return (f"Harness edit {key} approved: isolated engineer worktree task #{build['engineer_task_id']} started. "
-                        "Once all 4 gates pass, `Harness release` will appear on your list for final merge approval.")
-            return f"Harness edit {key} approved for isolated worktree build and gate verification; release still requires your Harness release approval."
+            build = code_changes.start_code_build(Path(root).resolve().parent, root, chat, key)
+            return (f"Harness release {key} rebuild started in isolated engineer worktree task #{build['engineer_task_id']}. "
+                    "Once all 4 gates pass, `Harness release` returns to your list for merge approval.")
     if verdict == 'drop it':
         out = retire(root, chat, key, source_id, quote)
         return f"Skill edit {key} retired. {out['note']}".strip()

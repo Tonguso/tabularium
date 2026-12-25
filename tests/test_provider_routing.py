@@ -46,6 +46,22 @@ class Routing(unittest.TestCase):
             claude.assert_not_called()
         self.assertIsNone(routing.ACTIVE.get())
 
+    def test_a_request_one_provider_rejects_goes_to_the_next_route(self):
+        """2026-12-25: a tool field one provider would not accept (400), then a model name it does not serve (404),
+        ended every task an agent started while working routes stood behind the rejecting one."""
+        for status, said in ((400, 'tools[0].function_declarations[17]: enum[0]: cannot be empty'),
+                             (404, 'models/x is not found for API version v1beta')):
+            rejected = RuntimeError(f'API {status}: {said}')
+            rejected.status_code = status
+            self.agent.run_turn_openai.side_effect = rejected
+            routing.atomic_json(self.root/'task_state/route_openai_subscription.json', {})
+            with patch('tabularium.models.subscription_runtime.run_claude', return_value='Claude'):
+                self.assertEqual(routing.run(self.agent, [], 1), 'Claude')
+            skipped = routing.read(self.root/'task_state/route_openai_subscription.json')
+            self.assertIn(f'Provider rejected the request ({status})', skipped['reason'])
+            self.assertIn(said, skipped['reason'])                      # the dashboard shows why the route is skipped
+        self.agent.send_message.assert_not_called()
+
     def test_cooldown_skips_and_expiry_restores_preferred(self):
         self.agent.run_turn_openai.side_effect=routing.Unavailable('quota',60)
         with patch('tabularium.models.subscription_runtime.run_claude',return_value='Claude'):

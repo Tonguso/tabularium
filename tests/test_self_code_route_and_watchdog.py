@@ -184,12 +184,11 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 spec_markdown="# Fix divisor\n\npersisted formats touched: none\n",
                 test_code=red_test,
             )
-            self.assertEqual(res["status"], "proposed")
+            self.assertEqual(res["status"], "building")
+            self.assertIn("engineer_task_id", res)
             red_json = json.loads((self.coord_dir / "task_state" / "change_specs" / key_red / "red.json").read_text(encoding="utf-8"))
             self.assertTrue(red_json["is_red"])
-            cards = learning.proposals(self.coord_dir, 1)
-            card = next(c for c in cards if c["key"] == key_red)
-            self.assertEqual(card["verdict_prefix"], "Harness edit")
+            self.assertEqual(learning.proposals(self.coord_dir, 1), [])
 
     # 5.3 & R1 Sparse <home> worktree isolation: engineer edits inside sparse worktree leave live <home>/src & tests untouched; fail-closed if worktree fails
     def test_sparse_home_worktree_isolation_and_fail_closed(self):
@@ -465,7 +464,7 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 "    def test_divides(self):\n"
                 "        self.assertEqual(divisor_adjust(10.0, 2.0), 5.0)\n"
             )
-            code_changes.propose_code_spec(
+            res_spec = code_changes.propose_code_spec(
                 self.home,
                 self.coord_dir,
                 1,
@@ -476,14 +475,10 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 test_code=red_test,
             )
 
-            # Engineer worktree builds the fix + regression test
+            # Engineer worktree builds the fix + regression test (started automatically on proposal)
             eng_store = TaskStore(self.eng_dir, self.eng_role)
-            allowed = [
-                str(self.home / "src" / "tabularium" / "tools" / "sample_calc.py"),
-                str(self.home / "tests" / f"test_{key.replace('-', '_')}.py"),
-            ]
-            tid = eng_store.start(1, f"Implement {key}", "", extra={"notify_telegram": False, "lesson_origin": key}, completion_items=_TEST_ITEMS)["id"]
-            wt_info = worktree.ensure_task_worktree(eng_store, tid, allowed_paths=allowed, allow_home_sparse=True, lesson_origin=key)
+            tid = int(res_spec["engineer_task_id"])
+            wt_info = worktree.load_info(eng_store, tid)
             wt_root = Path(wt_info["worktree"])
 
             # R2 Gate 4 failure test: deliberate SyntaxError / ImportError fails startup smoke
@@ -497,11 +492,6 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 smoke_runner=lambda wt: code_changes.default_import_smoke(wt, ("tabularium.tools.sample_calc",)),
             )
             self.assertFalse(bad_gates["all_passed"])
-            with self.assertRaisesRegex(ValueError, "has not approved its change spec"):
-                code_changes.prepare_release_card(self.coord_dir, 1, key, task_id=tid, engineer_dir=self.eng_dir)
-            spec_yes = f"Harness edit {key}: apply it."
-            _seed_owner_msg(self.coord_dir, 1, 11, spec_yes)
-            learning.settle_go(self.coord_dir, 1, key, "apply it", 11, spec_yes, store=None)
             with self.assertRaisesRegex(ValueError, "gates"):
                 code_changes.prepare_release_card(self.coord_dir, 1, key, task_id=tid, engineer_dir=self.eng_dir)
 
@@ -800,21 +790,11 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
                 },
                 1,
             )
-            self.assertIn("Harness code lesson registered", str(prop_msg))
-            cards = learning.proposals(self.coord_dir, 1)
-            self.assertEqual(len(cards), 1)
-            key = cards[0]["key"]
-            self.assertEqual(cards[0]["verdict_prefix"], "Harness edit")
-            self.assertTrue(cards[0]["code_spec"])
-            self.assertEqual(cards[0]["badge"], "red check passed")
+            self.assertIn("passed Red Check against LKG", str(prop_msg))
+            self.assertEqual(learning.proposals(self.coord_dir, 1), [])  # hidden until worktree builds and passes 4/4 gates
 
-            # 4. Owner approves `Harness edit` with live TaskStore -> automatically starts engineer worktree build & hides in-flight card
-            spec_yes = f"Harness edit {key}: apply it."
-            _seed_owner_msg(self.coord_dir, 1, 21, spec_yes)
-            verdict_out = learning.settle_go(self.coord_dir, 1, key, "apply it", 21, spec_yes, store=coord._background)
-            self.assertIn("worktree task #", verdict_out)
-            self.assertEqual(learning.proposals(self.coord_dir, 1), [])  # hidden while building in worktree
-
+            with closing(sqlite3.connect(self.coord_dir / "task_state" / "projects.sqlite3")) as db:
+                key = db.execute("SELECT key FROM records WHERE kind='lesson' ORDER BY rowid DESC LIMIT 1").fetchone()[0]
             rec = learning.read(self.coord_dir, 1, key)
             eng_tid = rec["proposal"]["engineer_task_id"]
             eng_store = TaskStore(self.eng_dir, self.eng_role)

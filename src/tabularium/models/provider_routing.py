@@ -184,8 +184,18 @@ def model(family):
     return route['model'] if route and route['kind'].startswith(family) else None
 
 
+REJECTED_RETRY = 900
+
+
 def failure(exc):
-    """Only known rejected inference requests are safe to hand off automatically."""
+    """Only known rejected inference requests are safe to hand off automatically.
+
+    A request the provider answered with a client error (400, 404, 403...) did not run: nothing was generated and no
+    tool was called, so the next route may take the turn. Until 2026-12-25 such an answer ended the turn as a crash
+    ("do not turn bad models into billing switches"), which made one route's fault every task's failure: a tool
+    field one provider will not accept, and a model name that provider does not serve, stopped every task the
+    engineer started for two hours while two working routes stood behind it. The route is skipped with the
+    provider's own sentence as the reason, which the dashboard shows, so the fault is seen without stopping work."""
     if isinstance(exc, Unavailable):
         return exc
     status = getattr(exc, 'status_code', None)
@@ -195,7 +205,9 @@ def failure(exc):
         return Unavailable('Provider rate or usage limit reached', 300)
     if status in (500, 502, 503, 529):
         return Unavailable('Provider is temporarily unavailable', 120)
-    # Do not turn policy, bad models, context errors or unknown tool outcomes into billing switches.
+    if isinstance(status, int) and 400 <= status < 500:
+        return Unavailable(f'Provider rejected the request ({status}): ' + ' '.join(str(exc).split())[:240], REJECTED_RETRY)
+    # Do not turn unknown tool outcomes into billing switches.
     return None
 
 

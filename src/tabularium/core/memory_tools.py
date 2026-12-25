@@ -137,8 +137,9 @@ class MemoryTools:
                             f"report written to task_state/change_specs/{key}/protected_report.md for {roster.owner()}.")
                 except ValueError as exc:
                     return Failed(f"{exc} The observation is recorded as {key} (a candidate); fix spec_markdown/test_code and retry with lesson(action='propose_code', key='{key}', ...).")
-                return (f"Harness code lesson registered for {roster.owner()}'s go as {key} (layer={res['layer']}; Red Check passed against LKG). "
-                        "It reaches him on the dashboard as `Harness edit`; on his go the engineer builds it in an isolated worktree and runs all 4 release gates.")
+                tid_note = f"; isolated engineer worktree task #{res['engineer_task_id']} started" if res.get("engineer_task_id") else ""
+                return (f"Harness code lesson {key} passed Red Check against LKG (layer={res['layer']}{tid_note}). "
+                        f"It builds in an isolated worktree and runs all 4 release gates first, reaching {roster.owner()} on the dashboard as `Harness release` only after 4/4 gates pass.")
             # The lesson and its edit are one record (2026-11-01: 183 candidates, 40 drafts nobody showed the owner).
             if not method_path or not (new or "").strip() or not (cause or "").strip():
                 return Failed("A lesson is recorded together with its cause and its edit, in one step: cause (the decision in "

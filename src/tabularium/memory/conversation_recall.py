@@ -207,6 +207,7 @@ class ConversationRecall:
                 datetime.strptime(value, "%Y-%m-%d")
         if date_from and date_to and date_from > date_to:
             raise ValueError("date_from must not be later than date_to.")
+        speaker = speaker or ""
         if speaker not in ("", "user", "assistant"):
             raise ValueError("speaker must be user or assistant.")
         terms = query_terms(query)

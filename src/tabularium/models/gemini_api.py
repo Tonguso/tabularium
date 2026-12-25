@@ -68,6 +68,70 @@ def declarations(tools):
             for t in tools if "input_schema" in t]
 
 
+VALID_SCHEMA_TYPES = ("object", "array", "string", "integer", "number", "boolean", "null")
+
+
+def validate_schema(node, path="root") -> list[str]:
+    """Verify a schema node against Google's generateContent FunctionDeclaration / Schema contract."""
+    errors: list[str] = []
+    if not isinstance(node, dict):
+        errors.append(f"{path}: schema node must be an object")
+        return errors
+    unknown_keys = set(node.keys()) - set(SCHEMA_KEYS)
+    if unknown_keys:
+        errors.append(f"{path}: unsupported Gemini schema keys {sorted(unknown_keys)}")
+    kind = node.get("type")
+    if kind is not None and kind not in VALID_SCHEMA_TYPES:
+        errors.append(f"{path}: unsupported Gemini type {kind!r}")
+    if "enum" in node:
+        values = node["enum"]
+        if not isinstance(values, list) or not values:
+            errors.append(f"{path}.enum: cannot be empty")
+        else:
+            for idx, val in enumerate(values):
+                if not isinstance(val, str) or not val:
+                    errors.append(f"{path}.enum[{idx}]: enum entry must be a non-empty string, got {val!r}")
+    if kind == "array" and not isinstance(node.get("items"), dict):
+        errors.append(f"{path}: array schema requires an items object")
+    props = node.get("properties")
+    reqs = node.get("required")
+    if isinstance(reqs, list):
+        if not isinstance(props, dict):
+            errors.append(f"{path}: required declared without properties")
+        else:
+            missing = set(reqs) - set(props.keys())
+            if missing:
+                errors.append(f"{path}: required keys missing from properties {sorted(missing)}")
+    if isinstance(props, dict):
+        for prop_name, prop_spec in props.items():
+            errors.extend(validate_schema(prop_spec, f"{path}.properties.{prop_name}"))
+    if "items" in node and isinstance(node["items"], dict):
+        errors.extend(validate_schema(node["items"], f"{path}.items"))
+    if "anyOf" in node:
+        if not isinstance(node["anyOf"], list) or not node["anyOf"]:
+            errors.append(f"{path}.anyOf: must be a non-empty list")
+        else:
+            for idx, branch in enumerate(node["anyOf"]):
+                errors.extend(validate_schema(branch, f"{path}.anyOf[{idx}]"))
+    return errors
+
+
+def validate_declarations(decls, prefix="gemini") -> list[str]:
+    """Validate translated Gemini function declarations across all tools."""
+    errors: list[str] = []
+    for idx, decl in enumerate(decls or ()):
+        name = decl.get("name") if isinstance(decl, dict) else ""
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{prefix}[{idx}]: function declaration name cannot be empty")
+            continue
+        params = decl.get("parameters")
+        if not isinstance(params, dict) or params.get("type") != "object":
+            errors.append(f"{prefix}.{name}: function parameters must be an object schema")
+            continue
+        errors.extend(validate_schema(params, f"{prefix}.{name}"))
+    return errors
+
+
 def _attr(block, name):
     return block.get(name) if isinstance(block, dict) else getattr(block, name, None)
 

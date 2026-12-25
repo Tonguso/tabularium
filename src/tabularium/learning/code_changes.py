@@ -3,13 +3,12 @@
 Lifecycle:
   1. `propose_code_spec`: validates `layers.target(..., allow_code=True)` (refusing `PROTECTED` / `EXCLUDED`),
      writes `spec.md` and `test_<key>.py`, runs the runtime Red Check against the deployed/LKG release snapshot
-     (refusing any test that already passes), and registers the proposal as `Harness edit <key>`.
-  2. Owner's `Harness edit <key>: apply it` authorizes isolated worktree implementation by the engineer role.
-  3. `run_code_gates`: records `gates.json` covering (1) red-on-LKG / green-on-worktree, (2) full unit suites +
-     dual-provider schema walk + persisted-format safety (`R6`), (3) origin & unseen replay check, and
-     (4) isolated startup/import rehearsal smoke check (`R2`).
-  4. `prepare_release_card`: unlocks `Harness release <key>` only when all 4 gates in `gates.json` pass.
-  5. `apply_code_release`: on the owner's `Harness release <key>: apply it`, merges the worktree, creates one
+     (refusing any test that already passes), and immediately starts the isolated engineer worktree build.
+  2. `run_code_gates`: records `gates.json` covering (1) red-on-LKG / green-on-worktree, (2) full unit suites +
+     three-provider schema walk (Anthropic, OpenAI, Gemini) + persisted-format safety (`R6`), (3) origin & unseen
+     replay check, and (4) isolated startup/import rehearsal smoke check (`R2`).
+  3. `prepare_release_card`: unlocks `Harness release <key>` on the owner's dashboard only when all 4 gates pass.
+  4. `apply_code_release`: on the owner's single `Harness release <key>: apply it`, merges the worktree, creates one
      commit carrying `<key>` with the owner as sole author and no co-author trailers, tags `harness/<key>`,
      and queues an ordinary release (`release.queue`): the supervisor certifies and deploys it and opens the
      probation when it is live. Nothing is tested or drained from the process that takes the owner's yes.
@@ -75,11 +74,12 @@ def check_strict_object_schema(schema: dict, path: str = "root") -> dict:
 
 
 def validate_all_schemas() -> dict:
-    """Walk every structured-output schema and tool schema across Anthropic and OpenAI forms (`5.10`, `R2`)."""
+    """Walk every structured-output schema and tool schema across Anthropic, OpenAI, and Gemini forms (`5.10`, `R2`)."""
     from tabularium import agents
     from tabularium.core import reply_envelope
     from tabularium.learning import correction_eval, regression
     from tabularium.memory import fact_extractor
+    from tabularium.models import gemini_api
 
     errors: list[str] = []
     strict_schemas = [
@@ -94,6 +94,7 @@ def validate_all_schemas() -> dict:
         res = check_strict_object_schema(sc, label)
         if not res["ok"]:
             errors.extend(res["errors"])
+    errors.extend(gemini_api.validate_schema(gemini_api.clean_schema(reply_envelope.SCHEMA), "gemini.reply_envelope.SCHEMA"))
 
     cast = roster.current()
     prev_probe = os.environ.get("TABULARIUM_PROBE_DIR")
@@ -128,6 +129,9 @@ def validate_all_schemas() -> dict:
                     res = check_strict_object_schema(fn.get("parameters") or {}, f"{role_spec.name}.openai.{fn.get('name')}")
                     if not res["ok"]:
                         errors.extend(res["errors"])
+                for mode, tool_list in (("folded", app.get_tools("anthropic")), ("all", anth_tools)):
+                    gem_decls = gemini_api.declarations(tool_list)
+                    errors.extend(gemini_api.validate_declarations(gem_decls, f"{role_spec.name}.gemini.{mode}"))
     finally:
         if prev_probe is None:
             os.environ.pop("TABULARIUM_PROBE_DIR", None)
@@ -234,8 +238,9 @@ def propose_code_spec(
     extra_allowed_paths: list[str] | None = None,
     cause_claim: str = "",
     explains: list[str] | None = None,
+    start_build: bool = True,
 ) -> dict:
-    """Validate code layer target, verify persisted-format declaration, prove Red Check on LKG, and register `Harness edit`."""
+    """Validate code layer target, verify persisted-format declaration, prove Red Check on LKG, and start isolated worktree build."""
     home_p = Path(home_dir).resolve()
     coord_p = Path(coord_dir).resolve()
     layer = layers.target(
@@ -264,9 +269,22 @@ def propose_code_spec(
     ]
     critic_verdict = trials.evaluate_specificity(coord_p, chat, lesson_key, spec_markdown, method_path=layer.path)
 
+    # Clean up any unmerged worktree from an earlier draft of the same lesson before recording a new spec
+    try:
+        prev = learning.read(coord_p, chat, lesson_key)
+        prev_p = (prev.get("proposal") or {}) if isinstance(prev, dict) else {}
+        if prev_p.get("engineer_dir") and prev_p.get("engineer_task_id") is not None:
+            from tabularium.records.background_runtime import TaskStore
+
+            prev_eng = Path(prev_p["engineer_dir"])
+            prev_role = roster.role_of("engineer") or roster.role(prev_eng.name)
+            worktree.discard_task(TaskStore(prev_eng, prev_role), int(prev_p["engineer_task_id"]))
+    except Exception:
+        pass
+
     def _save(d):
         d["status"] = "proposed"
-        for stale_key in ("case_requested", "auto_apply", "trial", "revision", "spec_approved", "code_build_failed", "go_blocked"):
+        for stale_key in ("case_requested", "auto_apply", "trial", "spec_approved", "code_build_failed", "go_blocked"):
             d.pop(stale_key, None)
         d["proposal"] = {
             "method_path": str(layer.path),
@@ -293,7 +311,12 @@ def propose_code_spec(
             d["explains"] = list(dict.fromkeys([lesson_key, *[str(x) for x in explains if x]]))
 
     learning._update(coord_p, chat, lesson_key, _save)
-    return {"key": lesson_key, "status": "proposed", "layer": layer.name, "red": red_record}
+    out = {"key": lesson_key, "status": "proposed", "layer": layer.name, "red": red_record}
+    eng_spec = roster.role_of("engineer")
+    if start_build and eng_spec is not None and (home_p / eng_spec.name).is_dir():
+        build = start_code_build(home_p, coord_p, chat, lesson_key)
+        out.update(status="building", engineer_task_id=build["engineer_task_id"], worktree=build["worktree"])
+    return out
 
 
 def default_import_smoke(worktree_dir: Path, modules: tuple[str, ...] = ("tabularium",)) -> dict:
@@ -456,9 +479,9 @@ def prepare_release_card(
     engineer_dir: Path | str,
 ) -> dict:
     """Transition a code lesson to `Harness release <key>` only when all 4 gates in `gates.json` have passed (`5.6`)."""
+    from tabularium.records.background_runtime import TaskStore
+
     coord_p = Path(coord_dir).resolve()
-    if not learning.read(coord_p, chat, lesson_key).get("spec_approved"):
-        raise ValueError(f"Cannot create Harness release card for {lesson_key}: the owner has not approved its change spec.")
     gates_file = spec_dir(coord_p, lesson_key) / "gates.json"
     if not gates_file.is_file():
         raise ValueError(f"Cannot create Harness release card for {lesson_key}: missing gates.json.")
@@ -467,14 +490,37 @@ def prepare_release_card(
     if not gates.get("all_passed") or any(not (gates.get(g) or {}).get("ok") for g in required_gates):
         raise ValueError(f"Cannot create Harness release card for {lesson_key}: one or more gates failed.")
 
+    diff_preview = ""
+    try:
+        eng_p = Path(engineer_dir).resolve()
+        eng_role = roster.role_of("engineer") or roster.role(eng_p.name)
+        wt_info = worktree.load_info(TaskStore(eng_p, eng_role), int(task_id))
+        if wt_info and Path(wt_info.get("worktree", "")).is_dir():
+            diff_proc = subprocess.run(
+                ["git", "-C", str(wt_info["worktree"]), "diff", "--", "src", "tests"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            diff_preview = diff_proc.stdout.strip()[:6000]
+    except Exception:
+        diff_preview = ""
+
     def _mark(d):
         p = d.get("proposal") or {}
         p["release_ready"] = True
+        p["build_status"] = "ready"
         p["engineer_task_id"] = int(task_id)
         p["engineer_dir"] = str(Path(engineer_dir).resolve())
         p["gates"] = gates
+        if diff_preview:
+            p["diff_preview"] = diff_preview
         p["rollback_command"] = f"tabularium release rollback {lesson_key}"
         d["proposal"] = p
+        d.pop("code_build_failed", None)
 
     learning._update(coord_p, chat, lesson_key, _mark)
     return gates
@@ -682,14 +728,19 @@ def start_code_build(home_dir: Path | str, coord_dir: Path | str, chat: int, les
     coord_p = Path(coord_dir).resolve()
     rec = learning.read(coord_p, chat, lesson_key)
     prop = rec.get("proposal") or {}
-    if not prop.get("code_spec") or not rec.get("spec_approved"):
-        raise ValueError(f"Lesson {lesson_key} is not an approved code change spec.")
+    if not prop.get("code_spec"):
+        raise ValueError(f"Lesson {lesson_key} is not a runtime code change spec.")
 
     eng_spec = roster.role_of("engineer")
     if eng_spec is None:
         raise ValueError("No engineer role configured in roster.json to build code lesson.")
     eng_dir = (home_p / eng_spec.name).resolve()
     eng_store = TaskStore(eng_dir, eng_spec)
+    if prop.get("engineer_task_id") is not None:
+        try:
+            worktree.discard_task(eng_store, int(prop["engineer_task_id"]))
+        except Exception:
+            pass
     allowed = list(prop.get("allowed_paths") or [])
     spec_path = Path(prop["spec_path"])
     test_path = Path(prop["test_path"])
@@ -786,6 +837,7 @@ def gate_and_prepare_release(
     else:
         failed_names = [g for g in ("red_green", "suites_and_schemas", "replay", "startup_smoke") if not (gates.get(g) or {}).get("ok")]
         reason = f"Failed gate(s): {', '.join(failed_names) or 'digest_unchanged'}"
+        worktree.discard_task(eng_store, tid)
         learning._update(
             coord_p,
             chat,
@@ -795,10 +847,43 @@ def gate_and_prepare_release(
     return gates
 
 
+def _queue_code_revision_once(coord_p: Path, chat: int, lesson_key: str, reason: str) -> None:
+    """When a draft code spec stops on a scope/gate fault before reaching the owner, let the coordinator revise it at most once."""
+    from tabularium.records.background_runtime import TaskStore
+
+    if "worker error:" in reason.lower():
+        return  # Provider/transport crash is not a spec defect; do not rewrite the spec automatically.
+    coord_role = roster.role_of("coordinator")
+    if coord_role is None or not (coord_p / "SKILL.md").is_file():
+        return
+    rec = learning.read(coord_p, chat, lesson_key)
+    rev = rec.get("revision") or {}
+    if rev.get("attempted"):
+        return
+    coord_store = TaskStore(coord_p, coord_role)
+    brief = (
+        f"[Code spec revision {lesson_key}] Your runtime code lesson `{lesson_key}` did not pass its isolated engineer "
+        f"worktree build before reaching {roster.owner()}:\n\n{reason}\n\n"
+        f"Read the lesson and target files. If the fix needed an extra non-protected file in `extra_allowed_paths` or a "
+        f"corrected `spec_markdown` / `test_code`, submit a revised spec with `lesson(action='propose_code', key='{lesson_key}', ...)`. "
+        f"If the root fix actually requires a `layers.PROTECTED` file, record the protected report instead of forcing a narrow patch. "
+        f"Do not message {roster.owner()}."
+    )
+    row = coord_store.start(
+        chat,
+        brief,
+        "",
+        extra={"notify_telegram": False, "meta": True, "lesson_origin": lesson_key},
+        completion_items=[{"item": f"Revise or close `{lesson_key}` code spec", "check": "Lesson record updated", "critical": True}],
+    )
+    learning._update(coord_p, chat, lesson_key, lambda d: d.update(revision={"attempted": True, "task": int(row["id"]), "at": time.time()}))
+
+
 def poll_builds(home_dir: Path | str, coord_dir: Path | str) -> list[dict]:
     """Check in-flight engineer worktree builds for `coord_dir` and run the 4 release gates when finished."""
     from contextlib import closing
     import sqlite3
+    from tabularium.records import lifecycle
     from tabularium.records.background_runtime import TaskStore
 
     home_p = Path(home_dir).resolve()
@@ -823,21 +908,34 @@ def poll_builds(home_dir: Path | str, coord_dir: Path | str) -> list[dict]:
             eng_dir = Path(prop.get("engineer_dir") or (home_p / roster.role_of("engineer").name)).resolve()
             eng_role = roster.role_of("engineer") or roster.role(eng_dir.name)
             eng_store = TaskStore(eng_dir, eng_role)
+            tid = int(prop["engineer_task_id"])
             try:
-                trow = eng_store.get(int(prop["engineer_task_id"]))
+                trow = eng_store.get(tid)
             except Exception:
                 continue
             st = trow.get("status")
+            if st in lifecycle.IN_FLIGHT or eng_store.lease_busy(tid):
+                continue
             if st == "finished":
-                gates = gate_and_prepare_release(home_p, coord_p, chat, key, engineer_task_id=int(prop["engineer_task_id"]))
-                settled.append({"key": key, "status": "ready" if gates.get("all_passed") else "gate_failed", "gates": gates})
-            elif st in ("failed", "cancelled", "stopped", "needs_attention"):
-                reason = f"Engineer build task #{prop['engineer_task_id']} ended with status '{st}'."
+                gates = gate_and_prepare_release(home_p, coord_p, chat, key, engineer_task_id=tid)
+                st_label = "ready" if gates.get("all_passed") else "gate_failed"
+                if st_label == "gate_failed":
+                    fail_reason = ((learning.read(coord_p, chat, key).get("code_build_failed") or {}).get("reason") or "Gate check failed")
+                    _queue_code_revision_once(coord_p, chat, key, fail_reason)
+                settled.append({"key": key, "status": st_label, "gates": gates})
+            else:
+                question = eng_store.open_question(tid) if st == "needs_answer" else ""
+                res_file = eng_store.directory(tid) / "result.txt"
+                res_excerpt = res_file.read_text(encoding="utf-8", errors="replace").strip()[:400] if res_file.is_file() else ""
+                detail = question or res_excerpt or str(trow.get("note") or "").strip()
+                reason = f"Engineer build task #{tid} stopped in status '{st}'" + (f": {detail}" if detail else ".")
+                worktree.discard_task(eng_store, tid)
                 learning._update(
                     coord_p,
                     chat,
                     key,
                     lambda x, r=reason: ((x.get("proposal") or {}).update(build_status="build_failed"), x.update(code_build_failed={"reason": r, "at": time.time()})),
                 )
+                _queue_code_revision_once(coord_p, chat, key, reason)
                 settled.append({"key": key, "status": "build_failed", "reason": reason})
     return settled

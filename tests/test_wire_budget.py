@@ -196,7 +196,7 @@ class WireBudget(unittest.TestCase):
 
 
 class CrashDelivery(unittest.TestCase):
-    def test_delegated_failure_is_prompt_durable_and_deduplicated_across_retries(self):
+    def test_owner_failure_is_prompt_durable_and_deduplicated_while_delegated_stays_with_caller(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -204,15 +204,10 @@ class CrashDelivery(unittest.TestCase):
         task = store.start(123, "View test screenshot", completion_items=WORK)
         ident = task["id"]
         context = store.directory(ident) / "context.json"
-        context.write_text(json.dumps({"context": "", "notify_telegram": False, "retries": 0}), encoding="utf-8")
-        db = sqlite3.connect(store.database)
-        try:
-            db.execute("CREATE TABLE engineering_requests(task INTEGER)")
-            db.execute("INSERT INTO engineering_requests VALUES (?)", (ident,))
-            db.commit()
-        finally:
-            db.close()
+        context.write_text(json.dumps({"context": "", "retries": 2}), encoding="utf-8")
         put(store, ident, "interrupted", "Worker error: CLIJSONDecodeError. Inspect worker.log.")
+        with store.db() as db:
+            db.execute("UPDATE tasks SET updated=0 WHERE id=?", (ident,))
         notices = []
         def tick(current):
             current.launch_next = lambda: None
@@ -226,14 +221,31 @@ class CrashDelivery(unittest.TestCase):
         # Worker retries and a supervisor restart must not issue duplicate incident notices.
         put(store, ident, "running")
         put(store, ident, "interrupted", "Worker error: CLIJSONDecodeError.")
+        with store.db() as db:
+            db.execute("UPDATE tasks SET updated=0 WHERE id=?", (ident,))
         tick(TaskStore(root, roster.role("engineer")))
         self.assertEqual(len(notices), 1)
         store.control(123, ident, "resume")
         put(store, ident, "interrupted", "Worker error: a new incident.")
+        with store.db() as db:
+            db.execute("UPDATE tasks SET updated=0 WHERE id=?", (ident,))
+        tick(store)
+        self.assertEqual(len(notices), 2)
+        # A delegated specialist request (`engineering_requests`) records failure on the caller ledger, not Telegram chat.
+        del_tid = store.start(123, "Delegated screenshot check", completion_items=WORK)["id"]
+        (store.directory(del_tid) / "context.json").write_text(
+            json.dumps({"context": "", "notify_telegram": False, "retries": 2}), encoding="utf-8"
+        )
+        with store.db() as db:
+            db.execute("CREATE TABLE engineering_requests(task INTEGER)")
+            db.execute("INSERT INTO engineering_requests VALUES (?)", (del_tid,))
+        put(store, del_tid, "interrupted", "Worker error: CLIJSONDecodeError.")
+        with store.db() as db:
+            db.execute("UPDATE tasks SET updated=0 WHERE id=?", (del_tid,))
         tick(store)
         self.assertEqual(len(notices), 2)
 
-    def test_real_worker_exception_reaches_monitor_even_for_delegate(self):
+    def test_real_worker_exception_reaches_monitor_for_owner_task_and_stays_silent_for_caller(self):
         from test_worker import STUB
         import time
         tmp = tempfile.TemporaryDirectory()
@@ -246,7 +258,7 @@ class CrashDelivery(unittest.TestCase):
         store = TaskStore(root, roster.role("engineer"))
         task = store.start(123, "Inspect screenshot", completion_items=WORK)
         context = store.directory(task["id"]) / "context.json"
-        context.write_text(json.dumps({"context": "", "notify_telegram": False, "retries": 0}), encoding="utf-8")
+        context.write_text(json.dumps({"context": "", "retries": 0}), encoding="utf-8")
         notices = []
         store.launch_next()
         process = store.processes[task["id"]]  # This test owns the child until teardown completes.
@@ -258,7 +270,7 @@ class CrashDelivery(unittest.TestCase):
             process.wait(timeout=10)                           # the crashed worker is gone before the rerun decision
             store.report_worker_failures(lambda chat, text: notices.append(text))
             self.assertEqual(notices, [])                      # a crash that will be rerun is not announced (2026-10-31)
-            context.write_text(json.dumps({"context": "", "notify_telegram": False, "retries": 2}), encoding="utf-8")
+            context.write_text(json.dumps({"context": "", "retries": 2}), encoding="utf-8")
             with store.db() as db:
                 db.execute("UPDATE tasks SET updated=0")
             store.retry_interrupted()
@@ -267,6 +279,14 @@ class CrashDelivery(unittest.TestCase):
             self.assertEqual(len(notices), 1)
             self.assertIn("could not finish 'Inspect screenshot'", notices[0])
             self.assertNotIn("RuntimeError", notices[0])
+            # Caller-owned tasks (`notify_telegram: False`) record failure for the caller/dashboard without texting chat
+            caller_task = store.start(123, "[Harness code build] Internal build", "", extra={"notify_telegram": False, "retries": 2}, completion_items=WORK)
+            put(store, caller_task["id"], "interrupted", "Worker error: RuntimeError")
+            with store.db() as db:
+                db.execute("UPDATE tasks SET updated=0 WHERE id=?", (caller_task["id"],))
+            store.retry_interrupted()
+            store.report_worker_failures(lambda chat, text: notices.append(text))
+            self.assertEqual(len(notices), 1)
         finally:
             try:
                 process.wait(timeout=5)  # Failure is recorded before worker shutdown has finished.

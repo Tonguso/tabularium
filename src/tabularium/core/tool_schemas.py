@@ -331,7 +331,7 @@ class ToolSchemas:
              "input_schema": {"type": "object", "properties": {
                 "query": {"type": "string"}, "date_from": {"type": "string", "description":"YYYY-MM-DD inclusive"},
                 "date_to": {"type": "string", "description":"YYYY-MM-DD inclusive"},
-                "speaker": {"type":"string","enum":["","user","assistant"]},
+                "speaker": {"type":"string","enum":["user","assistant"]},
                 "limit": {"type":"integer"}, "offset":{"type":"integer"}}, "required":[]}},
             {"name":"read_conversation_excerpt",
              "description":"Read an archived message by ID returned from search_conversations. Supports paging; quote accurately and distinguish user decisions from assistant suggestions.",

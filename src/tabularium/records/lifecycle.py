@@ -139,7 +139,7 @@ def allowed(op, current, to):
     return current in sources and to in targets
 
 
-def move(db, ident, op, to, note=None, *, notified=0, quiet=False, attempt_is=_ANY, data=None, **fields):
+def move(db, ident, op, to, note=None, *, notified=0, quiet=False, attempt_is=_ANY, status_in=_ANY, data=None, **fields):
     """Make operation `op` take task `ident` to status `to`. note=None keeps the note; notified=None keeps the flag;
     fields are extra columns (pid, attempt); data is what this transition established (a completion verdict) and is
     kept with its event. quiet=True returns False instead of raising: for monitors that only act if the task is
@@ -150,11 +150,15 @@ def move(db, ident, op, to, note=None, *, notified=0, quiet=False, attempt_is=_A
     if row is None:
         raise ValueError("Unknown background task.")
     current = row[0]
-    if current not in OPS[op][0]:
+    allowed_sources = set(OPS[op][0])
+    if status_in is not _ANY:
+        expected = {status_in} if isinstance(status_in, str) else set(status_in)
+        allowed_sources &= expected
+    if current not in allowed_sources:
         if quiet:
             return False
         raise InvalidTransition(f"Task {ident} is {current}; {op} applies only to "
-                                f"{', '.join(sorted(OPS[op][0]))}.")
+                                f"{', '.join(sorted(allowed_sources))}.")
     columns, values = ["status=?", "updated=?", "set_aside=NULL"], [to, time.time()]     # any move brings it back
     if note is not None:
         columns.append("note=?"); values.append(note)

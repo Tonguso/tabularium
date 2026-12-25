@@ -269,7 +269,7 @@ class TaskStore:
             raise ValueError("Unknown background task.")
         return dict(row)
 
-    def move(self, ident, op, status, note="", quiet=False):
+    def move(self, ident, op, status, note="", quiet=False, *, status_in=lifecycle._ANY, attempt_is=lifecycle._ANY):
         """The one way this store changes a task's status outside a larger transaction: operation `op` of
         tabularium.records.lifecycle, refused if the table does not allow it (2026-10-21). Returns True when made."""
         with self.db() as db:
@@ -278,12 +278,19 @@ class TaskStore:
                 current = db.execute("SELECT attempt FROM tasks WHERE id=?", (int(ident),)).fetchone()
                 if not current or current[0] != self.worker_attempt:
                     raise RuntimeError("Worker no longer owns this task attempt")
-            # A delegate request (delegate) reports through its request table, not a Telegram notice.
-            local = False
-            if self.role.request_table:
-                mapped = db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (self.role.request_table,)).fetchone()
-                local = bool(mapped and db.execute(f"SELECT 1 FROM {self.role.request_table} WHERE task=?", (int(ident),)).fetchone())
-            made = lifecycle.move(db, ident, op, status, note, notified=1 if local else 0, quiet=quiet)
+            eff_attempt = self.worker_attempt if (self.worker_attempt and attempt_is is lifecycle._ANY) else attempt_is
+            caller = self.for_caller(ident, db=db)
+            made = lifecycle.move(
+                db,
+                ident,
+                op,
+                status,
+                note,
+                notified=1 if caller else 0,
+                quiet=quiet,
+                attempt_is=eff_attempt,
+                status_in=status_in,
+            )
             if made and status == "interrupted" and not str(note).startswith("Worker error"):
                 # A stop no automatic rerun will lift (a guard, a deadline, an abrupt exit) is final now; a crash is
                 # recorded by retry_interrupted only when it gives up (2026-10-31).
@@ -1004,14 +1011,37 @@ class TaskStore:
         return (f"{who} request {request_id} returned ({at}); read it with delegate(action='result', agent='{d['agent']}', "
                 f"request_id='{request_id}'), review it with delegate(action='accept', ...) and use it ({d['purpose']}).")
 
+    def _resolve_delegate_task(self, delegation):
+        """Resolve a delegation record (`agent` handle + `request_id`) directly to `(delegate_store, task_id)`,
+        working identically for foreground `parked_on` handoffs and background `scorecard` delegations."""
+        delegate_role = roster.current().by_handle(delegation.get("agent") or "")
+        if delegate_role is None or not delegate_role.request_table:
+            return None
+        folder = self.agent_dir.parent / delegate_role.name
+        database = folder / "task_state" / "background" / "jobs.sqlite3"
+        if not database.is_file():
+            return None
+        db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            table = delegate_role.request_table
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
+                return None
+            row = db.execute(f"SELECT task FROM {table} WHERE request_id=?", (delegation.get("request_id"),)).fetchone()
+        finally:
+            db.close()
+        if not row:
+            return None
+        return TaskStore(folder, delegate_role), int(row[0])
+
     def _delegate_last_progress(self, ident, d, stall_seen):
         ts = max(float(d.get("created") or 0), float(d.get("updated") or 0),
                  float(stall_seen.get(d["request_id"]) or 0))
         try:
-            from tabularium.records import verification
-            resolved = verification.delegate(self, ident, d["request_id"])
+            resolved = self._resolve_delegate_task(d)
             if resolved:
                 w_store, w_tid = resolved
+                if w_store.waiting_on_live_pids(w_tid):
+                    return time.time()
                 w_row = w_store.get(w_tid) or {}
                 ts = max(ts, float(w_row.get("updated") or 0))
                 cp = w_store.directory(w_tid) / "checkpoint.json"
@@ -1024,6 +1054,16 @@ class TaskStore:
     def local_pid_alive(self, pid):
         from tabularium.core import execution_host
         return execution_host.pid_alive(pid)
+
+    def waiting_on_live_pids(self, ident) -> list[int]:
+        """Live local OS PIDs declared in this task's checkpoint `wait_for_pids`."""
+        cp_path = self.directory(ident) / "checkpoint.json"
+        try:
+            cp_data = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.is_file() else {}
+        except (OSError, ValueError):
+            return []
+        watched = [int(p) for p in (cp_data.get("wait_for_pids") or []) if int(p) > 0]
+        return [p for p in watched if self.local_pid_alive(p)]
 
     def poll_waiting(self):
         with self.db() as db:
@@ -1052,8 +1092,7 @@ class TaskStore:
                     cp_data = {}
                 watched = [int(p) for p in (cp_data.get("wait_for_pids") or []) if int(p) > 0]
                 if watched:
-                    live_pids = [p for p in watched if self.local_pid_alive(p)]
-                    if live_pids:
+                    if self.waiting_on_live_pids(ident):
                         continue
                     cp_data["wait_for_pids"] = []
                     atomic_json(cp_path, cp_data)
@@ -1520,7 +1559,7 @@ class TaskStore:
         """A worker past its own health deadline by more than STALL_GRACE seconds is hung (a model call that never
         returns, 2026-10-10): terminate its tree and mark the task interrupted; retry_interrupted resumes it."""
         with self.db() as db:
-            rows = db.execute("SELECT id FROM tasks WHERE pid IS NOT NULL AND status IN ('running','needs_answer','queued')").fetchall()
+            rows = db.execute("SELECT id,status,attempt FROM tasks WHERE pid IS NOT NULL AND status='running'").fetchall()
         for row in rows:
             ident = row["id"]
             try:
@@ -1531,8 +1570,16 @@ class TaskStore:
                     and health.get("pid") == self.get(ident).get("pid")):
                 from tabularium.core import execution_host
                 execution_host.kill_tree(health["pid"])
-                self.move(ident, "stop", "interrupted", f"Worker stopped at {health.get('phase')}: no progress past its deadline. "
-                          "Saved tool outcomes must be checked before repeating an action.", quiet=True)
+                self.move(
+                    ident,
+                    "stop",
+                    "interrupted",
+                    f"Worker stopped at {health.get('phase')}: no progress past its deadline. "
+                    "Saved tool outcomes must be checked before repeating an action.",
+                    quiet=True,
+                    status_in=("running",),
+                    attempt_is=row["attempt"],
+                )
                 self.processes.pop(ident, None)
 
     def reap_orphans(self):
@@ -1540,7 +1587,7 @@ class TaskStore:
         db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
         try:
-            rows = list(db.execute("SELECT id,status,updated FROM tasks WHERE status IN ('starting','running','cancelling','pausing')"))
+            rows = list(db.execute("SELECT id,status,updated,attempt FROM tasks WHERE status IN ('starting','running','cancelling','pausing')"))
         finally:
             db.close()
         for row in rows:
@@ -1548,9 +1595,15 @@ class TaskStore:
             if row["status"] == "starting" and time.time() - row["updated"] < 30:
                 continue
             if not self.owner_alive(ident):
-                self.move(ident, "cancel" if row["status"] == "cancelling" else "stop",
-                          "cancelled" if row["status"] == "cancelling" else "interrupted",
-                          "Worker exited; inspect saved evidence before resume.", quiet=True)
+                self.move(
+                    ident,
+                    "cancel" if row["status"] == "cancelling" else "stop",
+                    "cancelled" if row["status"] == "cancelling" else "interrupted",
+                    "Worker exited; inspect saved evidence before resume.",
+                    quiet=True,
+                    status_in=(row["status"],),
+                    attempt_is=row["attempt"],
+                )
                 self.processes.pop(ident, None)
 
     def launch(self, row):
@@ -1615,10 +1668,9 @@ class TaskStore:
             db.close()
 
     def report_worker_failures(self, send):
-        """One plain notice when a background task has stopped for good (retry_interrupted will not rerun it),
-        independent of result ownership, acknowledged only after sending succeeds. Never the exception name or the
-        worker's internal note: those are the task's attention segment on the dashboard (2026-10-31, the owner on
-        "Worker error: ReplyMissing. Inspect worker.log...": "what the hell is this")."""
+        """One plain notice when an owner-facing background task has stopped for good (retry_interrupted will not rerun it),
+        acknowledged only after sending succeeds. Caller-owned tasks (`for_caller`: delegated requests, trials, diagnoses,
+        worktree harness builds) record their failure on the dashboard/caller ledger without messaging the owner's chat."""
         from tabularium.core.agent_runtime import runtime_words
         db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
         db.row_factory = sqlite3.Row
@@ -1627,6 +1679,10 @@ class TaskStore:
                                    "JOIN tasks t ON t.id=f.task WHERE f.notified=0"))
             for row in rows:
                 task = dict(row)
+                if self.for_caller(task["task"], db=db):
+                    db.execute("UPDATE worker_failures SET notified=1 WHERE task=?", (task["task"],))
+                    db.commit()
+                    continue
                 kind = "worker_failed_declined" if DECLINED_NOTE in (task["note"] or "") else "worker_failed"
                 msg = runtime_words(kind, task.get("request") or "", label=self.label(task), task=task["task"])
                 delivered = send(task["chat"], msg)
@@ -1664,12 +1720,26 @@ class TaskStore:
             if proc is None and time.time() - task["updated"] > 30:
                 dead = not self.lease_busy(ident)
             if dead and task["status"] == "pausing":
-                self.move(ident, "paused", "queued", "Paused for a release; resumes on the new build.", quiet=True)
+                self.move(
+                    ident,
+                    "paused",
+                    "queued",
+                    "Paused for a release; resumes on the new build.",
+                    quiet=True,
+                    status_in=("pausing",),
+                    attempt_is=task.get("attempt"),
+                )
                 self.processes.pop(ident, None)
             elif dead:
-                self.move(ident, "cancel" if task["status"] == "cancelling" else "stop",
-                          "cancelled" if task["status"] == "cancelling" else "interrupted",
-                          "Worker stopped. Saved tool outcomes must be checked before repeating an action.", quiet=True)
+                self.move(
+                    ident,
+                    "cancel" if task["status"] == "cancelling" else "stop",
+                    "cancelled" if task["status"] == "cancelling" else "interrupted",
+                    "Worker stopped. Saved tool outcomes must be checked before repeating an action.",
+                    quiet=True,
+                    status_in=(task["status"],),
+                    attempt_is=task.get("attempt"),
+                )
                 self.processes.pop(ident, None)
         self.stop_stalled()
         self.reap_orphans()
