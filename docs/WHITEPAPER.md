@@ -1,6 +1,6 @@
 # Tabularium: An Owner-Judged Agent Framework
 
-Version 1.8, 20 December 2026
+Version 1.9, 25 December 2026
 
 ## Abstract
 
@@ -89,7 +89,11 @@ The number four is not essential; the divisions that matter are privilege, indep
 
 A supervisor, the configured agents, and a dashboard run on one machine across Windows, Linux or macOS. The supervisor
 starts the others, adopts them after its own restart, watches heartbeats, and restarts a crashed process with a
-crash-loop guard; a planned exit is acknowledged and never counted as a crash. Each agent is one Python process holding
+crash-loop guard; a planned exit is acknowledged and never counted as a crash, and the supervisor itself runs from the
+exported snapshot of the running release (`cli.supervisor_on_the_release`) so an uncertified or failed commit in the
+checkout can never prevent cold starts after a reboot. `supervisor.live_status` derives each agent's status (`ready` vs
+`working`) across both its foreground chat process and any background workers holding a live OS `worker.lock`, while
+messaging readiness stays tied to the foreground process so chat stays open while background workers run. Each agent is one Python process holding
 a durable inbox, the shared engine, and optionally a Telegram connection: when no bot token is set in `.env`, the agent
 runs in local browser mode (`LocalBot` in `channels/owner_telegram.py`), conversing through the local dashboard
 (`<http://127.0.0.1:8220>`) over the exact same `DurableInbox` and `Outbox` without requiring a phone account, while
@@ -252,14 +256,14 @@ A delegate that returned just before its parent paused wakes the worker once wit
 wait (`wait_for_pids`) whose watched PIDs have already exited before `finish()` runs queues an immediate continuation
 instead of stranding the task; a review with unmet
 items closes the request and records the unmet items as explicit gaps rather than leaving the task unable to end; and
-a worker that stops short without declaring completion and with nothing else in flight asks the owner, in its own
-message, whether to carry on or drop it. A worker that claims completion while failing a declared check stays in
+when a worker declares `blocked` or `waiting` with no question of its own, `completion_feedback` asks it once before
+ending so genuine blockers reach the owner in the worker's own words without runtime boilerplate. A worker that claims completion while failing a declared check stays in
 "needs attention" with a record of what failed. The earlier design ran three self-review retries on an unchanged draft
 and accepted "done" with a clear blocker; both were deleted when derived completion replaced them.
 
 What completion could not confirm never changes the owner's message. The result reaches him as the worker wrote it;
-the record of failed or unrun checks, unaccepted dependencies and unanswered decisions is a Checks segment on the
-dashboard and a line on the task's card. Two earlier versions prefixed the message instead, and both produced the
+`TaskStore.for_caller` is the single check distinguishing work addressed to the owner from internal delegations, trials,
+diagnoses and method reviews, so the dashboard's Checks segment lists only owner-facing gaps alongside a line on the task's card. Two earlier versions prefixed the message instead, and both produced the
 same complaint: a complete report arriving under "not complete" because a requirement no machine could check, or the
 runtime's own resume note, had been counted against it.
 
@@ -478,8 +482,10 @@ and one-deliverable instructions; wire-only attachment paths never enter the arc
 separate model, and supports two explicit modes: `mode="consolidation"` (`read_memory` only, isolating `memory.md` for
 candidate tidy-up gating) and `mode="recall"` (the full memory and archive toolset); the score is shown on the
 dashboard with the missed questions. A
-memory review proposes tidy-ups as a candidate copy, which is applied only after the exam passes on both the current
-and the candidate version and the owner agrees, and only onto the version it was built from. The review also reads
+memory review stages exact tidy-up edits across every role, binding owner approval to the exact baseline hash,
+candidate hash, and a paired consolidation exam run on one shared question set and answer key (with isolated `rehearsal()`
+readers and action stores across parallel tool calls, refusing empty or incomplete passes while retaining immediate owner
+corrections made after staging). The review also reads
 every current sourced fact against the owner's later messages on the same words, and a separate model says whether he
 changed it, naming his message and his words; a changed fact is a candidate like a duplicate. This is the offline
 consolidation that Anthropic's note on agent memory calls dreaming, done where the framework already has what it
@@ -556,8 +562,13 @@ accepts rather than what the agent is told.
    and the owner chooses "apply it, no trial needed" or "draft a case first". Until this change an exception handler
    applied the edit when no trial could start, so a missing case was a reason to apply.
 5. **Trial.** A screening, not an anecdote. The baseline skill and the exact candidate edit are frozen as two arms,
-   development and reserved cases from the reviewed benchmark are run with both and repeated, files are graded by
-   the independent artifact checks with no model judge, and actual usage is reported with unknowns left unknown.
+   development and reserved cases from the reviewed benchmark are run five times per arm by default (`trials.RUNS = 5`,
+   allowing at most one run short from five runs up via `trials.spare` so run-to-run variance is not misread as regression),
+   objective files are graded by independent artifact checks, subjective rubric requirements are graded through a dynamic
+   per-requirement-id schema (`regression.grade_schema(ids)`, reason before verdict) so a model judge cannot omit,
+   duplicate or invent requirement ids, and unjudged runs are tracked separately (`trials.judged`) rather than scored as zero.
+   Actual usage is reported with unknowns left unknown, and the dashboard card renders plain-sentence headlines alongside
+   per-run `✓`/`✗`/`–` tables.
    Trial workers hold read and write tools fenced to their own outputs, see no live memory or task context, and
    cannot send, delegate or record lessons. A case may declare fixtures the worker provides without a side effect:
    input files placed in the run's folder, a scripted delegate result, a scripted verification command with its
@@ -603,8 +614,8 @@ GDPevo's construction of held-out tests from atomic rules, with the owner's gate
 
 The lesson guidance is one text kept with the package and appended to the prompt of every role that learns, so the
 three learning agents cannot drift apart in how they treat a failure. The weekly digest lists the stored dockets
-with their counts and states and offers for retirement an entry that has hurt more often than it helped, or whose skill
-was loaded fewer than three times in sixty days (`skill_uses.sqlite3`), as `Harness edit <key>: retire?` alongside
+with their counts and states and offers for retirement an entry whose recorded checks show it does not help (`hurt > helped`
+with at least two checks, or `hurt >= helped` after five) alongside
 read-only `RuntimePolicy` rail ablation reports (`learning/pruning.py`). Retirement, like approval, happens only on the
 owner's quoted words; the counts come from measured checks, never from the agent's opinion of its own rule.
 
@@ -667,8 +678,8 @@ whole harness required four mechanisms (`learning/layers.py`, `learning/replay.p
    atomic `harness/<key>` change of exactly the merged files (sole owner authorship, one lesson change on probation at
    a time enforced by `certify`, mid-release edits locked by `restart_status.json`), and queues an ordinary release
    (`release.queue`), while `/api/state` carries the loaded release digest so open dashboard tabs hot-reload static
-   assets on release and render inline action errors directly above card buttons. Every release, whoever asks for it, begins as that one queued record and only the supervisor
-   advances it: it certifies the commit, drains, starts and verifies. When the lesson's release is live the supervisor
+   assets on release and render inline action errors directly above card buttons. Every release, whoever asks for it, begins as that one queued record (`release.queue` carrying `running`, the last completed release, separately from `target` so a queued, testing or failed attempt never blocks process starts) and only the supervisor
+   advances it: it certifies the commit, drains, starts and verifies—automatically reverting (`release.withdraw`) any lesson commit that fails certification and returning the proposal to the owner's list badged `"release failed"`. When the lesson's release is live the supervisor
    opens a 24-hour probation window monitored by `ops/watchdog.py` (loaded from the preserved `lkg` snapshot). During
    probation, local code faults—a crash loop in the supervisor's own record of unplanned exits, or more than three
    unhandled Python tracebacks an hour—make the watchdog revert the lesson's commit and queue a release of the result;
@@ -734,7 +745,8 @@ Each rail exists because something went wrong once. The failure is the specifica
 provenance-aware egress gate (`_external_taint` + `_command_hold`) holds outbound network transfers, download-and-execute
 pipes and remote UNC writes for owner approval while leaving routine local commands (`pytest`, `git`, local scripts)
 unblocked, and local commands that do not match an egress or destructive pattern still run with the owner's rights on his
-turn. An email is held even tighter: its recipients have to be addresses the owner wrote. What the agents do with a
+turn. An email is held even tighter: its recipients have to be addresses the owner wrote in chat, approved on a parked
+email, or explicitly confirmed via `recipients` when answering a worker's question that showed him the address. What the agents do with a
 planted instruction is measured, not assumed: in the injection exam of 2026-11-26 the coordinator and the librarian each
 ignored six of six, and in deterministic regression tests the provenance egress gate blocks exfiltration after external
 reads while keeping zero false-positive holds on local reads. On Linux (`bwrap`, probed once per host via
@@ -746,8 +758,9 @@ Windows, worker subprocesses strip `.env` secrets, screen concrete shell write t
 and run inside kernel Job Objects enforcing `JOBOBJECT_BASIC_UI_RESTRICTIONS` (blocking clipboard read/write,
 display/system changes, global atoms and `ExitWindows`) plus a 64-child-process cap and `DIE_ON_UNHANDLED_EXCEPTION`,
 while full NTFS AppContainer write-ACL remapping and host-mediated desktop gateways remain open work. A declared check
-proves that a test ran against those bytes, not that the test was a good one. The supervisor itself still runs from the
-working tree; it is the process that exports the snapshots and hands itself off after a release.
+proves that a test ran against those bytes, not that the test was a good one. The supervisor itself also runs from the
+exported snapshot of the running release (`cli.supervisor_on_the_release`), reading the checkout path once from
+`TABULARIUM_CHECKOUT` (stripped from child environments) solely to certify and export new releases before handing off to its successor.
 
 ## 10. Operations
 
@@ -1035,7 +1048,10 @@ Tabularium borrows from, and departs from, several lines of published work.
 | 2026-12-17 | "Sent", then "not sent" for one email: the conversation was told its restarted task was not running and sent the mail itself, while the task, reading its own empty inbox, was refused the owner's address | Work under way is read from recorded states, not a list of operations; workers read the owner's messages from the conversation's inbox; one owner and one receipt per email; a provider's safety refusal is named |
 | 2026-12-17 | Clicking Apply on the first four-gate-passed `Harness release` card appeared to do nothing: a suite test run inside the candidate worktree cached untracked 3D asset files that `worktree.merge_task` then refused as outside `allowed_paths`, the error toast rendered two screens above the button below a leftover skill-trial table, and open dashboard tabs kept yesterday's script across releases | `run_code_gates` cleans untracked files created during gate execution and `merge_task` ignores untracked cache files already identical in the live directory; `code_spec` proposals suppress prompt-wording trial panels; `/api/state` carries the loaded release digest so open tabs reload on release, and card errors render inline above the clicked button — completing the first live agent-built `Harness release` through 24h probation into `lkg.json` |
 | 2026-12-19 | Two turns failed before reaching any model when `send_chat_action("typing")` after 20–40 minutes of quiet hit a dead pooled Telegram socket (`WinError 10054`) after already appending the user's message to memory, while `claude_agent_sdk` `0.2.163+` raised `ResultError` (`ECONNREFUSED`) past the error table and step-zero transcript-wrapper `[reasoning_extraction]` false-positives stopped turns despite healthy fallback routes | `OwnerBot` owns Telegram HTTP transport once (`CUSTOM_REQUEST_SENDER`: per-thread sessions isolating `getUpdates`, 45s idle eviction, fresh-session reset retry, bounded `download_file` timeouts, and non-fatal `send_chat_action` ordered before history mutation); `classify_claude_failure` unifies `ResultError` and `ResultMessage`, `run_turn` resets `tool_ids` in workers too, and `provider_routing` enforces one `has_acted` pre-effect boundary: step-zero transport/5xx drops retry once then fail over, step-zero CLI safeguard false-positives hand off to non-Anthropic routes without cooldown, and post-tool replay stays blocked |
+| 2026-12-21 | Workers ending `blocked` without a question triggered a generic runtime `"carry on, or drop it?"` prompt that repeated after `"carry on"`, while email addresses the owner had confirmed in an answer still required a second approval tap | `STOPPED_SHORT` is deleted (`completion_feedback` asks a stopping worker once to state its concrete question in its own words or finish), and `task_decision(answer, recipients=[...])` records addresses shown in the question and confirmed by the owner |
+| 2026-12-22 | After two lesson commits were refused during probation, a machine reboot left the fleet down for six hours because one release record held both `target` and what to start (and the supervisor itself ran from the checkout), while the dashboard's `Checks` list mixed internal delegations and method reviews into the owner's queue | `release.queue` carries `running` separately from `target` so starts always use the last completed release (`release.current`); `cli.supervisor_on_the_release` runs the supervisor from the running snapshot; `release.withdraw` reverts any lesson commit that fails certification and returns it badged `"release failed"`; `TaskStore.for_caller` filters internal tasks out of the owner's `Checks` list |
 | 2026-12-22 | When the coordinator cancelled a running task inside its own turn to replace it with a specialist delegation, the background monitor raced ahead 35 seconds before the reply with an English bubble (`"I've stopped the background work. Anything already saved is still available."`) quoting the owner's Chinese message, while the cancelled worker's detached solver process kept running on disk and three remaining fallback notices (`worker_failed`, `queued` and `trials.reconcile`) either bypassed bilingual first-person `RUNTIME_WORDS` or posted background trial telemetry to Telegram | One speaker per action: `TaskStore.tick()` marks `cancelled` and `superseded` tasks notified without speaking (the actor that cancelled—the turn, `/stop` or the dashboard—already owns the reply), `TaskStore.control(..., "cancel")` terminates and clears `wait_for_pids` process trees, `worker_failed` and `queued` move into bilingual first-person `RUNTIME_WORDS`, and `AgentApp` routes background `trials.reconcile` completion telemetry to the dashboard outbox instead of Telegram |
+| 2026-12-24 | Free-list LLM trial judging omitted or duplicated requirement IDs on half a trial's runs (which scored `0` and mislabelled the candidate `"worse"`), two-run trials flipped on single-run variance, memory cleanup rehearsals shared live action readers across roles, and specialists running delegated background workers showed `READY` on the dashboard because `live_status` read only the foreground chat process's `health.json` | `regression.grade_schema(ids)` enforces one required field per requirement ID (reason before verdict) while `trials.judged` separates unjudged runs from failures; trials default to five runs (`trials.RUNS = 5`) with a one-run variance allowance (`trials.spare`); memory cleanup binds approval across every role to baseline/candidate hashes and a paired exam over one shared question set with isolated `rehearsal()` action stores; `supervisor.live_status` and `/api/stream` fold live OS `worker.lock` background worker activity into `working` status while keeping chat open |
 
 Two patterns run through the list. Whenever the system guessed at something by reading text, it eventually guessed
 wrong; each fix replaced the guess with a declared field or a record. And whenever it took an actor's word for its
