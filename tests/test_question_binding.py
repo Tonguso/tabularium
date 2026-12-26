@@ -154,6 +154,33 @@ class QuestionBinding(unittest.TestCase):
         self.assertEqual({x['question']: x['id'] for x in a._background.decisions(1)},
                          {'Draw baskets?': d['id'], 'Which font?': out.decision_id})
 
+    def test_a_reply_that_rewords_a_tasks_open_question_is_delivered_and_the_question_takes_its_words(self):
+        """2026-12-26 13:08: the reply declared the open decision with other words, the binding was dropped, the new
+        question was refused because the task already had one, and the owner got "something went wrong"."""
+        for name in roster.agents():
+            a = self.agent(name)
+            task = a._background.start(1, 'Make a report', completion_items=WORK)['id']
+            d = a._background.ask(1, task, 'Choose A or B')
+            td.bind_messages(a._background, d['id'], [900])
+            r = Reply('One thing is open: A, or B?', question='A, or B?', decision_id=d['id'])
+            r.decision_task_id = task
+            out = td.verify_reply(a, [], 1, r)
+            self.assertEqual(out.decision_id, d['id'])
+            self.assertEqual([(x['id'], x['question']) for x in a._background.decisions(1, task)], [(d['id'], 'A, or B?')])
+            self.assertEqual(td.by_message(a._background, 1, 900)['id'], d['id'])      # his reply to the first wording still binds
+            self.assertRaises(ValueError, a._background.ask, 1, task, 'Something else?')   # through the tool: still refused
+
+    def test_a_question_on_a_task_that_cannot_hold_it_is_a_conversation_question(self):
+        a = self.agent()
+        s = a._background
+        task = s.start(1, 'Make a report', completion_items=WORK)['id']
+        put(s, task, 'finished')
+        r = Reply('Done earlier. Shall I extend it?', question='Shall I extend it?')
+        r.decision_task_id = task
+        out = td.verify_reply(a, [], 1, r)
+        self.assertEqual([x['id'] for x in s.decisions(1, 0)], [out.decision_id])
+        self.assertEqual(s.decisions(1, task), [])
+
     def test_verified_current_answer_resumes_once_and_preserves_other_decisions(self):
         a = self.agent()
         s = a._background

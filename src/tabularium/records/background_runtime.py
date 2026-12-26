@@ -862,9 +862,9 @@ class TaskStore:
         from tabularium.records.task_decisions import pending
         return pending(self, chat, task)
 
-    def ask(self, chat, ident, question):
+    def ask(self, chat, ident, question, said=False):
         from tabularium.records.task_decisions import ask
-        return ask(self, chat, ident, question)
+        return ask(self, chat, ident, question, said)
 
     def answer(self, chat, decision, answer, source_id, quote):
         from tabularium.records.task_decisions import answer_user

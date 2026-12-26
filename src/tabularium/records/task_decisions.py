@@ -81,7 +81,11 @@ def lapsed(store, chat, since=None):
         db.close()
 
 
-def ask(store, chat, ident, question):
+def ask(store, chat, ident, question, said=False):
+    """The pending decision that asks `question`, created when there is none. A task holds one open question.
+    `said` marks a question that is already in a reply being delivered: the owner reads those words whatever is
+    recorded, so the task's open question takes them (same decision, same messages bound to it). Asked through the
+    tool, where nothing has been said yet, different words are refused and the agent can choose."""
     question = question.strip()
     if not question or len(question) > 6000:
         raise ValueError("A decision needs a nonempty question, at most 6000 characters.")
@@ -104,9 +108,13 @@ def ask(store, chat, ident, question):
             args.append(question)
         old = db.execute(query, args).fetchone()
         if old:
-            # Never silently replace a question already shown to the user.
             if old["question"] != question:
-                raise ValueError("This task already has a pending question; resolve it before asking another.")
+                if not said or old["kind"] != "question":
+                    # Never silently replace a question already shown to the user.
+                    raise ValueError("This task already has a pending question; resolve it before asking another.")
+                db.execute("UPDATE decisions SET question=?,updated=? WHERE id=?", (question, time.time(), old["id"]))
+                db.commit()
+                return dict(db.execute("SELECT * FROM decisions WHERE id=?", (old["id"],)).fetchone())
             return dict(old)
         now = time.time()
         key = db.execute("INSERT INTO decisions(task,chat,question,created,updated) VALUES (?,?,?,?,?)",
@@ -837,7 +845,7 @@ def declare_question(store, chat, result, task):
     if error:
         raise ValueError(error)
     decision = int(getattr(result, 'decision_id', 0))
-    row = next(d for d in store.decisions(chat) if d['id'] == decision) if decision else store.ask(chat, task, result.question)
+    row = next(d for d in store.decisions(chat) if d['id'] == decision) if decision else store.ask(chat, task, result.question, said=True)
     result.decision_id = row['id']
     return row['id']
 
@@ -856,7 +864,17 @@ def verify_reply(agent, messages, chat, result):
             agent._inbox.record_event("status_mismatch", model="decision_id", role="foreground")
             result.decision_id = 0
         if getattr(result, "question", ""):
-            declare_question(agent._background, chat, result, task)
+            # The reply is written and will be delivered: its question is recorded where it can be, never a reason
+            # to drop the reply. 2026-12-26 13:08: a reply that repeated a task's open question in other words was
+            # refused here and the owner got "something went wrong" instead of it. A task that cannot hold the
+            # question (finished, gone, or waiting on an action) leaves it a conversation question.
+            try:
+                declare_question(agent._background, chat, result, task)
+            except ValueError as exc:
+                if not task:
+                    raise
+                print(f"[decision] question kept as a conversation question; task {task} cannot hold it: {exc}")
+                declare_question(agent._background, chat, result, 0)
     if not agent.BACKGROUND_TASK_ID:
         _lapse_conversation_questions(agent, chat, int(getattr(result, "decision_id", 0) or 0))
     mismatches = []
