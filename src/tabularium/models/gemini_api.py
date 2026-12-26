@@ -311,10 +311,30 @@ class GeminiGenerate:
         return Exchange(text=text, blocks=blocks, calls=calls, truncated=truncated, stop=stop, history=api_messages)
 
 
+EFFORT_SUFFIXES = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+
+
+def resolve_model(model: str) -> tuple[str, str | None]:
+    """Translate an optional `-low`/`-medium`/`-high` effort suffix on a Gemini model ID into
+    `(api_model, thinking_level)` for `v1beta/models/{api_model}:generateContent`."""
+    raw = (model or "").strip()
+    base, sep, tail = raw.rpartition("-")
+    if sep and base.startswith("gemini-") and tail.lower() in EFFORT_SUFFIXES:
+        return base, EFFORT_SUFFIXES[tail.lower()]
+    return raw, None
+
+
 def generate(agent, model, body, timeout, post=None):
     post = post or requests.post
-    response = post(ENDPOINT.format(model=model), json=body, timeout=timeout,
-                         headers={"x-goog-api-key": agent.GEMINI_API_KEY, "Content-Type": "application/json"})
+    api_model, thinking_level = resolve_model(model)
+    payload = body
+    if thinking_level:
+        gen_cfg = dict(body.get("generationConfig") or {})
+        if "thinkingConfig" not in gen_cfg:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level}
+            payload = {**body, "generationConfig": gen_cfg}
+    response = post(ENDPOINT.format(model=api_model), json=payload, timeout=timeout,
+                    headers={"x-goog-api-key": agent.GEMINI_API_KEY, "Content-Type": "application/json"})
     if response.status_code != 200:
         raise GeminiAPIError(response.status_code, response.text)
     return response.json()

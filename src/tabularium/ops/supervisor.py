@@ -615,8 +615,7 @@ def main():
             st = read_json(ROOT / name / "task_state" / "selftest.json")
             if st and not st.get("ok") and selftest_told.get(name) != st.get("time"):
                 told(name, st.get("time"))
-                notify_owner(f"{name}'s daily self-test failed: {str(st.get('error') or st.get('reply'))[:200]}. "
-                             "The process is up but a real turn does not complete; inspect its log.")
+                notify_owner(f"{name}'s daily self-test failed: {str(st.get('error') or st.get('reply'))[:300]}")
             # The weekly memory exam is shown on the dashboard with its questions; it is not sent to Telegram
             # (the owner, 2026-10-24: [quote removed]).
         write_state(children, paused)

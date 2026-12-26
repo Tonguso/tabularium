@@ -18,6 +18,7 @@ from tabularium.memory.conversation_recall import BACKGROUND_SOURCE_SQL, is_back
 QUIET_SECONDS = 600
 MIN_MESSAGE_CHARS = 20
 MAX_BATCH = 12
+REPLY_CONTEXT_CHARS = 800
 
 EXTRACT_SYSTEM = (
     "You extract only durable owner decisions, standing preferences, or durable organizational/domain facts from an "
@@ -39,9 +40,12 @@ or reversed an existing fact (in which case set `supersedes` to that existing 16
 
 For each extracted item:
 - `message_id`: exact integer id of {owner}'s message above
-- `quote`: an EXACT verbatim substring copied character-for-character from that message (at most 300 chars)
+- `quote`: an EXACT verbatim substring copied character-for-character from that message (at most 300 chars); never
+  quote the assistant context, which is not {owner}'s words
 - `kind`: "user_preference", "user_decision", or "domain_fact" (organizational structure, team roles, project/system purpose, standing scope)
-- `content`: concise one-sentence statement of the durable fact
+- `content`: concise one-sentence statement of the durable fact. It may state only what {owner}'s message says, read in
+  light of the assistant turn shown under it as context. Add no scope qualifier (frequency or horizon, market, asset class,
+  instrument, system) that neither the message nor that context states. Skip a message whose subject cannot be determined.
 - `supersedes`: 16-hex id of the prior fact this reverses/replaces, or ""
 Return `{{"items": []}}` when nothing durable is present."""
 
@@ -79,6 +83,23 @@ def _load_state(agent_dir) -> dict:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+def _reply_context(db, chat_id: int, message_id: int) -> str:
+    """Return the nearest earlier conversational assistant turn in the chat, truncated, or "" when there is none."""
+    row = db.execute(
+        f"SELECT text FROM messages WHERE chat=? AND speaker='assistant' AND {BACKGROUND_SOURCE_SQL} AND id<? ORDER BY id DESC LIMIT 1",
+        (str(chat_id), int(message_id)),
+    ).fetchone()
+    text = ((row["text"] if row else "") or "").strip()
+    return text[:REPLY_CONTEXT_CHARS] + ("…" if len(text) > REPLY_CONTEXT_CHARS else "")
+
+
+def _render_candidate(c: dict) -> str:
+    line = f"- message {c['id']} ({c['said_at']}): {json.dumps(c['text'], ensure_ascii=False)}"
+    if c.get("context"):
+        line += f"\n  context, the assistant turn it replies to (not the owner's words): {json.dumps(c['context'], ensure_ascii=False)}"
+    return line
 
 
 def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
@@ -130,7 +151,10 @@ def extract_for_chat(runtime, chat_id: int, examiner=None) -> dict:
     existing_facts = memory_review.sourced_facts(mem_path.read_text(encoding="utf-8-sig"))
     # `record_fact` prepends newest facts right under `## Sourced facts`, so slice from the head (newest first).
     existing_block = "\n".join(f"- {f['id']}: {f['content']}" for f in existing_facts[:80]) or "(none)"
-    msg_block = "\n".join(f"- message {c['id']} ({c['said_at']}): {json.dumps(c['text'], ensure_ascii=False)}" for c in candidates)
+    with closing(recall.connect()) as db:
+        for c in candidates:
+            c["context"] = _reply_context(db, chat_id, c["id"])
+    msg_block = "\n".join(_render_candidate(c) for c in candidates)
 
     raw = examiner(EXTRACT_PROMPT.format(existing=existing_block, messages=msg_block, owner=roster.owner()), EXTRACT_SCHEMA)
     parsed = json.loads(raw or "{}")

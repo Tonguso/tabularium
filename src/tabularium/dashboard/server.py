@@ -284,9 +284,10 @@ def state():
         except (sqlite3.Error,ValueError,TypeError):
             agent['today']={'turns':0,'input_per_turn':None,'output':None,'cache_pct':None}
         if agent['selftest'] and not agent['selftest'].get('ok'):
-            agent['errors'].append('Daily self-test failed: a real turn does not complete. '+str(agent['selftest'].get('error') or '')[:160])
-        elif agent['selftest'] and agent['selftest'].get('fallback'):
-            agent['errors'].append('Self-test passed on the fallback route ('+str(agent['selftest'].get('route'))+'), not the first choice.')
+            agent['errors'].append('Self-test failed: '+str(agent['selftest'].get('error') or 'a real turn does not complete')[:300])
+        for row in (agent['selftest'] or {}).get('routes') or []:      # signed out: only a person can bring it back
+            if row.get('ok') is None and not row.get('limit'):
+                agent['errors'].append(str(row.get('label'))+' could not be asked by the self-test: '+str(row.get('error'))[12:200])
         # Weekly memory checks (2026-10-11): the exam says whether he remembers this week's facts, the review how much
         # of memory.md is ready for a clean-up he must propose to the owner first.
         agent['memory_exam']=read_json(folder/'memory_exam.json')

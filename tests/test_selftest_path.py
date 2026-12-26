@@ -9,6 +9,7 @@ import json, sys, tempfile, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 from agent_harness import load_agent
+ROUTES = {"enabled": True, "routes": [{"kind": "anthropic_subscription", "model": "claude-test"}]}
 
 
 class SelftestPath(unittest.TestCase):
@@ -16,9 +17,10 @@ class SelftestPath(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "coordinator"; root.mkdir()
             runtime = load_agent("coordinator", root)["runtime"]
+            (root / "routing.json").write_text(json.dumps(ROUTES), encoding="utf-8")
             seen = []
 
-            def fake_run_turn(messages, chat_id):
+            def fake_run_turn(messages, chat_id, route=None):
                 seen.append(messages[-1]["content"])
                 messages.append({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "x"}}]})
                 return "OK"
@@ -42,6 +44,7 @@ class SelftestPath(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "coordinator"; root.mkdir()
             runtime = load_agent("coordinator", root)["runtime"]
+            (root / "routing.json").write_text(json.dumps(ROUTES), encoding="utf-8")
             def broken(message, nudge=True):
                 raise NameError("name '_language_hint' is not defined")
             runtime.compose_turn = broken
@@ -49,24 +52,17 @@ class SelftestPath(unittest.TestCase):
             self.assertFalse(record["ok"])
             self.assertIn("NameError", record["error"])
 
-    def test_a_turn_no_route_answered_names_no_answering_route(self):
-        """routing_state.json names the last route tried; a clean install with no route signed in was recorded and
-        printed as 'passed on the fallback route anthropic_api' just before 'FAILED' (2026-11-27)."""
-        from tabularium.core.agent_runtime import atomic_json
+    def test_an_agent_with_no_model_sequence_fails_with_that_reason(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "coordinator"; root.mkdir()
             runtime = load_agent("coordinator", root)["runtime"]
-            routes = [{"kind": "anthropic_subscription", "model": "claude-test"}, {"kind": "anthropic_api", "model": "claude-test"}]
-            (root / "routing.json").write_text(json.dumps({"enabled": True, "routes": routes}), encoding="utf-8")
-            def no_route(messages, chat_id):
-                atomic_json(runtime.RUNTIME_DIR / "task_state" / "routing_state.json",
-                            {"route": routes[-1], "status": "attempting", "updated": 0})
-                raise RuntimeError("No configured route is available.")
-            runtime.run_turn = no_route
+            (root / "routing.json").write_text(json.dumps(ROUTES), encoding="utf-8")
+            (root / "routing.json").unlink(missing_ok=True)
+            runtime.run_turn = lambda messages, chat_id, route=None: "OK"
             record = runtime.run_selftest()
             self.assertFalse(record["ok"])
-            self.assertEqual(record["route"], "")
-            self.assertFalse(record["fallback"])
+            self.assertIn("No model sequence configured", record["error"])
+            self.assertEqual(record["routes"], [])
 
 
 if __name__ == "__main__":

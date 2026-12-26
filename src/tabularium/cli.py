@@ -139,10 +139,10 @@ def worker(argv):
 
 
 def probe(argv):
-    """One real turn of an agent on the source this process runs: its real prompt, tools, memory and routes, the
-    self-test turn after a conversation, with its runtime records in the folder given. The supervisor runs it on the
-    tested release before any process is replaced (ops/release.prove). The turn must be answered on the route the
-    next live turn would try first; an answer from a fallback means that route failed. Prints one PROBE line."""
+    """One real turn of an agent on every route of its sequence, on the source this process runs: its real prompt,
+    tools and memory, the self-test turn after a conversation, with its runtime records in the folder given. The
+    supervisor runs it on the tested release before any process is replaced (ops/release.prove). A route that does
+    not answer fails the probe, whichever place it has in the sequence. Prints one PROBE line."""
     import json
     from tabularium.core import roster
     if len(argv) != 2 or argv[0] not in roster.agents():
@@ -150,13 +150,9 @@ def probe(argv):
     os.environ["TABULARIUM_PROBE_DIR"] = str(Path(argv[1]).resolve())
     from tabularium import paths
     from tabularium.agents import build
-    from tabularium.models import provider_routing
     agent = build(paths.agent_dir(argv[0]), argv[0])
     agent.send_message = lambda *args, **kwargs: None
-    expected = provider_routing.first_open(agent.AGENT_DIR)
     record = agent.run_selftest(follow_up=True)
-    if record["ok"] and expected and record.get("route") != expected["kind"]:
-        record.update(ok=False, error=f"answered on {record.get('route') or 'no route'}; {expected['kind']} did not answer")
     print("PROBE " + json.dumps(record, ensure_ascii=False))
     return None if record["ok"] else "probe failed: " + record["error"]
 

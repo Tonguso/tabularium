@@ -344,12 +344,13 @@ def test_version(root, target):
     return target
 
 
-PROBE_SECONDS = 420               # one real turn: the CLI start, the model and one tool call
+PROBE_SECONDS = 900               # one real turn on each route of an agent's sequence: the CLI start, the model, one tool call
 
 
 def prove(root, target, agents):
-    """Each agent answers one real turn on release `target` before any process is replaced: `tabularium probe` in its
-    own process, on the release's exported source, with the agent's real prompt, tools and routes. The suites replace
+    """Each agent answers one real turn on every route of its sequence on release `target` before any process is
+    replaced: `tabularium probe` in its own process, on the release's exported source, with the agent's real prompt
+    and tools. The suites replace
     the model with a stand-in, so they cannot see a request the provider refuses (2026-11-24: a fifth cache marker
     passed every test and failed every turn for an hour). Raises naming each agent that did not answer."""
     import sys

@@ -20,6 +20,21 @@ class Routing(unittest.TestCase):
                        for k in ['openai_subscription','anthropic_subscription','openai_api']]
         routing.save(self.root, {'enabled': True, 'routes': self.routes})
 
+    def test_a_turn_asked_of_one_route_runs_on_it_alone_even_while_it_is_skipped(self):
+        """The self-test asks each route in turn (2026-12-26): the one named, cooling or not, and nothing behind it."""
+        (self.root/'task_state').mkdir(exist_ok=True)
+        routing.atomic_json(self.root/'task_state'/'route_openai_api.json',
+                            {'model': 'gpt-test', 'reason': 'Provider rejected the request (404)', 'retry_at': time.time()+900})
+        seen = []
+        self.agent.run_turn_openai.side_effect = lambda messages, chat: seen.append(routing.ACTIVE.get()['kind']) or 'OpenAI'
+        self.assertEqual(routing.run(self.agent, [], 1, self.routes[2]), 'OpenAI')
+        self.assertEqual(seen, ['openai_api'])
+        self.assertEqual(routing.read(self.root/'task_state'/'route_openai_api.json'), {})     # it answered: no longer skipped
+        self.agent.run_turn_openai.side_effect = routing.Unavailable('Provider rejected the request (404): no such model', 900)
+        with self.assertRaisesRegex(RuntimeError, 'no such model'):
+            routing.run(self.agent, [], 1, self.routes[2])
+        self.agent.run_turn_anthropic.assert_not_called()
+
     def test_order_and_completed_tool_receipt_survive_handoff(self):
         history = [{'role': 'user', 'content': 'Send once'}]
         def first(messages,chat):

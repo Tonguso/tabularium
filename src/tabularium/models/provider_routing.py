@@ -157,14 +157,6 @@ def cooling(record, route):
     return record.get('model') == route['model'] and record.get('retry_at', 0) > time.time()
 
 
-def first_open(root):
-    """The route the next turn tries first: the first of the sequence that is not cooling down. None when all are."""
-    for route in effective_routes(root):
-        if not cooling(read(Path(root)/'task_state'/('route_'+route['kind']+'.json')), route):
-            return route
-    return None
-
-
 def override_label(current):
     until = time.strftime('until %Y-%m-%d %H:%M', time.localtime(current['expires'])) if current.get('expires') else 'until cleared'
     return f"Temporary override: {label(current)} ({until})"
@@ -261,8 +253,11 @@ def _transient_pre_act_unavailable(rejected: Unavailable) -> bool:
     return any(w in low for w in ('temporarily unavailable', 'timed out', 'connection failed'))
 
 
-def run(agent, messages, chat):
-    routes = effective_routes(agent.AGENT_DIR)
+def run(agent, messages, chat, only=None):
+    """One turn on the first route of the sequence that answers. `only` names a single route to run the turn on,
+    cooling or not, with nothing behind it: the self-test asks every configured route this way, so a route that is
+    wrong is found before a turn has to fall back on it."""
+    routes = [only] if only else effective_routes(agent.AGENT_DIR)
     reasons = []
     declined_exc = None
     agent._review_counts[chat] = 0
@@ -273,7 +268,7 @@ def run(agent, messages, chat):
             continue
         cooldown_path = agent.AGENT_DIR/'task_state'/('route_'+route['kind']+'.json')
         cooldown = read(cooldown_path)
-        if cooling(cooldown, route):
+        if cooling(cooldown, route) and not only:
             reasons.append(KINDS[route['kind']] + ': ' + cooldown.get('reason', 'cooldown'))
             continue
         token = ACTIVE.set(route)
@@ -350,4 +345,6 @@ def run(agent, messages, chat):
             ACTIVE.reset(token)
     if declined_exc is not None:
         raise declined_exc
+    if only:
+        raise RuntimeError('; '.join(reasons) or 'The route did not answer.')
     raise RuntimeError('No configured route is available. ' + '; '.join(reasons) + '. Completed tool records are preserved.')

@@ -736,7 +736,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         from tabularium.models.gemini_api import GeminiGenerate          # the key route, no harness (2026-11-15)
         return turn_loop.run(self, messages, chat_id, GeminiGenerate(self, chat_id))
 
-    def run_turn(self, messages: list, chat_id: int) -> str:
+    def run_turn(self, messages: list, chat_id: int, route=None) -> str:
         # The loop guards count within one turn: a failure in the owner's last request must not carry a
         # streak into his next one, and a resumed worker starts clean.
         if getattr(getattr(self, "_inbox", None), "local", None) is not None:
@@ -748,7 +748,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         if hasattr(self, "_external_taint"):
             self._external_taint.pop(chat_id, None)
         from tabularium.core.session_lifecycle import continue_turn
-        result = continue_turn(self, messages, chat_id, lambda: self._routing.run(self, messages, chat_id))
+        result = continue_turn(self, messages, chat_id, lambda: self._routing.run(self, messages, chat_id, route) if route
+                               else self._routing.run(self, messages, chat_id))
         if self.BACKGROUND_TASK_ID or self._rehearsing:
             return result
         corrected = getattr(result, "correction", ())

@@ -175,38 +175,95 @@ class SelfChecks:
         return True
 
     def run_selftest(self, follow_up=False):
-        """One real turn, composed the way the message handler composes it (compose_turn on a synthetic Telegram
-        message) after SELFTEST_HISTORY, and run through run_turn: the model must call read_file on the identity
-        file and answer OK. The release probe (tabularium probe) runs this same turn on the source under test, and
-        with follow_up a second message in the same conversation: the request of a second turn repeats what the
-        first one sent and adds to it (models/conversation_blocks), and only a second turn sends that form.
+        """One real turn on every route of the agent's sequence, each composed the way the message handler composes
+        it (compose_turn on a synthetic Telegram message) after SELFTEST_HISTORY, and run through run_turn on that
+        route alone: the model must call read_file on the identity file and answer OK. The release probe (tabularium
+        probe) runs this on the source under test, and with follow_up a second message in the same conversation:
+        the request of a second turn repeats what the first one sent and adds to it (models/conversation_blocks),
+        and only a second turn sends that form.
+        Until 2026-12-26 only the route the next turn would try first was asked, so a route behind it was first
+        tried on the day the one in front ran out: a model name its provider does not serve sat in one agent's
+        sequence unseen, and every task that agent started failed for two hours (2026-12-25). A route whose usage
+        limit is reached, or that is signed out, waits for a person and not for a change of code: it is recorded
+        as not tested (the dashboard names a signed-out one) and fails nothing. Any other route that does not
+        answer fails the self-test, and it passes only when at least one answered.
         Result in task_state/selftest.json; the supervisor tells the owner on failure, the dashboard shows it.
         Runs under the chat lock so it never interleaves with a real conversation turn (2026-10-11). Nothing is sent
         to Telegram. Before 2026-10-11 18:00 this bypassed the handler and passed while every real message failed."""
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.core.agent_runtime import atomic_json
-        from types import SimpleNamespace
         path = self.RUNTIME_DIR / "task_state" / "selftest.json"
+        selftest_chat = -999
+        started = time.time(); error = ""; rows = []
+        try:
+            routes = self._routing.effective_routes(self.AGENT_DIR)
+            self.ensure_initialised(OWNER_CHAT_ID)
+            if OWNER_CHAT_ID in self.model_providers:
+                self.model_providers[selftest_chat] = self.model_providers[OWNER_CHAT_ID]
+            if OWNER_CHAT_ID in self.anthropic_models:
+                self.anthropic_models[selftest_chat] = self.anthropic_models[OWNER_CHAT_ID]
+            if OWNER_CHAT_ID in self.openai_models:
+                self.openai_models[selftest_chat] = self.openai_models[OWNER_CHAT_ID]
+            rows = [self._selftest_route(route, selftest_chat, follow_up) for route in routes]
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:300]}"
+        answered = [row for row in rows if row["ok"]]
+        failed = [row for row in rows if row["ok"] is False]
+        ok = bool(answered) and not failed and not error
+        if failed:
+            error = failed[0]["error"] if len(rows) == 1 else "; ".join(f"{row['label']}: {row['error']}" for row in failed)
+        elif rows and not answered:
+            error = "no route could be tested: " + "; ".join(f"{row['label']}: {row['error']}" for row in rows)
+        record = {"time": time.time(), "ok": ok, "seconds": round(time.time() - started, 1),
+                  "reply": (answered or failed or [{"reply": ""}])[0]["reply"], "error": error, "routes": rows}
+        if follow_up:
+            # What each turn read from the provider's cache and wrote to it; the second should write little.
+            try:
+                from tabularium.models.usage import decode
+                with self._inbox.db() as db:
+                    usage = db.execute("SELECT metrics, role FROM usage_events WHERE kind='response' AND created>=? ORDER BY id", (started,)).fetchall()
+                record["cache"] = [{k: decode(r[0], r[1] or "").get(k) for k in ("cache_read", "cache_write")} for r in usage]
+            except (sqlite3.Error, ValueError) as exc:
+                record["cache"] = f"unread: {type(exc).__name__}"
+        atomic_json(path, record)
+        print(f"[selftest] {'passed' if ok else 'FAILED'} in {record['seconds']}s" + (f": {error}" if error else ""))
+        return record
+
+    def _selftest_route(self, route, selftest_chat, follow_up):
+        """The self-test conversation on one route. ok is True when it answered, False when it did not, and None when
+        it waits for a person (its usage limit is reached, or its subscription is signed out: the routing record's
+        `notified`): no release causes that and none repairs it."""
+        import copy
+        from types import SimpleNamespace
+        row = {"kind": route["kind"], "model": route["model"], "label": self._routing.label(route),
+               "ok": None, "seconds": 0, "reply": "", "error": ""}
+        cooldown_path = self.AGENT_DIR / "task_state" / f"route_{route['kind']}.json"
+
+        def waiting(asked):
+            """The routing record when this route waits for a person. Before asking, only a reached limit counts:
+            a signed-out route is asked again, since someone may have signed it in."""
+            cooldown = self._routing.read(cooldown_path)
+            if self._routing.cooling(cooldown, route) and (cooldown.get("quota") or (asked and cooldown.get("notified"))):
+                return cooldown
+            return None
+
+        def not_tested(cooldown):
+            limit = bool(cooldown.get("quota"))
+            row.update(ok=None, limit=limit, error="not tested: " + ("its usage limit is reached" if limit else str(cooldown.get("reason") or "it needs attention")))
+            return row
+        if waiting(False):
+            return not_tested(waiting(False))
         target = self.AGENT_DIR / "SKILL.md"
         text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change nothing.] "
                 f"Call read_file on {target} (a few lines are enough), then reply with exactly the word OK.")
-        selftest_chat = -999
         incoming = SimpleNamespace(chat=SimpleNamespace(id=selftest_chat), text=text, date=int(time.time()), reply_to_message=None)
-        import copy
         messages = roster.fill(copy.deepcopy(list(self.SELFTEST_HISTORY)))
         before = len(messages)
         started = time.time(); reply = ""; error = ""; ok = False
-        self.ensure_initialised(OWNER_CHAT_ID)
-        if OWNER_CHAT_ID in self.model_providers:
-            self.model_providers[selftest_chat] = self.model_providers[OWNER_CHAT_ID]
-        if OWNER_CHAT_ID in self.anthropic_models:
-            self.anthropic_models[selftest_chat] = self.anthropic_models[OWNER_CHAT_ID]
-        if OWNER_CHAT_ID in self.openai_models:
-            self.openai_models[selftest_chat] = self.openai_models[OWNER_CHAT_ID]
         with self.get_chat_lock(selftest_chat):
             try:
                 messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
-                reply = self.run_turn(messages, selftest_chat) or ""
+                reply = self.run_turn(messages, selftest_chat, route) or ""
                 used_tool = any(isinstance(m.get("content"), list) and any(isinstance(b, dict) and b.get("type") == "tool_use" for b in m["content"])
                                for m in messages[before:])
                 ok = "OK" in reply.upper() and used_tool
@@ -216,37 +273,14 @@ class SelfChecks:
                     incoming.text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change "
                                      "nothing.] Reply with exactly the word OK once more; call no tool.")
                     messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
-                    ok = "OK" in (self.run_turn(messages, selftest_chat) or "").upper()
+                    ok = "OK" in (self.run_turn(messages, selftest_chat, route) or "").upper()
                     error = "" if ok else "the second turn's reply was not OK"
             except Exception as exc:
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"
-        record = {"time": time.time(), "ok": ok, "seconds": round(time.time() - started, 1), "reply": reply[:200], "error": error}
-        if follow_up:
-            # What each turn read from the provider's cache and wrote to it; the second should write little.
-            try:
-                from tabularium.models.usage import decode
-                with self._inbox.db() as db:
-                    rows = db.execute("SELECT metrics, role FROM usage_events WHERE kind='response' AND created>=? ORDER BY id", (started,)).fetchall()
-                record["cache"] = [{k: decode(r[0], r[1] or "").get(k) for k in ("cache_read", "cache_write")} for r in rows]
-            except (sqlite3.Error, ValueError) as exc:
-                record["cache"] = f"unread: {type(exc).__name__}"
-        # Which route answered, and whether it was the first choice: for two days (2026-10-20 to 10-22) the daily
-        # self-test passed on the ChatGPT fallback while the Claude CLI was missing, and nothing said so.
-        try:
-            state = json.loads((self.RUNTIME_DIR / "task_state" / "routing_state.json").read_text(encoding="utf-8"))
-            routes = self._routing.config(self.AGENT_DIR).get("routes") or []
-            # The state names the last route tried; it answered only when completed (2026-11-27: a self-test that no
-            # route answered was recorded and printed as passed on the last fallback tried).
-            route = (state.get("route") or {}) if state.get("status") == "completed" else {}
-            record["route"] = route.get("kind", "")
-            record["fallback"] = bool(routes and route and route.get("kind") != routes[0].get("kind"))
-            if record["fallback"]:
-                print(f"[selftest] passed on the fallback route {route.get('kind')}; first choice {routes[0].get('kind')} did not answer")
-        except (OSError, ValueError, AttributeError, KeyError):
-            pass
-        atomic_json(path, record)
-        print(f"[selftest] {'passed' if ok else 'FAILED'} in {record['seconds']}s" + (f": {error}" if error else ""))
-        return record
+        row.update(ok=ok, seconds=round(time.time() - started, 1), reply=reply[:200], error=error)
+        if not ok and waiting(True):
+            return not_tested(waiting(True))
+        return row
 
     def _nightly_save_worker(self) -> None:
         """Background thread: watches for save_requested.flag and runs the memory save.

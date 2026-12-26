@@ -511,6 +511,20 @@ class SelfCodeRouteAndWatchdogTests(unittest.TestCase):
             )
             self.assertFalse(unreplayed["replay"]["ok"], "a replay that was not run counted as clean")
             self.assertFalse(unreplayed["all_passed"])
+            # Every suite the release runs is a gate: a failing test in an agent folder's suite stops the lesson here,
+            # not after the owner approved it (2026-12-25: such a release failed and the lesson was taken back).
+            other_suite = wt_root / "helper" / "tests"
+            other_suite.mkdir(parents=True)
+            (other_suite / "test_other_suite.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.fail('agent suite')\n", encoding="utf-8")
+            other = code_changes.run_code_gates(
+                self.home, self.coord_dir, 1, key, worktree_dir=wt_root,
+                replay_runner=lambda wt: {"ok": True, "note": "scripted"},
+                smoke_runner=lambda wt: code_changes.default_import_smoke(wt, ("tabularium.tools.sample_calc",)),
+            )
+            self.assertFalse(other["suites_and_schemas"]["suites_passed"])
+            self.assertFalse(other["all_passed"])
+            shutil.rmtree(wt_root / "helper")
             gates = code_changes.run_code_gates(
                 self.home,
                 self.coord_dir,

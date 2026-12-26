@@ -125,6 +125,20 @@ class FirstPrinciplesCodeRouteAndReaperTests(unittest.TestCase):
         self.assertTrue(any("enum" in e and "speaker" in e for e in errs), errs)
         self.assertTrue(any("items" in e and "tags" in e for e in errs), errs)
 
+        # Effort-suffixed Gemini model IDs (`gemini-4-carbon-medium`) resolve to the real v1beta model + thinkingLevel
+        self.assertEqual(gemini_api.resolve_model("gemini-4-carbon-medium"), ("gemini-4-carbon", "MEDIUM"))
+        self.assertEqual(gemini_api.resolve_model("gemini-4-carbon"), ("gemini-4-carbon", None))
+        captured: list[tuple[str, dict]] = []
+
+        def fake_post(url, json=None, timeout=None, headers=None):
+            captured.append((url, json))
+            return mock.Mock(status_code=200, json=lambda: {"candidates": []})
+
+        fake_agent = mock.Mock(GEMINI_API_KEY="test-key")
+        gemini_api.generate(fake_agent, "gemini-4-carbon-medium", {"contents": []}, 10, post=fake_post)
+        self.assertIn("/models/gemini-4-carbon:generateContent", captured[0][0])
+        self.assertEqual(captured[0][1]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "MEDIUM"})
+
     def test_2_code_lesson_verifies_before_showing_owner_and_catches_stopped_builds(self):
         with tempfile.TemporaryDirectory() as td:
             home = _init_repo(Path(td))

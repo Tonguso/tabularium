@@ -395,17 +395,23 @@ def run_code_gates(
         # Gate 2: Full test suites in worktree + strict schema walk + persisted-format safety (R6)
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join([str(wt_p / "src"), str(wt_p / "tests"), *[p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]])
-        suite_proc = subprocess.run(
-            [_python_exe(), "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", str(wt_p / "tests")],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=600,
-            cwd=str(wt_p),
-            env=env,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        # Every suite the release runs (release.suites), not the first one: on 2026-12-25 a lesson passed this gate,
+        # was offered and approved, and its release failed a test in an agent folder's suite and was taken back.
+        from tabularium.ops import release
+        for directory in release.suites(wt_p):
+            suite_proc = subprocess.run(
+                [_python_exe(), "-B", "-X", "utf8", "-m", "unittest", "discover", "-s", str(wt_p / directory)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=1200,
+                cwd=str(wt_p),
+                env=env,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if suite_proc.returncode != 0:
+                break
         diff_proc = subprocess.run(
             ["git", "-C", str(wt_p), "diff"],
             capture_output=True,

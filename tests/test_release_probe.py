@@ -14,21 +14,24 @@ from unittest.mock import patch
 from agent_harness import load_agent
 from tabularium import cli
 from tabularium.core import roster
-from tabularium.models import provider_routing
 from tabularium.ops import agent_control, release, supervisor
+
+ONE_ROUTE = {"enabled": True, "routes": [{"kind": "anthropic_subscription", "model": "claude-test"}]}
 
 
 class SelftestTurn(unittest.TestCase):
     def runtime(self):
         tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
         root = Path(tmp.name) / "coordinator"; root.mkdir()
-        return load_agent("coordinator", root)["runtime"]
+        runtime = load_agent("coordinator", root)["runtime"]
+        (root / "routing.json").write_text(json.dumps(ONE_ROUTE), encoding="utf-8")
+        return runtime
 
     def test_the_turn_follows_a_conversation_with_a_tool_call(self):
         runtime = self.runtime()
         seen = []
 
-        def fake_run_turn(messages, chat_id):
+        def fake_run_turn(messages, chat_id, route=None):
             seen.extend(messages)
             messages.append({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "x"}}]})
             return "OK"
@@ -42,7 +45,7 @@ class SelftestTurn(unittest.TestCase):
         runtime = self.runtime()
         seen = []
 
-        def fake_run_turn(messages, chat_id):
+        def fake_run_turn(messages, chat_id, route=None):
             seen.append(len(messages))
             if len(seen) == 1:
                 messages.append({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "x"}}]})
@@ -58,7 +61,7 @@ class SelftestTurn(unittest.TestCase):
 
     def test_the_tool_call_in_the_history_does_not_count_as_this_turns(self):
         runtime = self.runtime()
-        runtime.run_turn = lambda messages, chat_id: "OK"          # answers without calling read_file
+        runtime.run_turn = lambda messages, chat_id, route=None: "OK"          # answers without calling read_file
         record = runtime.run_selftest()
         self.assertFalse(record["ok"])
         self.assertEqual(record["error"], "no tool call")
@@ -67,7 +70,7 @@ class SelftestTurn(unittest.TestCase):
         runtime = self.runtime()
         lengths = []
 
-        def fake_run_turn(messages, chat_id):
+        def fake_run_turn(messages, chat_id, route=None):
             lengths.append(len(messages))
             messages[0]["content"] = "changed"
             return "OK"
@@ -87,6 +90,7 @@ class ProbeProcess(unittest.TestCase):
         import agent_harness
         (root / agent_harness.STYLE).parent.mkdir(parents=True)
         (root / agent_harness.STYLE).write_text("Answer briefly.\n", encoding="utf-8")
+        (root / "routing.json").write_text(json.dumps(ONE_ROUTE), encoding="utf-8")
         env = {"ANTHROPIC_API_KEY": "test", "OPENAI_API_KEY": "test", "TELEGRAM_BOT_TOKEN": "1:a", "TABULARIUM_PROBE_DIR": str(folder)}
         from tabularium.agents import build
         from tabularium.core import engine
@@ -96,53 +100,127 @@ class ProbeProcess(unittest.TestCase):
         self.assertEqual(runtime.RUNTIME_DIR, folder)
         self.assertEqual(runtime.AGENT_DIR, root.resolve())
         self.assertFalse(runtime.BACKGROUND_TASK_ID)
-        runtime.run_turn = lambda messages, chat_id: "OK"
+        runtime.run_turn = lambda messages, chat_id, route=None: "OK"
         runtime.run_selftest()
         self.assertTrue((folder / "task_state" / "selftest.json").exists())
         self.assertFalse((root / "task_state" / "selftest.json").exists())
 
-    def command(self, record, expected):
+    def command(self, record):
         agent = type("Agent", (), {"AGENT_DIR": Path("x"), "run_selftest": lambda self, follow_up=False: dict(record, asked_twice=follow_up)})()
         out = io.StringIO()
-        with patch("tabularium.agents.build", return_value=agent), patch.object(provider_routing, "first_open", return_value=expected), \
-                patch.dict(os.environ, {}), redirect_stdout(out):
+        with patch("tabularium.agents.build", return_value=agent), patch.dict(os.environ, {}), redirect_stdout(out):
             message = cli.probe(["coordinator", "somewhere"])
         line = [l for l in out.getvalue().splitlines() if l.startswith("PROBE ")][-1]
         return message, json.loads(line[6:])
 
-    def test_an_answer_on_the_expected_route_passes(self):
-        message, record = self.command({"ok": True, "error": "", "route": "anthropic_subscription"}, {"kind": "anthropic_subscription", "model": "claude-x"})
+    def test_a_passed_self_test_passes(self):
+        message, record = self.command({"ok": True, "error": ""})
         self.assertIsNone(message)
         self.assertTrue(record["ok"])
         self.assertTrue(record["asked_twice"])                    # the probe sends a second message in the conversation
 
-    def test_an_answer_from_a_fallback_fails(self):
-        message, record = self.command({"ok": True, "error": "", "route": "openai_subscription"}, {"kind": "anthropic_subscription", "model": "claude-x"})
-        self.assertIn("anthropic_subscription did not answer", message)
-        self.assertFalse(record["ok"])
-
     def test_a_failed_turn_fails(self):
-        message, record = self.command({"ok": False, "error": "API Error: 400", "route": ""}, {"kind": "anthropic_subscription", "model": "claude-x"})
+        message, record = self.command({"ok": False, "error": "API Error: 400"})
         self.assertIn("API Error: 400", message)
 
     def test_unknown_slot_is_a_usage_error(self):
         self.assertIn("usage", cli.probe(["nobody", "x"]))
 
 
-class FirstOpenRoute(unittest.TestCase):
-    def test_a_cooling_route_is_passed_over(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "task_state").mkdir()
-            (root / "routing.json").write_text(json.dumps({"enabled": True, "routes": [
-                {"kind": "anthropic_subscription", "model": "claude-a"}, {"kind": "openai_subscription", "model": "gpt-b"}]}), encoding="utf-8")
-            self.assertEqual(provider_routing.first_open(root)["kind"], "anthropic_subscription")
-            (root / "task_state" / "route_anthropic_subscription.json").write_text(
-                json.dumps({"model": "claude-a", "retry_at": time.time() + 300}), encoding="utf-8")
-            self.assertEqual(provider_routing.first_open(root)["kind"], "openai_subscription")
-            (root / "task_state" / "route_openai_subscription.json").write_text(
-                json.dumps({"model": "gpt-b", "retry_at": time.time() + 300}), encoding="utf-8")
-            self.assertIsNone(provider_routing.first_open(root))
+class EveryRoute(unittest.TestCase):
+    """A route behind the first is asked too (2026-12-26). On 2026-12-25 one agent's third route named a model its
+    provider does not serve; the probe asked only the first route, so nothing saw it until the first route's limit
+    was reached and every task that agent started failed."""
+    ROUTES = [{"kind": "openai_subscription", "model": "gpt-a"}, {"kind": "anthropic_subscription", "model": "claude-b"},
+              {"kind": "gemini_api", "model": "gemini-c"}]
+
+    def runtime(self, answer):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "coordinator"; root.mkdir()
+        runtime = load_agent("coordinator", root)["runtime"]
+        (root / "routing.json").write_text(json.dumps({"enabled": True, "routes": self.ROUTES}), encoding="utf-8")
+        self.asked = []
+
+        def run_turn(messages, chat_id, route=None):
+            self.asked.append(route["kind"])
+            messages.append({"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "read_file", "input": {"path": "x"}}]})
+            return answer(route)
+        runtime.run_turn = run_turn
+        return runtime, root
+
+    def test_each_route_of_the_sequence_answers_its_own_turn(self):
+        runtime, _ = self.runtime(lambda route: "OK")
+        record = runtime.run_selftest()
+        self.assertEqual(self.asked, [r["kind"] for r in self.ROUTES])
+        self.assertTrue(record["ok"])
+        self.assertEqual([row["ok"] for row in record["routes"]], [True, True, True])
+
+    def test_a_route_behind_the_first_that_does_not_answer_fails_and_is_named(self):
+        def answer(route):
+            if route["kind"] == "gemini_api":
+                raise RuntimeError("Gemini API: Provider rejected the request (404): models/gemini-c is not found")
+            return "OK"
+        runtime, _ = self.runtime(answer)
+        record = runtime.run_selftest()
+        self.assertFalse(record["ok"])
+        self.assertIn("gemini-c", record["error"])
+        self.assertIn("is not found", record["error"])
+        self.assertNotIn("gpt-a", record["error"])
+
+    def test_a_route_whose_usage_limit_is_reached_is_not_asked_and_fails_nothing(self):
+        runtime, root = self.runtime(lambda route: "OK")
+        (root / "task_state").mkdir(exist_ok=True)
+        (root / "task_state" / "route_openai_subscription.json").write_text(
+            json.dumps({"model": "gpt-a", "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+        (root / "task_state" / "route_gemini_api.json").write_text(                    # skipped for a fault: still asked
+            json.dumps({"model": "gemini-c", "retry_at": time.time() + 900, "quota": False}), encoding="utf-8")
+        record = runtime.run_selftest()
+        self.assertEqual(self.asked, ["anthropic_subscription", "gemini_api"])
+        self.assertTrue(record["ok"])
+        self.assertIsNone(record["routes"][0]["ok"])
+        self.assertIn("usage limit", record["routes"][0]["error"])
+
+    def test_a_limit_reached_during_the_turn_is_not_a_failure(self):
+        def answer(route):
+            if route["kind"] == "openai_subscription":
+                (root / "task_state").mkdir(exist_ok=True)
+                (root / "task_state" / "route_openai_subscription.json").write_text(
+                    json.dumps({"model": "gpt-a", "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+                raise RuntimeError("ChatGPT subscription: usage limit reached")
+            return "OK"
+        runtime, root = self.runtime(answer)
+        record = runtime.run_selftest()
+        self.assertTrue(record["ok"])
+        self.assertIsNone(record["routes"][0]["ok"])
+
+    def test_a_signed_out_subscription_is_not_a_failure_and_is_named(self):
+        """2026-12-26: the first run of this check found one agent's second route signed out and failed the release.
+        No change of code signs a subscription in, so it holds no release back; the record names it."""
+        def answer(route):
+            if route["kind"] == "anthropic_subscription":
+                (root / "task_state").mkdir(exist_ok=True)
+                (root / "task_state" / "route_anthropic_subscription.json").write_text(json.dumps(
+                    {"model": "claude-b", "reason": "ChatGPT sign-in needs attention", "retry_at": time.time() + 300,
+                     "quota": False, "notified": True}), encoding="utf-8")
+                raise RuntimeError("sign-in needs attention")
+            return "OK"
+        runtime, root = self.runtime(answer)
+        record = runtime.run_selftest()
+        self.assertTrue(record["ok"])
+        row = record["routes"][1]
+        self.assertEqual((row["ok"], row["limit"]), (None, False))
+        self.assertIn("sign-in needs attention", row["error"])
+
+    def test_no_route_answering_fails(self):
+        runtime, root = self.runtime(lambda route: "OK")
+        (root / "task_state").mkdir(exist_ok=True)
+        for route in self.ROUTES:
+            (root / "task_state" / f"route_{route['kind']}.json").write_text(
+                json.dumps({"model": route["model"], "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+        record = runtime.run_selftest()
+        self.assertEqual(self.asked, [])
+        self.assertFalse(record["ok"])
+        self.assertIn("no route could be tested", record["error"])
 
 
 class Child:
