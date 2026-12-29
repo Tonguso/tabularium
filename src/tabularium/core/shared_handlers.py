@@ -105,13 +105,13 @@ class SharedHandlers:
                         output_items.append(event.item)
                     if event.type == "error":
                         if getattr(event, "code", "") == "subscription_sharing_usage_limit_exceeded":
-                            raise self._ChatGPTQuotaReached
+                            raise self._routing.subscription_limit(getattr(getattr(stream, "response", None), "headers", None))
                         raise RuntimeError(f"ChatGPT stream error ({getattr(event, 'code', 'unknown')}).")
                     if event.type == "response.failed":
                         err = getattr(event.response, "error", None)
                         code = getattr(err, "code", "") if err else ""
                         if code == "subscription_sharing_usage_limit_exceeded":
-                            raise self._ChatGPTQuotaReached
+                            raise self._routing.subscription_limit(getattr(getattr(stream, "response", None), "headers", None))
                         raise RuntimeError(f"ChatGPT plan request failed ({code or 'unknown error'}).")
                     if event.type == "response.completed":
                         completed = event.response
@@ -122,21 +122,19 @@ class SharedHandlers:
                     raise self._routing.Unavailable("ChatGPT plan stream ended without a completed response "
                                                f"(events: {','.join(event_types[-6:]) or 'none'})", 60)
                 return completed, "".join(output_text), output_items, event_types
-        except self._ChatGPTQuotaReached:
-            raise
         except Exception as exc:
             body = getattr(exc, "body", None)
             err = (body.get("error") or body) if isinstance(body, dict) else {}
             err = err if isinstance(err, dict) else {}
             if err.get("code") == "subscription_sharing_usage_limit_exceeded":
-                raise self._ChatGPTQuotaReached from exc
+                raise self._routing.subscription_limit(getattr(getattr(exc, "response", None), "headers", None)) from exc
             if isinstance(exc, self._routing.Unavailable):
                 raise
             # Nothing is executed until a completed response returns, so any failure without an HTTP
             # status is safe to hand to the next route: the SDK raises mid-stream errors such as
             # "Our servers are currently overloaded" as a bare APIError, which provider_routing would
             # otherwise treat as "needs attention" and kill the turn (task 80, 2026-10-07 14:13).
-            # Status-coded errors (401 refresh, 429/5xx retry) and context-window errors keep their
+            # Status-coded errors (401 refresh, 429 handoff, 5xx retry) and context-window errors keep their
             # own handling at the call site.
             status = getattr(exc, "status_code", None)
             generic_400 = (status == 400 and not err.get("code") and not err.get("param")
@@ -325,7 +323,13 @@ class SharedHandlers:
         command = parts[0].split("@", 1)[0].lower()
         action = "connect" if command == "/openai_connect" else (parts[1].strip().lower() if len(parts) > 1 else "status")
         if action == "status":
-            self.bot.send_message(chat_id, self._chatgpt_plan.status())
+            text = self._chatgpt_plan.status()
+            block = self._routing.read(self.AGENT_DIR / "task_state/route_openai_subscription.json")
+            if block.get("updated") and block.get("quota"):
+                text += "\nLast rejection for " + block["model"] + ": " + block["reason"]
+                if block.get("retry_at") and self._routing.cooling(block, block):
+                    text += "\nRetry after " + datetime.fromtimestamp(block["retry_at"]).isoformat(" ", "seconds")
+            self.bot.send_message(chat_id, text)
         elif action == "connect":
             self.bot.send_message(chat_id, f"Opening ChatGPT sign-in on the computer running {self.config.display}. Finish the browser steps there.")
 
@@ -333,12 +337,9 @@ class SharedHandlers:
                 try:
                     email, enabled = self._chatgpt_plan.connect()
                     if enabled:
-                        text = (f"Connected ChatGPT account {email}. {self.config.display} will use your ChatGPT plan first, "
-                                "then fall back to GPT-6.1 API only when OpenAI reports the plan usage limit is reached.")
+                        text = f"Connected ChatGPT account {email}. The configured model sequence applies."
                     else:
-                        text = (f"Signed in as {email}, but ChatGPT plan usage was not granted. "
-                                f"{self.config.display} will keep using the GPT-6.1 API. Free accounts are not eligible for plan usage; "
-                                "Plus or Pro is required.")
+                        text = f"Signed in as {email}, but ChatGPT plan usage was not granted."
                     self.bot.send_message(chat_id, text)
                 except Exception as e:
                     print(f"ChatGPT sign-in failed: {e}")
@@ -348,16 +349,19 @@ class SharedHandlers:
         elif action == "disconnect":
             try:
                 self._chatgpt_plan.disconnect()
-                self.bot.send_message(chat_id, f"ChatGPT connection removed. {self.config.display} will use the GPT-6.1 API.")
+                self.bot.send_message(chat_id, "ChatGPT connection removed. The configured model sequence applies.")
             except Exception as e:
                 self.bot.send_message(chat_id, f"Could not remove the ChatGPT connection: {e}")
         elif action == "resume":
-            if self._chatgpt_plan.resume_plan():
-                self.bot.send_message(chat_id, f"ChatGPT plan retries are enabled. {self.config.display} will try the plan first on his next turn.")
+            block = self._routing.read(self.AGENT_DIR / "task_state/route_openai_subscription.json")
+            if block.get("quota") and block.get("retry_at") and self._routing.cooling(block, block):
+                when = datetime.fromtimestamp(block["retry_at"]).isoformat(" ", "seconds")
+                text = f"OpenAI requested a pause until {when}. The configured sequence resumes automatically."
             else:
-                self.bot.send_message(chat_id, "No ChatGPT plan-usage connection is enabled. Use /openai connect.")
+                text = "No usage pause is active. The next turn follows the configured model sequence."
+            self.bot.send_message(chat_id, text)
         else:
-            self.bot.send_message(chat_id, "Use /openai status, /openai connect, or /openai disconnect.")
+            self.bot.send_message(chat_id, "Use /openai status, /openai connect, /openai resume or /openai disconnect.")
 
     def handle_pending(self, message):
         self.send_message(message.chat.id, self._inbox.status(message.chat.id))
@@ -409,9 +413,10 @@ class SharedHandlers:
             self._run_image_turn(chat_id, images[start:start+self.MAX_IMAGES_PER_TURN], caption, min(m.date for m in batch))
 
     def handle_reload(self, message):
+        from tabularium.memory import memory_context
         chat_id = message.chat.id
         seed = [
-            {"role": "user",      "content": f"[Core memory reloaded mid-session]\n{self._CORE_MEMORY_NOTE}\n\n{self._load_core_memory()}"},
+            {"role": "user",      "content": f"[Core memory reloaded mid-session]\n{self._CORE_MEMORY_NOTE}\n\n{memory_context.current_context(self.AGENT_DIR, include_working=not self.BACKGROUND_TASK_ID, snapshot=self._exam_memory)}"},
             {"role": "assistant", "content": "Core memory reloaded."},
         ]
         if chat_id in self.conversations:

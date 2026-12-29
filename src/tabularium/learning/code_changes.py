@@ -78,7 +78,7 @@ def validate_all_schemas() -> dict:
     from tabularium import agents
     from tabularium.core import reply_envelope
     from tabularium.learning import correction_eval, regression
-    from tabularium.memory import fact_extractor
+    from tabularium.memory import fact_extractor, memory_review, taste
     from tabularium.models import gemini_api
 
     errors: list[str] = []
@@ -89,6 +89,8 @@ def validate_all_schemas() -> dict:
         ("replay.PAIRWISE_SCHEMA", replay.PAIRWISE_SCHEMA),
         ("trials.CRITIC_SCHEMA", trials.CRITIC_SCHEMA),
         ("fact_extractor.EXTRACT_SCHEMA", fact_extractor.EXTRACT_SCHEMA),
+        ("memory_review.CHANGE_SCHEMA", memory_review.CHANGE_SCHEMA),
+        ("taste.INDUCE_SCHEMA", taste.INDUCE_SCHEMA),
     ]
     for label, sc in strict_schemas:
         res = check_strict_object_schema(sc, label)

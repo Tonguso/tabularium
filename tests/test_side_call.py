@@ -33,7 +33,7 @@ class SideCalls(unittest.TestCase):
         self.agent._responses_call = SharedHandlers._responses_call.__get__(self.agent)
         self.agent._recall = NS(ingest_saved=Mock(), connect=self.connect)
         self.client = self.enterContext(patch('openai.OpenAI')).return_value.responses.create
-        self.client.return_value = NS(output_text='{"items":[]}', output=[], status='completed')
+        self.client.return_value = NS(output_text='{"items":[],"taste_events":[]}', output=[], status='completed')
 
     def connect(self):
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
@@ -54,7 +54,7 @@ class SideCalls(unittest.TestCase):
         routing.save(self.root, {'routes':[OPEN, SECOND]})
         self.client.side_effect = TimeoutError()
         self.agent.anthropic_client = Mock()
-        with patch('tabularium.models.structured.answer', return_value=('{"items":[]}', NS())) as answer:
+        with patch('tabularium.models.structured.answer', return_value=('{"items":[],"taste_events":[]}', NS())) as answer:
             self.assertEqual(fact_extractor.flush(self.agent)['scanned'], 1)
             self.assertEqual(self.client.call_count, 1)
             self.assertEqual(answer.call_args.args[1], SECOND['model'])

@@ -249,9 +249,6 @@ class ChatGPTPlan:
         profile = self.load()
         if not profile or PLAN_SCOPE not in profile.get("scopes", []):
             return None
-        # A retry interval, not an assumed OpenAI allowance reset time.
-        if profile.get("quota_exhausted") and time.time() < profile.get("quota_retry_at", 0):
-            return None
         if not force_refresh and profile.get("expires_at", 0) > time.time() + 60:
             return profile["access_token"]
         response = requests.post(TOKEN_URL, data={
@@ -271,42 +268,10 @@ class ChatGPTPlan:
     def status(self) -> str:
         profile = self.load()
         if not profile:
-            return "ChatGPT plan: not connected. Connect with /openai connect. API key remains the fallback."
+            return "ChatGPT plan: not connected. Connect with /openai connect."
         enabled = PLAN_SCOPE in profile.get("scopes", [])
-        if profile.get("quota_exhausted"):
-            plan = "limit reached; API fallback active; subscription retried on the first new task after a 5-hour cooldown (/openai resume retries sooner)"
-        else:
-            plan = "enabled" if enabled else "not authorized for ChatGPT plan usage"
-        return f"ChatGPT account: {profile.get('email', 'connected')}\nPlan usage: {plan}\nAPI key: fallback"
-
-    @_locked
-    def mark_quota_exhausted(self) -> None:
-        profile = self.load()
-        if profile:
-            profile["quota_exhausted"] = True
-            profile["quota_retry_at"] = time.time() + 5 * 60 * 60
-            self._save(profile)
-
-    @_locked
-    def mark_plan_available(self) -> bool:
-        """Clear the cooldown only after a successful plan response; report recovery once."""
-        profile = self.load()
-        if not profile or not profile.get("quota_exhausted"):
-            return False
-        profile.pop("quota_exhausted", None)
-        profile.pop("quota_retry_at", None)
-        self._save(profile)
-        return True
-
-    @_locked
-    def resume_plan(self) -> bool:
-        profile = self.load()
-        if not profile or PLAN_SCOPE not in profile.get("scopes", []):
-            return False
-        profile.pop("quota_exhausted", None)
-        profile.pop("quota_retry_at", None)
-        self._save(profile)
-        return True
+        plan = "authorized" if enabled else "not authorized for ChatGPT plan usage"
+        return f"ChatGPT account: {profile.get('email', 'connected')}\nPlan access: {plan}"
 
     @_locked
     def disconnect(self) -> None:

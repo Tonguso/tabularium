@@ -64,8 +64,14 @@ def _versions(root, record, rebase=False):
 
 
 @_locked
-def propose(root, old, new, reason=""):
+def propose(root, old, new, reason="", *, evidence=None):
     record = status(root)
+    if evidence:
+        if record:
+            return 0
+        record["taste"] = evidence
+    if record.get("taste") and not evidence:
+        raise ValueError("Review or discard the pending rule proposal before other edits.")
     if record.get("trial"):
         raise ValueError("Already trialled. Rebase or discard before changing the edits.")
     if not old.strip() or old == new:
@@ -118,13 +124,65 @@ def _finish(root, record, result):
     if status(root) != record:
         raise ValueError("Candidate changed during the trial. Run the trial again.")
     _versions(root, record)
-    record["trial"] = result
-    _save(root, record)
+    if record.get("taste") and result.get("error"):
+        report = _meta(root).with_name("memory_review.json")
+        if report.exists():
+            review = json.loads(report.read_text(encoding="utf-8"))
+            review["discarded_trial"] = result
+            atomic_text(report, json.dumps(review, ensure_ascii=False, indent=1))
+        discard(root)
+    else:
+        record["trial"] = result
+        _save(root, record)
     return result
 
 
 def _score(rec):
     return {k: rec[k] for k in ("correct", "partial", "wrong", "error")}
+
+
+def _compare(readers, chat, cases):
+    from tabularium.core.side_call import ready, side_call
+    from tabularium.learning import correction_eval as evaluation
+    if not cases or not ready(readers["before"], "correction_judge"):
+        raise ValueError("A paired replay needs recent corrections and a judge.")
+    def run(reader):
+        def judge(prompt):
+            return side_call(reader, "correction_judge", evaluation.JUDGE_SYSTEM, prompt, evaluation.JUDGE_SCHEMA)[0]
+        result = evaluation.run(reader, chat, cases=cases, judge=judge)
+        rows = result["items"]
+        if (result["error"] or len(rows) != len(cases) or
+                any(row["case_sha"] != evaluation._case_sha(case) for row, case in zip(rows, cases))):
+            raise ValueError("Incomplete or mismatched correction replay.")
+        return dict(items=[{k: r[k] for k in ("id", "case_sha", "verdict")} for r in rows],
+                    avoided=result["avoided"], repeated=result["repeated"])
+    return {side: run(reader) for side, reader in readers.items()}
+
+
+def _passes(t):
+    from tabularium.learning import correction_eval
+    replay = t.get("replay") or {}
+    scores = {"wrong": 0, "partial": 1, "correct": 2}
+    return (bool(replay) and all(scores[r["after"]] >= scores[r["before"]] for r in t["items"])
+            and correction_eval.improved(replay["before"], replay["after"]))
+
+
+def _conditional(record, original, candidate):
+    from tabularium.memory.taste import RULE_SECTION
+    def section(text):
+        return RULE_SECTION.findall(text.replace("\r\n", "\n"))
+    return bool(record.get("taste")) or section(original) != section(candidate)
+
+
+def _affected(cases, original, candidate):
+    from tabularium.memory import taste
+    result = []
+    for case in cases:
+        messages = [dict(role=r.get("role", "user"), content=r["text"]) for r in case["context"] + case["prompt"]]
+        query = taste.task_query(messages)
+        if taste.selected_rules(original, query) != taste.selected_rules(candidate, query):
+            result.append(case)
+    return result
 
 
 def trial(runtime, chat):
@@ -142,13 +200,27 @@ def trial(runtime, chat):
             raise ValueError("Duplicate question ID.")
         # Tool calls can fan out to other threads. Give each exam its own reader,
         # so both core context and parallel read_memory calls use the same bytes.
+        from tabularium.memory import taste
+        readers = {}
         for side, text in (("before", original), ("after", candidate)):
-            reader = copy(runtime)
+            reader = readers[side] = copy(runtime)
             reader._exam_memory = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
             reader._turn_notes = {}
             reader._repeat_calls = {}
             reader._window_anchor = {}
-            exam = memory_exam.run_exam(reader, chat, prepared=prepared)
+            if side == "before" or not record.get("taste"):
+                exam = memory_exam.run_exam(reader, chat, prepared=prepared)
+                baseline = exam
+            else:
+                # A rule-only edit cannot change an unrelated answer. Reuse it rather than scoring noise.
+                changed = [q for q in questions if taste.selected_rules(readers["before"]._exam_memory, q["question"])
+                           != taste.selected_rules(reader._exam_memory, q["question"])]
+                exam = memory_exam.run_exam(reader, chat, prepared=(changed, 0)) if changed else dict(items=[], error="")
+                reused = [r for r in baseline["items"] if keys[r["source_id"]] not in changed]
+                exam["items"].extend(reused)
+                result["unchanged_questions"] = len(reused)
+                for score in ("correct", "partial", "wrong"):
+                    exam[score] = sum(r["score"] == score for r in exam["items"])
             if exam["error"]:
                 raise ValueError(exam["error"])
             indexed = {row["source_id"]: row for row in exam["items"]}
@@ -162,6 +234,14 @@ def trial(runtime, chat):
             else:
                 for item in result["items"]:
                     item["after"] = indexed[item["source_id"]]["score"]
+        if _conditional(record, original, candidate):
+            from tabularium.learning import correction_eval
+            cases = correction_eval.build_cases(root, chat, days=14, limit=None, receipts=False)
+            affected = _affected(cases, readers["before"]._exam_memory, readers["after"]._exam_memory)
+            result["total_cases"] = len(cases)
+            result["replay"] = _compare(readers, chat, affected)
+            if not _passes(result):
+                result["error"] = "No demonstrated gain without regressions. " + _scores(result)
     except Exception as exc:
         result["error"] = str(exc)[:300] or type(exc).__name__
     return _finish(root, record, result)
@@ -170,8 +250,11 @@ def trial(runtime, chat):
 def _scores(trial):
     def score(row):
         return f"{row['correct']}/{row['partial']}/{row['wrong']}"
+    replay = trial.get("replay")
+    detail = (f" Corrections avoided {replay['before']['avoided']} → {replay['after']['avoided']} "
+              f"of {len(replay['before']['items'])}." if replay else "")
     return (f"Memory exam on the same questions (correct/partial/wrong), live {score(trial['before'])} "
-            f"→ candidate {score(trial['after'])}.")
+            f"→ candidate {score(trial['after'])}." + detail)
 
 
 @_locked
@@ -182,6 +265,8 @@ def _review(root, runtime):
     if (not t.get("items") or t.get("error") or t.get("candidate") != _digest(candidate)
             or not all(t.get(side) and not t[side].get("error") for side in ("before", "after"))):
         raise ValueError("A complete, nonempty trial of these exact edits is required before approval.")
+    if _conditional(record, original, candidate) and not _passes(t):
+        raise ValueError("No paired improvement. This proposal cannot be applied.")
     # Bind the owner's action to both versions, the comparison and this proposal, including a re-trial.
     revision = _digest(json.dumps(record, sort_keys=True, ensure_ascii=False))
     action = dict(kind="consolidate", state="apply", reason=revision)

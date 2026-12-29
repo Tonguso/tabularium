@@ -28,13 +28,11 @@ def openai_status():
     rows=[]
     for name in roster.agents():
         try:
-            plan=ChatGPTPlan(name.capitalize())
+            plan=ChatGPTPlan(roster.role(name).display)
             profile=plan.load() or {}
-            rows.append({'agent':name,'authorized':'chatgpt.tokens.use.direct' in profile.get('scopes',[]),
-                         'limit_reported':bool(profile.get('quota_exhausted')),
-                         'retry_at':profile.get('quota_retry_at')})
+            rows.append({'agent':name,'authorized':'chatgpt.tokens.use.direct' in profile.get('scopes',[])})
         except Exception:
-            rows.append({'agent':name,'authorized':None,'limit_reported':None})
+            rows.append({'agent':name,'authorized':None})
     return {'agents':rows,'updated':time.time(),'available':False,
             'note':'Remaining allowance is not exposed by the agents’ sign-in integration. View OpenAI Usage for account and app limits.'}
 

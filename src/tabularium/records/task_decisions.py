@@ -336,6 +336,18 @@ def answer_user(store, chat, decision, answer, source_id, quote, recipients=()):
 
 
 def answer_record(store, chat, decision, answer, source, recipients=()):
+    settled = _settle(store, chat, decision, answer, source, recipients)
+    if settled.get("kind") == "question" and str(source).startswith("{") and store.role.learns:
+        from tabularium.memory import taste
+        from tabularium.memory.conversation_recall import ConversationRecall
+        try:
+            taste.record_choice(store.agent_dir, ConversationRecall(store.agent_dir), settled)
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+            print(f"[decision {decision}] choice unavailable ({type(exc).__name__})")
+    return settled
+
+
+def _settle(store, chat, decision, answer, source, recipients):
     """One commit: resolution + durable control + runnable state. Caller verifies authority.
     `recipients` are the email addresses his answer approves. Only an address the question itself named can be one:
     he was shown it and answered. They are kept on the decision and read by approved_recipients, so the email gate
@@ -565,7 +577,7 @@ def finish(store, ident, result, *, commit=True, notes=None):
         state = "finished" if not errors and (evidence["passed"] or evidence["verdict"] == "recorded") else "needs_attention"
         in_flight = [d for d in pending if d["status"] in ("submitted", "staged")]
         raw_wait_pids = [int(p) for p in ((checkpoint or {}).get("wait_for_pids") or []) if int(p) > 0]
-        waiting_pids = [p for p in raw_wait_pids if hasattr(store, "local_pid_alive") and store.local_pid_alive(p)]
+        waiting_pids = store._live_watches(checkpoint) if raw_wait_pids else []
         delegated = store.for_caller(ident, context, db)
         if decisions:
             state = "needs_attention" if isolated else "needs_answer"

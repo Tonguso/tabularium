@@ -104,12 +104,10 @@ class LibrarianApp(AgentApp):
             return ((lead.short + " owns the shared project/decision register. " if lead else "The librarian keeps no project/decision register. ")
                     + "Use sourced knowledge records, not a competing register.")
         if name in ("write_file", "edit_file"):
-            # Direct file tools may write inside the librarian's workspace and the knowledge-base wiki, the folder the
-            # setting KNOWLEDGE_BASE_DIR names (the owner, 2026-10-06: [quote removed]). Library
-            # originals stay read-only. Without the setting only the workspace is writable.
             path = Path(inputs.get("path", inputs.get("file_path", ""))).resolve()
             wiki = os.environ.get("KNOWLEDGE_BASE_DIR", "").strip()
-            if not (path.is_relative_to(self.AGENT_DIR.resolve()) or wiki and path.is_relative_to(Path(wiki))):
+            roots = (self.AGENT_DIR, wiki, *getattr(self.config, 'work_roots', ()))
+            if not any(path.is_relative_to(Path(root).resolve()) for root in roots if root):
                 lead = roster.by_role("coordinator")
                 return (self.config.role.short + "'s direct file writes are restricted to his workspace" + (" and " + wiki if wiki else "") + ". "
                         "Library originals are read-only. Ask " + roster.owner() + ("/" + lead.short if lead else "")

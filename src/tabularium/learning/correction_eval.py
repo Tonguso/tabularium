@@ -92,13 +92,13 @@ def _ro(path):
     return db
 
 
-def transcript(agent_dir, chat):
+def transcript(agent_dir, chat, since=0):
     """What was said in `chat`, oldest first: the owner's messages from the inbox and the delivered replies from the
     outbox. Each entry: {t, role, text, message_id, job}. A tap on a button is a verdict, not something said."""
     state = Path(agent_dir) / "task_state"
     out = []
     with closing(_ro(state / "inbox.sqlite3")) as db:
-        for row in db.execute("SELECT id, message, payload, created FROM jobs WHERE chat=? ORDER BY id", (chat,)):
+        for row in db.execute("SELECT id, message, payload, created FROM jobs WHERE chat=? AND created>=? ORDER BY id", (chat, since)):
             payload = json.loads(row["payload"] or "{}")
             text = (payload.get("text") or payload.get("caption") or "").strip()
             if text and payload.get("channel") != "button":
@@ -106,7 +106,7 @@ def transcript(agent_dir, chat):
                             "reply_to": (payload.get("reply_to_message") or {}).get("message_id")})
     with closing(_ro(state / "outbox.sqlite3")) as db:
         for row in db.execute("SELECT message_id, text, original, created, job FROM outbox WHERE chat=? AND first=1 "
-                              "AND status='sent' ORDER BY id", (chat,)):
+                              "AND status='sent' AND created>=? ORDER BY id", (chat, since)):
             text = (row["original"] or row["text"] or "").strip()
             if text:
                 out.append({"t": row["created"], "role": "assistant", "text": text, "message_id": row["message_id"], "job": row["job"]})
@@ -149,22 +149,40 @@ def _turn_receipts(agent_dir, job_id) -> list[dict]:
     return found
 
 
-def build_cases(agent_dir, chat, now=None, limit=CASES):
-    """The newest `limit` corrections older than AGE_DAYS that the records can rebuild, newest first. Corrections of
+def reply_pairs(said):
+    """Owner index -> earlier delivered reply. Never substitute a different reply for a quote."""
+    delivered, pairs = {}, {}
+    last = None
+    for i, turn in enumerate(said):
+        if turn["role"] == "assistant":
+            last = i
+            if turn["message_id"]:
+                delivered[turn["message_id"]] = i
+        elif turn.get("reply_to"):
+            if turn["reply_to"] in delivered:
+                pairs[i] = delivered[turn["reply_to"]]
+        elif last is not None and 0 <= turn["t"] - said[last]["t"] <= REPLY_GAP_SECONDS:
+            pairs[i] = last
+    return pairs
+
+
+def build_cases(agent_dir, chat, now=None, limit=CASES, *, days=None, receipts=True):
+    """Default to aged corrections. An explicit days window includes recent turns. Corrections of
     the same reply are one case with all his words."""
     now = now or time.time()
     said = transcript(agent_dir, chat)
     by_message = {(e["role"], e["message_id"]): i for i, e in enumerate(said)}
+    pairs = reply_pairs(said)
     cases = {}
     for ident, recorded in reversed(corrected_ids(agent_dir)):
         at = by_message.get(("user", ident))
-        if at is None or now - said[at]["t"] < AGE_DAYS * 86400:
+        if at not in pairs:
             continue
         correction = said[at]
-        quoted = by_message.get(("assistant", correction["reply_to"])) if correction["reply_to"] else None
-        reply_at = quoted if quoted is not None else next((i for i in range(at - 1, -1, -1) if said[i]["role"] == "assistant"), None)
-        if reply_at is None or (quoted is None and correction["t"] - said[reply_at]["t"] > REPLY_GAP_SECONDS):
+        age = now - correction["t"]
+        if age < 0 or (age < AGE_DAYS * 86400 if days is None else age > days * 86400):
             continue
+        reply_at = pairs[at]
         start = reply_at
         while start > 0 and said[start - 1]["role"] == "user":
             start -= 1
@@ -176,16 +194,16 @@ def build_cases(agent_dir, chat, now=None, limit=CASES):
         if case:
             case["corrections"].append(correction["text"][:MESSAGE_CHARS])
             continue
-        if len(cases) >= limit:
+        if limit is not None and len(cases) >= limit:
             break
-        receipts = _turn_receipts(agent_dir, said[reply_at].get("job"))
+        actions = _turn_receipts(agent_dir, said[reply_at].get("job")) if receipts else []
         entry = {"id": ident, "said_at": datetime.fromtimestamp(correction["t"]).strftime("%Y-%m-%d %H:%M"),
                  "corrections": [correction["text"][:MESSAGE_CHARS]], "reply": said[reply_at]["text"][:MESSAGE_CHARS * 2],
                  "prompt": [{"t": e["t"], "text": e["text"][:MESSAGE_CHARS]} for e in prompt],
                  "context": [{"role": e["role"], "t": e["t"], "text": e["text"][:MESSAGE_CHARS]}
                              for e in said[max(0, start - CONTEXT_MESSAGES):start]]}
-        if receipts:
-            entry["receipts"] = receipts
+        if actions:
+            entry["receipts"] = actions
         cases[key] = entry
     return list(cases.values())
 
@@ -294,6 +312,8 @@ def run(runtime, chat, cases=None, ask=None, judge=None, quiet=None, reuse=False
                 record["stopped"] = "the owner wrote; the rest waits for the next run"
                 break
             new = ask(case)
+            if not new or not new.strip():
+                raise ValueError("Empty rehearsal answer.")
             try:
                 graded = json.loads(judge(JUDGE_PROMPT.format(prompt="\n".join(p["text"] for p in case["prompt"]), reply=case["reply"],
                                                               correction="\n".join(case["corrections"]), new=new[:MESSAGE_CHARS * 2])) or "{}")
@@ -310,6 +330,22 @@ def run(runtime, chat, cases=None, ask=None, judge=None, quiet=None, reuse=False
     record["rate"] = round(record["repeated"] / told, 3) if told else None
     record["seconds"] = round(time.time() - started, 1)
     return record
+
+
+def improved(before, after):
+    """Only credit a resolved fault on the same case. No lost successes or new failures."""
+    if any(r.get("error") or r.get("stopped") for r in (before, after)):
+        return False
+    def index(r):
+        return {(row["id"], row["case_sha"]): row["verdict"] for row in r["items"]}
+    a, b = index(before), index(after)
+    if not a or a.keys() != b.keys() or len(a) != len(before["items"]) or len(b) != len(after["items"]):
+        return False
+    for key, old in a.items():
+        new = b[key]
+        if old not in VERDICTS or new not in VERDICTS or (old != new and (old == "avoided" or new == "repeated")):
+            return False
+    return any(a[k] == "repeated" and b[k] == "avoided" for k in a)
 
 
 def save(agent_dir, record):

@@ -147,7 +147,7 @@ def classify_claude_failure(stop_reason, subtype, status, detail, *, uncertain=F
     if status == 401 or any(x in low for x in AUTH_FAILURE_TEXT):
         return Unavailable(SIGN_IN_REASON)
     if status == 429 or any(x in low for x in ('usage limit', 'rate limit', "you've hit your limit")):
-        return Unavailable('Claude subscription usage limit reached; retry in five hours', 5 * 3600, quota=True)
+        return Unavailable('Claude declined this request due to a rate or usage limit. Reset time unknown.', None, quota=True)
     if status in (500, 502, 503, 529) or any(x in low for x in TRANSIENT_FAILURE_TEXT):
         return Unavailable('Claude service temporarily unavailable', 120)
     return None
@@ -172,7 +172,7 @@ def _run_coroutine(factory):
     Two constraints, both hit on 2026-10-05:
     1. The browser tool uses Playwright's *sync* API, which leaves an asyncio loop running on
        the turn thread. asyncio.run() there fails with "cannot be called from a running event
-       loop", which broke the ChatGPT-quota fallback to the Claude subscription.
+       loop", which broke the ChatGPT route fallback to the Claude subscription.
     2. Playwright sync objects only work on the thread that created them, so tools must not
        run in asyncio.to_thread's pool ("cannot switch to a different thread").
     So the loop gets a fresh thread (carrying contextvars such as the active route), and this

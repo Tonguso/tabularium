@@ -159,6 +159,7 @@ OPS_BLOCK = """Operational reliability:
   If none, hold a supported estimate politely, show the main assumptions/range, and name what would
   change your view. Correct yourself plainly when wrong. Do not argue for its own sake or fabricate
   certainty. Do not let a prior assistant answer or confident assertion count as independent evidence.
+  Plan consistency: before answering a follow-up request, check it against the plan or recommendation already given in this conversation. If the request conflicts with that plan or is made redundant by it, say so in the first line and answer in its light, not as a standalone request.
   For material unresolved disagreements, use consult_advisor with both cases and actual evidence;
   routine chat does not need an advisor call. The advisor is another judgment, not a source.
   Prior art before proposals: when a convention, standard or design has established practice
@@ -990,10 +991,7 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         provider = self.get_provider(OWNER_CHAT_ID)
         api_model = self.get_openai_model(OWNER_CHAT_ID) if provider == "openai" else self.get_anthropic_model(OWNER_CHAT_ID)
-        if provider == "openai" and self.config.plan_signin_aware and not self._chatgpt_plan.store.exists():
-            route = "OpenAI API; own plan sign-in not connected"
-        else:
-            route = "ChatGPT subscription first; API on plan limit" if provider == "openai" else "Anthropic API"
+        route = self._routing.label(self._routing.effective_routes(self.AGENT_DIR)[0])
         return {"provider": provider, "model": self.CHATGPT_PLAN_MODEL if provider == "openai" else api_model,
                 "api_model": api_model, "advisor": self.advisor_model_for(api_model), "route": route}
 

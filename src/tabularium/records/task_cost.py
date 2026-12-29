@@ -1,10 +1,7 @@
 """Provider usage and a separately labelled heuristic effort score, and the per-turn awareness line.
 
-Nothing here stops work. The owner, 2026-10-08: no budget ceiling of any kind; the agent decides whether more
-tokens are worth it and says so in the result; loops are stopped by the engine's detectors (identical-call
-guard, runaway streak), not by a number. The cap-and-pause regime of 2026-10-06 to 10-08 stopped eleven
-productive tasks and caught no loop, and project_budget.py, which carried it, was replaced by this module on
-2026-10-09: no project database, no membership, no allowances.
+Only delegates with a brief target pause for coordinator review at twice that target.
+The agent's own estimate remains advisory. Loop detection is independent.
 
 Three sources, all already written by the task itself:
 - spend: the task's usage_events (task_state/inbox.sqlite3), weighted;
@@ -18,6 +15,7 @@ from tabularium.models.usage import aggregate, input_total, decode
 
 EFFECTIVE_WEIGHTS = {'input_uncached': 1.0, 'cache_write': 1.25, 'cache_read': 0.1, 'output': 5.0}
 TASK_TYPES = ('basket_build', 'basket_verification', 'research', 'engineering', 'probe', 'other')
+PAUSE_MULTIPLE = 2.0
 OVER_ESTIMATE_MULTIPLE = 2.0   # past this x the agent's own estimate the line asks for a value-for-cost decision
 
 
@@ -141,16 +139,18 @@ def status(directory):
 
 
 def phase(directory, usage=None):
-    """'over_target' past a delegate's target, 'over_estimate' past OVER_ESTIMATE_MULTIPLE x the agent's own estimate,
-    else 'work'. None when the directory is not a task (no context.json: the foreground chat)."""
+    """Only a brief target can pause a task. Foreground chats have no phase."""
     if not (Path(directory) / 'context.json').exists():
         return None
-    usage = usage or spend(directory)
-    spent = usage['estimated_effective_tokens']
     goal = target(directory)
+    estimate = None if goal else checkpoint(directory).get('estimate_effective_tokens')
+    if not goal and not estimate:
+        return 'work'
+    spent = (usage or spend(directory))['estimated_effective_tokens']
     if goal:
+        if spent >= goal * PAUSE_MULTIPLE:
+            return 'paused'
         return 'over_target' if spent >= goal else 'work'
-    estimate = checkpoint(directory).get('estimate_effective_tokens')
     if estimate and spent >= estimate * OVER_ESTIMATE_MULTIPLE:
         return 'over_estimate'
     return 'work'
@@ -159,7 +159,8 @@ def phase(directory, usage=None):
 INSTRUCTION = {
     'work': 'Spend where another action could change the answer; before a costly step ask whether finishing is worth it, and if not, say so in the result and stop. Repeating a failing step is never worth it.',
     'over_estimate': 'You have spent twice your own estimate. Decide now: finish from what you have, or continue and state in the result why the extra spend was worth it. Repeating a failing step is never worth it.',
-    'over_target': 'Past the budget target in the brief. Finish if finishing is worth it and report the cost against the target; do not stop for the number.'}
+    'over_target': 'Past the budget target in the brief. Finish if finishing is worth it and report the cost against the target. At twice the target the runtime pauses you and returns your checkpoint to the coordinator; save task_checkpoint with what is done and what is left now.',
+    'paused': 'Paused at twice the brief target. The coordinator can raise the target to resume from this checkpoint.'}
 
 
 def notice(directory):

@@ -211,7 +211,7 @@ function appendAllowanceWindows(card,section,refreshing){
 function renderSubscriptions(data){
  let oa=el('section',undefined,'panel allowance-card'),cl=el('section',undefined,'panel allowance-card');
  oa.append(el('h2','OpenAI subscription'),el('p','Remaining: not exposed','allowance-value'),el('p',data.openai?.note||'Reading saved connections…','muted'));
- for(let r of data.openai?.agents||[]){let status=r.authorized===null?'Status unavailable':!r.authorized?'Not authorized':r.limit_reported?'Usage limit reported':'Authorized';oa.append(el('p',agentName(r.agent)+': '+status));if(r.limit_reported&&r.retry_at)oa.append(el('small','Agent retry: '+resetTime(r.retry_at)+' — not a provider reset time','muted'))}
+ for(let r of data.openai?.agents||[]){let status=r.authorized===null?'Status unavailable':!r.authorized?'Not authorized':'Authorized';oa.append(el('p',agentName(r.agent)+': '+status))}
  oa.append(usageLink('https://chatgpt.com/settings/usage','Open OpenAI Usage →'));
  cl.append(el('h2','Claude'+(data.claude?.plan?' '+data.claude.plan.toUpperCase():'')+' subscription'));
  let clStale=data.error||!data.claude?.updated||Date.now()/1000-data.claude.updated>600;

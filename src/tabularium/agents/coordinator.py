@@ -33,7 +33,7 @@ _validate_items = _contract.validate_items
 
 # The delegate tool as written for any installation: delegate_tool() names the delegates the roster has ({delegates},
 # the engineer's extra input, the handles the model may address).
-DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to {delegates} and track it to acceptance. Delegate when the work would bloat your own context (evidence gathering across many sources), can run in parallel with yours, needs a capability only they have, or needs an independent check; keep the judgment yourself. Before submit, load the work-delegation skill and read the delegate card (skills/work-delegation/references/delegates/<agent>.json). submit needs agent, brief, purpose, completion_items (numbered, checkable, critical first, item 1 the early judgment slice), completion_condition, budget_tokens (a target the delegate sizes by and reports against; never a stop), output_path inside the delegate's writable paths{engineer_paths}. result fetches the current delivery and shared agreement; accept reviews that exact delivery, with one verdict per item (delivery of your own task is blocked until every attached request is reviewed or cancelled; a review closes the request even with items not met, and rework reopens it). rework resumes the delegate on named items; rescope updates checks and adds obligations without removing existing items; extend sets a new target; status while it runs returns its latest checkpoint. Never poll in a loop: finish independent work, checkpoint, end the turn; the runtime resumes you when the result returns.",
+DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to {delegates} and track it to acceptance. Delegate when the work would bloat your own context (evidence gathering across many sources), can run in parallel with yours, needs a capability only they have, or needs an independent check; keep the judgment yourself. Before submit, load the work-delegation skill and read the delegate card (skills/work-delegation/references/delegates/<agent>.json). submit needs agent, brief, purpose, completion_items (numbered, checkable, critical first, item 1 the early judgment slice), completion_condition, budget_tokens (a target the delegate sizes by and reports against; the delegate pauses at twice this and returns to you), output_path inside the delegate's writable paths{engineer_paths}. result fetches the current delivery and shared agreement; accept reviews that exact delivery, with one verdict per item (delivery of your own task is blocked until every attached request is reviewed or cancelled; a review closes the request even with items not met, and rework reopens it). rework resumes the delegate on named items; rescope updates checks and adds obligations without removing existing items; extend sets a new target; status while it runs returns its latest checkpoint. Never poll in a loop: finish independent work, checkpoint, end the turn; the runtime resumes you when the result returns.",
      "input_schema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["submit", "status", "result", "accept", "rework", "rescope", "extend", "resume", "steer", "cancel", "answer"]},
          "agent": {"type": "string", "enum": []},
@@ -45,7 +45,7 @@ DELEGATE_TOOL = {"name": "delegate", "description": "Send focused work to {deleg
          "output_path": {"type": "string", "description": "submit: where the delegate saves its deliverable; must be inside its writable paths (see its card)."},
          "brief_lesson": {"type": "string", "description": "accept with a critical item not met: what the brief should have said or sized differently."},
          "completion_condition": {"type": "string", "description": "submit: one-line summary of done."},
-         "budget_tokens": {"type": "integer", "minimum": 1, "description": "Effective-token target for this request (submit), or a new target (extend/rework/rescope). Information for the delegate, never a stop."},
+         "budget_tokens": {"type": "integer", "minimum": 1, "description": "Effective-token target for this request (submit), or a new target (extend/rework/rescope). For a brief target, the delegate pauses at twice this and returns to you."},
          "guesses_verdict": {"type": "string", "description": "accept: verdict on the delegate's stated assumptions (its checkpoint guesses): 'ok' if each matches {owner}'s intent, or 'wrong: <which and what was meant>' (counts as a rework; rework the affected items)"},
          "verdicts": {"type": "array", "items": {"type": "object", "properties": {"item": {"type": "integer"}, "verdict": {"type": "string", "enum": ["met", "partial", "not_met", "unverified"]}, "evidence": {"type": "string"}, "how": {"type": "string", "enum": ["ran", "read", "report", "judgment"], "description": "ran: you executed, launched or opened the deliverable yourself; read: you inspected its content or output yourself; report: taken from the delegate's report only. For executable checks, proof is derived from verify_requirement. For subjective items, read/judgment records your assessment; report alone cannot establish success. A review with items not met closes the request; rework reopens it."}}, "required": ["item", "verdict", "evidence", "how"]}, "description": "accept: one per completion item; evidence names what was checked and how."},
          "items": {"type": "array", "items": {"type": "integer"}, "description": "rework: completion item numbers to redo."},
@@ -191,6 +191,22 @@ class CoordinatorApp(AgentApp):
         target = own or int(task_id or 0)
         if target and self._background.get(target)["chat"] != chat_id:
             return "That task belongs to another chat."
+        if action in ('resume', 'cancel') and request_id:
+            for ident in ([target] if target else self._background.delegation_tasks(request_id)):
+                if self._background.get(ident)['chat'] != chat_id:
+                    continue
+                staged = next((d for d in self._background.delegations(ident) if d['request_id'] == request_id and d['status'] == 'staged'), None)
+                if not staged:
+                    continue
+                if staged['agent'] != agent:
+                    return 'That staged request belongs to another agent.'
+                if action == 'resume':
+                    submitted = self._background.force_dispatch_staged(ident, request_id)
+                    return json.dumps({'request_id':request_id, 'status':'submitted' if submitted else 'failed'})
+                if own and staged['source'] != 'worker_judgment':
+                    break  # Apply the existing owner-decision refusal below.
+                self._background.mark_delegation(ident, request_id, 'cancelled')
+                return json.dumps({'request_id':request_id, 'status':'cancelled'})
         temp = None
         if action == "accept":
             # Local: a result counts as read only after a verdict per completion item, each with evidence.
@@ -350,7 +366,7 @@ class CoordinatorApp(AgentApp):
             request.update(fields or {})
             try:
                 from tabularium.memory import work_facts
-                shared_block = work_facts.format_block(self.AGENT_DIR, f"{purpose} {brief} {output_path}", limit=4)
+                shared_block = work_facts.format_block(self.AGENT_DIR, f"{purpose} {brief} {output_path}", limit=5)
                 if shared_block:
                     request["scope"] += "\n\n" + shared_block
             except Exception:
@@ -571,8 +587,8 @@ class CoordinatorApp(AgentApp):
                                          "numbers, open sources; consult_advisor for judgment calls), then delegate(action='accept', "
                                          "delivery_id=<returned id>, verdicts=[{item, verdict, evidence, how}]) for every item. Delivery stays blocked until then.")
         if remote == "capped":
-            response["delegate_note"] = ("Legacy status from before 2026-10-08 (a delegate paused at a cap). Read the partial result and "
-                                         "checkpoint; rework/rescope on the open critical items, or accept the partial with verdicts.")
+            response["delegate_note"] = ("Paused at twice its target. Read the checkpoint; extend (new budget_tokens) if the rest is worth it, "
+                                         "rework/rescope to narrow, or accept the partial.")
         elif remote == "infeasible":
             response["delegate_note"] = ("Legacy status from before 2026-10-08 (estimate above a cap). Rescope or resubmit; nothing stops a "
                                          "delegate for the number now.")

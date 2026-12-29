@@ -103,18 +103,77 @@ class SpeechOwnershipAndCancelPidTests(unittest.TestCase):
         self.assertEqual(saved[0]["status"], "sent")
         self.assertIn("lesson-abc123", saved[0]["original"])
 
-    def test_4_cancelling_task_terminates_watched_detached_pids_and_clears_checkpoint(self):
-        tid = self.store.start(1, "Run detached solver", completion_items=WORK)["id"]
-        proc = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(60)"],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        def _cleanup_proc():
+    def _sleeper(self, code="import time; time.sleep(60)", **kwargs):
+        proc = subprocess.Popen([sys.executable, "-c", code],
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **kwargs)
+        def cleanup():
             if proc.poll() is None:
                 proc.kill()
-                proc.wait(timeout=5)
+            proc.wait(timeout=5)
+        self.addCleanup(cleanup)
+        return proc
 
-        self.addCleanup(_cleanup_proc)
+    def test_failed_termination_retains_checkpoint_and_task_for_retry(self):
+        from unittest.mock import patch
+        from tabularium.core import execution_host
+        tid = self.store.start(1, "Solver still running", completion_items=WORK)["id"]
+        proc = self._sleeper()
+        self.store.checkpoint(1, tid, "Started", "Read output", [], wait_for_pids=[proc.pid])
+        before = self.store.get(tid)["status"]
+        blocked = patch.object(execution_host, "kill_tree", return_value=False)
+        blocked.start()
+        self.addCleanup(blocked.stop)
+        self.assertRaisesRegex(RuntimeError, str(proc.pid), self.store.control, 1, tid, "cancel")
+        self.assertEqual(self.store.get(tid)["status"], before)
+        self.assertEqual(self.store.waiting_on_live_pids(tid), [proc.pid])
+        self.assertIsNone(proc.poll())
+        blocked.stop()
+        self.store.control(1, tid, "cancel")
+        proc.wait(timeout=3)
+        self.assertEqual(self.store.waiting_on_live_pids(tid), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows process creation times")
+    def test_pid_created_after_checkpoint_cannot_be_cancelled(self):
+        tid = self.store.start(1, "Old solver", completion_items=WORK)["id"]
+        proc = self._sleeper()
+        self.store.checkpoint(1, tid, "Started", "Read output", [], wait_for_pids=[proc.pid])
+        path = self.store.directory(tid) / "checkpoint.json"
+        cp = json.loads(path.read_text(encoding="utf-8"))
+        cp["updated"] = time.time() - 300
+        path.write_text(json.dumps(cp), encoding="utf-8")
+        from tabularium.core import execution_host
+        self.assertTrue(execution_host.kill_tree(proc.pid, started_before=cp["updated"]))
+        self.assertIsNone(proc.poll())
+        self.assertEqual(self.store.waiting_on_live_pids(tid), [])
+        self.store.control(1, tid, "cancel")
+        self.assertIsNone(proc.poll())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows detached process tree")
+    def test_cancel_stops_descendants_and_leaves_sibling_running(self):
+        import win32api
+        import win32event
+        tid = self.store.start(1, "Detached solver tree", completion_items=WORK)["id"]
+        sibling = self._sleeper()
+        root = self._sleeper(
+            "import subprocess, sys; p=subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(30)'], creationflags=subprocess.CREATE_NO_WINDOW); "
+            "print(p.pid, flush=True); p.wait()", stdout=subprocess.PIPE, text=True)
+        self.addCleanup(root.stdout.close)
+        handle = win32api.OpenProcess(0x100001, False, int(root.stdout.readline()))
+        try:
+            self.store.checkpoint(1, tid, "Started", "Read output", [], wait_for_pids=[root.pid])
+            self.store.control(1, tid, "cancel")
+            self.assertEqual(win32event.WaitForSingleObject(handle, 1000), win32event.WAIT_OBJECT_0)
+            root.wait(timeout=2)
+            self.assertIsNone(sibling.poll())
+        finally:
+            if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_TIMEOUT:
+                win32api.TerminateProcess(handle, 1)
+            handle.Close()
+
+    def test_4_cancelling_task_terminates_watched_detached_pids_and_clears_checkpoint(self):
+        tid = self.store.start(1, "Run detached solver", completion_items=WORK)["id"]
+        proc = self._sleeper()
         self.assertTrue(self.store.local_pid_alive(proc.pid))
 
         self.store.checkpoint(1, tid, "Started solver", "Read fit output", [], wait_for_pids=[proc.pid])

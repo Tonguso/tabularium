@@ -15,7 +15,15 @@ class MemoryChecks:
         from tabularium.memory import memory_review, memory_exam
         def examiner(prompt, schema):
             return memory_exam.examiner_call(self, prompt, schema)
-        result = memory_review.run(self.AGENT_DIR, chat=OWNER_CHAT_ID, recall=self._recall, examiner=examiner)
+        from tabularium.core.side_call import ready, side_call
+        from tabularium.memory import taste
+        def induce(prompt, schema):
+            return side_call(self, "fact_extractor", taste.INDUCE_SYSTEM, prompt, schema)[0]
+        enabled = self.config.role.learns and ready(self, "fact_extractor")
+        result = memory_review.run(self.AGENT_DIR, chat=OWNER_CHAT_ID, recall=self._recall,
+                                   examiner=examiner, taste_inducer=induce if enabled else None)
+        if enabled and not result["error"] and taste.stage_consolidation_candidates(self.AGENT_DIR, result["taste_rules"]):
+            (self.AGENT_DIR / "task_state" / "memory_trial_requested").touch()
         print(f"[memory_review] {result['candidates']} candidate(s); core {result['core_lines']} of {result['total_lines']} lines; "
               f"{len(result.get('changed_facts', []))} fact(s) his later messages changed" + (f"; stopped early: {result['error']}" if result.get('error') else ""))
         return result
@@ -43,8 +51,8 @@ class MemoryChecks:
         from tabularium.channels.owner_telegram import OWNER_CHAT_ID
         from tabularium.memory import memory_consolidation
         self.ensure_initialised(OWNER_CHAT_ID)
-        with self.get_chat_lock(OWNER_CHAT_ID):
-            t = memory_consolidation.trial(self, OWNER_CHAT_ID)
+        # The trial owns isolated readers. Never hold a foreground lock over a fortnight of replays.
+        t = memory_consolidation.trial(self, OWNER_CHAT_ID)
         print("[memory_trial]", memory_consolidation.summary(self.AGENT_DIR))
         return t
 

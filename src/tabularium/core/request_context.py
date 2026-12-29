@@ -70,13 +70,18 @@ class RequestContext:
         return self.load_memory_context()
 
     def _bound_request(self, messages: list, chat_id: int) -> list:
-        """The request as sent this step: unchanged up to STEP_CEILING_BYTES, so the cached prefix holds; past it, cut
-        once to 60% of the ceiling. Spans read earlier may now be previews, so they no longer count as shown."""
-        if wire_size(messages) <= self.STEP_CEILING_BYTES:
+        """Leave room for append-only steps even when protected content keeps a cut above the ceiling."""
+        state = self._episode_state(chat_id)
+        ceiling = self.STEP_CEILING_BYTES
+        trigger = max(ceiling, state.get('cut_bytes', 0)) + 0.4 * ceiling
+        if wire_size(messages) < trigger:
             return messages
-        bounded = prepare_context(messages, self.AGENT_DIR / "context_archive" / str(chat_id), budget_bytes=self.STEP_CEILING_BYTES)
-        self._episode_state(chat_id)["spans"] = {}
-        print(f"[context] Request passed {self.STEP_CEILING_BYTES:,} bytes; cut to {wire_size(bounded):,}.")
+        bounded = prepare_context(messages, self.AGENT_DIR / "context_archive" / str(chat_id), budget_bytes=ceiling)
+        state['spans'] = {}  # Earlier spans may now be previews.
+        cut_bytes = wire_size(bounded)
+        state['cut_bytes'] = cut_bytes
+        detail = f'; {cut_bytes - ceiling:,} above the ceiling is protected' if cut_bytes > ceiling else ''
+        print(f'[context] Request reached {trigger:,.0f} bytes; cut to {cut_bytes:,}{detail}.')
         return bounded
 
     def trim_history(self, messages: list, chat_id: int, attach: bool = True) -> list:
@@ -120,6 +125,26 @@ class RequestContext:
             budget_note = task_cost.notice(store.directory(int(self.BACKGROUND_TASK_ID)))
             if budget_note:
                 live += '\n' + budget_note
+            try:
+                from tabularium.memory import work_facts
+                from tabularium.memory.conversation_recall import ConversationRecall
+
+                if work_facts.eligible(self.AGENT_DIR):
+                    trow = store.get(int(self.BACKGROUND_TASK_ID))
+                    last_u = next(
+                        (
+                            ConversationRecall.plain(m.get("content")) or ""
+                            for m in reversed(window)
+                            if m.get("role") == "user" and (ConversationRecall.plain(m.get("content")) or "").strip()
+                        ),
+                        "",
+                    )
+                    q_txt = f"{trow.get('request', '')[:800]} {last_u[:600]}".strip()
+                    wf_bg = work_facts.format_block(self.AGENT_DIR, q_txt, limit=5)
+                    if wf_bg and wf_bg not in live:
+                        live = (live + "\n\n" + wf_bg) if live else wf_bg
+            except Exception:
+                pass
         evidence = live                      # the task evidence; what follows it belongs to this turn only
         if not self.BACKGROUND_TASK_ID:
             recalled = self._recall_affairs(window, chat_id)
@@ -148,6 +173,20 @@ class RequestContext:
                     {'id': m['message_id'], 'channel': _src_channel(m), 'text': m['text']} for m in incoming], ensure_ascii=False) + ']'
         if burst:
             live = (live + "\n\n" + burst) if live else burst
+        return self._attach_core(window, chat_id, attach, live, evidence)
+
+    def _attach_core(self, window, chat_id, attach, live, evidence):
+        from tabularium.memory import taste
+        core = self._load_core_memory()
+        section = taste.RULE_SECTION.search(core)
+        if section:
+            core = core[:section.start()].rstrip() + core[section.end():]
+            query = taste.task_query(window[2:] if len(window) > 2 else window)
+            if self.BACKGROUND_TASK_ID and getattr(self, "_background", None):
+                query += " " + (self._background.get(int(self.BACKGROUND_TASK_ID)) or {}).get("request", "")
+            rules = taste.selected_rules(section.group(), query)
+            if rules:
+                live += "\n[Conditional preferences for this task]\n" + rules
         if live and attach:
             for i in range(len(window) - 1, -1, -1):
                 if window[i].get("role") == "user":
@@ -155,10 +194,6 @@ class RequestContext:
                     content = content + "\n\n" + live if isinstance(content, str) else list(content or []) + [{"type": "text", "text": live}]
                     window = window[:i] + [{**window[i], "content": content}] + window[i+1:]
                     break
-        return self._attach_core(window, chat_id, attach, live, evidence)
-
-    def _attach_core(self, window, chat_id, attach, live, evidence):
-        core = self._load_core_memory()
         self._context_sizes.update(core_chars=len(core), live_state_chars=len(live),
                                    turn_notes_chars=len(self._turn_notes.get(chat_id, ("", ""))[1]))
         if not attach:
@@ -238,7 +273,7 @@ class RequestContext:
             pass
         try:
             from tabularium.memory import work_facts
-            wf = work_facts.format_block(self.AGENT_DIR, raw_message if (raw_message := own(window[last])) else message, limit=3)
+            wf = work_facts.format_block(self.AGENT_DIR, raw_message if (raw_message := own(window[last])) else message, limit=5)
             if wf:
                 blocks.append(wf)
         except Exception:

@@ -72,7 +72,7 @@ class TaskCost(unittest.TestCase):
         text = pb.notice(self.task)
         self.assertIn("[Budget over_target]", text)
         self.assertIn('"brief_target": 2000', text)
-        self.assertIn("do not stop for the number", text)
+        self.assertIn("At twice the target the runtime pauses you and returns your checkpoint to the coordinator", text)
         self.assertEqual(pb.set_target(self.task, 20000), 20000)                 # any target, no approval flag
         self.assertEqual(pb.target(self.task), 20000)
         self.assertEqual(pb.phase(self.task), "work")                            # projected 10,000 (2,500 + 3 pending turns) < 20,000

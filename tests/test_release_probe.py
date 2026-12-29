@@ -171,7 +171,7 @@ class EveryRoute(unittest.TestCase):
         runtime, root = self.runtime(lambda route: "OK")
         (root / "task_state").mkdir(exist_ok=True)
         (root / "task_state" / "route_openai_subscription.json").write_text(
-            json.dumps({"model": "gpt-a", "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+            json.dumps({"model": "gpt-a", "updated": time.time(), "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
         (root / "task_state" / "route_gemini_api.json").write_text(                    # skipped for a fault: still asked
             json.dumps({"model": "gemini-c", "retry_at": time.time() + 900, "quota": False}), encoding="utf-8")
         record = runtime.run_selftest()
@@ -180,12 +180,26 @@ class EveryRoute(unittest.TestCase):
         self.assertIsNone(record["routes"][0]["ok"])
         self.assertIn("usage limit", record["routes"][0]["error"])
 
+    def test_unknown_retry_is_not_a_failed_probe_or_a_future_skip(self):
+        from tabularium.models import provider_routing as routing
+        def answer(route):
+            if route['kind'] == 'openai_subscription' and len(self.asked) == 1:
+                path = root/'task_state/route_openai_subscription.json'
+                routing.record_outcome(path, route, {}, routing.subscription_limit())
+                raise routing.Unavailable('rejected')
+            return "OK"
+        runtime, root = self.runtime(answer)
+        first = runtime.run_selftest()
+        self.assertIsNone(first['routes'][0]['ok'])
+        self.assertIn('unknown', first['routes'][0]['error'])
+        self.assertTrue(runtime.run_selftest()['routes'][0]['ok'])
+
     def test_a_limit_reached_during_the_turn_is_not_a_failure(self):
         def answer(route):
             if route["kind"] == "openai_subscription":
                 (root / "task_state").mkdir(exist_ok=True)
                 (root / "task_state" / "route_openai_subscription.json").write_text(
-                    json.dumps({"model": "gpt-a", "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+                    json.dumps({"model": "gpt-a", "updated": time.time(), "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
                 raise RuntimeError("ChatGPT subscription: usage limit reached")
             return "OK"
         runtime, root = self.runtime(answer)
@@ -216,7 +230,7 @@ class EveryRoute(unittest.TestCase):
         (root / "task_state").mkdir(exist_ok=True)
         for route in self.ROUTES:
             (root / "task_state" / f"route_{route['kind']}.json").write_text(
-                json.dumps({"model": route["model"], "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
+                json.dumps({"model": route["model"], "updated": time.time(), "retry_at": time.time() + 3600, "quota": True}), encoding="utf-8")
         record = runtime.run_selftest()
         self.assertEqual(self.asked, [])
         self.assertFalse(record["ok"])

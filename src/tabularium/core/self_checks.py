@@ -239,27 +239,32 @@ class SelfChecks:
                "ok": None, "seconds": 0, "reply": "", "error": ""}
         cooldown_path = self.AGENT_DIR / "task_state" / f"route_{route['kind']}.json"
 
+        started = time.time()
+
         def waiting(asked):
             """The routing record when this route waits for a person. Before asking, only a reached limit counts:
             a signed-out route is asked again, since someone may have signed it in."""
             cooldown = self._routing.read(cooldown_path)
             if self._routing.cooling(cooldown, route) and (cooldown.get("quota") or (asked and cooldown.get("notified"))):
                 return cooldown
+            if asked and cooldown.get("model") == route["model"] and cooldown.get("quota") and cooldown.get("updated", 0) >= started:
+                return cooldown
             return None
 
         def not_tested(cooldown):
             limit = bool(cooldown.get("quota"))
-            row.update(ok=None, limit=limit, error="not tested: " + ("its usage limit is reached" if limit else str(cooldown.get("reason") or "it needs attention")))
+            row.update(ok=None, limit=limit, error="not tested: " + str(cooldown.get("reason") or ("usage limit reported" if limit else "it needs attention")))
             return row
-        if waiting(False):
-            return not_tested(waiting(False))
+        paused = waiting(False)
+        if paused:
+            return not_tested(paused)
         target = self.AGENT_DIR / "SKILL.md"
         text = (f"[Runtime self-test, not a message from {roster.owner()}; send nothing to Telegram and change nothing.] "
                 f"Call read_file on {target} (a few lines are enough), then reply with exactly the word OK.")
         incoming = SimpleNamespace(chat=SimpleNamespace(id=selftest_chat), text=text, date=int(time.time()), reply_to_message=None)
         messages = roster.fill(copy.deepcopy(list(self.SELFTEST_HISTORY)))
         before = len(messages)
-        started = time.time(); reply = ""; error = ""; ok = False
+        reply = ""; error = ""; ok = False
         with self.get_chat_lock(selftest_chat):
             try:
                 messages.append({"role": "user", "content": self.compose_turn(incoming, nudge=False)})
@@ -278,8 +283,9 @@ class SelfChecks:
             except Exception as exc:
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"
         row.update(ok=ok, seconds=round(time.time() - started, 1), reply=reply[:200], error=error)
-        if not ok and waiting(True):
-            return not_tested(waiting(True))
+        paused = waiting(True) if not ok else None
+        if paused:
+            return not_tested(paused)
         return row
 
     def _nightly_save_worker(self) -> None:

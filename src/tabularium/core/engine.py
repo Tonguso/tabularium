@@ -26,7 +26,8 @@ from tabularium.core.wire_budget import MAX_IMAGES, bound_result
 from tabularium.core.outcome import Refused, Failed, AlreadyShown
 from tabularium.core.deferred_tools import USE_TOOL
 from tabularium.core.context_window import ARCHIVE_MARKER, archive_preview
-from tabularium.records.background_runtime import TaskStopped
+from tabularium.records import task_cost
+from tabularium.records.background_runtime import BudgetPaused, TaskStopped
 from tabularium.memory.memory_store import atomic_text, reconcile
 from tabularium.records.action_evidence import verify_artifact
 from tabularium.core.command_guard import CommandGuard
@@ -43,10 +44,6 @@ class RunawayStop(RuntimeError):
     """Raised by execute_tool after RUNAWAY_STREAK consecutive failed or refused tool results: the model is
     looping and must stop with a diagnosis rather than buy more turns (task 82, 2026-10-07: ten identical
     rejections, five budget extensions, 4.9M tokens, nothing delivered)."""
-
-
-class _ChatGPTQuotaReached(Exception):
-    pass
 
 
 from tabularium.core.shared_handlers import SharedHandlers   # noqa: E402  (after the module's own names, which it does not need)
@@ -170,7 +167,6 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
     MAX_IMAGES_PER_TURN = MAX_IMAGES
     REPLY_QUOTE_CHARS = 400
     RunawayStop = RunawayStop
-    _ChatGPTQuotaReached = _ChatGPTQuotaReached
 
     def __init__(self):
         """Per-agent state. Constants are class attributes above; one agent runs per process. The keys are read here,
@@ -623,6 +619,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         ~160k tokens a turn for it. Identical inputs and identical result twice running means the model is
         looping, not working; the refusal tells it to change something or report the blocker."""
         import hashlib
+        task = getattr(self, 'BACKGROUND_TASK_ID', None)
+        if task and task_cost.phase(self._background.directory(int(task))) == 'paused':
+            raise BudgetPaused()
         state_lock = getattr(self, "_tool_state_lock", None)
         if state_lock is None:
             state_lock = threading.RLock()

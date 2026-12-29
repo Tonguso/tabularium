@@ -179,25 +179,29 @@ class ContextTests(unittest.TestCase):
 
     def test_plan_to_api_fallback_uses_context_guard(self):
         agent = self.agent
-        class Quota(Exception): pass
         routes=[]
         notices=[]
         def call(client, **kwargs):
             routes.append((kwargs['plan_mode'],deepcopy(kwargs['input_items'])))
-            if len(routes)==1: raise Quota()
+            if len(routes)==1: raise agent._routing.subscription_limit()
             if len(routes)==2: raise RuntimeError('context_length_exceeded')
             response=NS(output=[NS(type='message',content=[NS(type='output_text',text='{"reply": "finished"}')])],status='completed')
             return response,'',[],[]
-        for name, value in dict(_ChatGPTQuotaReached=Quota,
-                _chatgpt_plan=NS(access_token=lambda: 'mock-token', mark_quota_exhausted=lambda: None),
+        for name, value in dict(_chatgpt_plan=NS(access_token=lambda: 'mock-token'),
                 OPENAI_API_KEY='mock-api-key', CHATGPT_PLAN_MODEL='plan-test', get_openai_model=lambda chat: 'api-test',
                 _oa_tools_for_responses=lambda: [], _responses_call=call,
                 send_message=lambda chat, text: notices.append(text)).items():
             setattr(agent, name, value)
-        with patch.dict(sys.modules, {'openai': NS(OpenAI=lambda **kw: NS())}):
-            self.assertEqual(agent.run_turn_openai(history(10), 7), 'finished')
+        agent._routing.save(agent.AGENT_DIR, {'routes': [
+            {'kind':'openai_subscription', 'model':'gpt-test'}, {'kind':'openai_api', 'model':'gpt-test'}]})
+        messages = history(10)
+        messages[2]["content"][1]["source"]["data"] = "dGVzdA=="
+        stub = patch.dict(sys.modules, {'openai': NS(OpenAI=lambda **kw: NS())})
+        stub.start()
+        self.addCleanup(stub.stop)
+        self.assertEqual(agent._routing.run(agent, messages, 7), 'finished')
         self.assertEqual([r[0] for r in routes],[True,False,False])
-        self.assertEqual(notices,[])          # 2026-11-19: the agent is told of the switch; the runtime sends no notice
+        self.assertEqual(len(notices), 1)
         self.assertLess(wire_size(routes[-1][1]),wire_size(routes[-2][1]))
         for _,items in routes: self.assertIn('CURRENT TASK:',json.dumps(items))
 
@@ -230,7 +234,6 @@ class ContextTests(unittest.TestCase):
         agent = self.agent
         class AuthError(Exception):
             status_code=401
-        class Quota(Exception): pass
         calls=[]
         refreshes=[]
         def token(force_refresh=False):
@@ -240,7 +243,7 @@ class ContextTests(unittest.TestCase):
             calls.append((client.token,kwargs['plan_mode']))
             if len(calls)==1: raise AuthError('token_expired')
             return NS(output=[NS(type='message',content=[NS(type='output_text',text='{"reply": "finished"}')])],status='completed'),'',[],[]
-        for name, value in dict(_ChatGPTQuotaReached=Quota, _chatgpt_plan=NS(access_token=token, mark_plan_available=lambda: False),
+        for name, value in dict(_chatgpt_plan=NS(access_token=token),
                 OPENAI_API_KEY='mock-api', CHATGPT_PLAN_MODEL='gpt-6.1-sol', get_openai_model=lambda chat: 'gpt-6.1-sol',
                 _oa_tools_for_responses=lambda: [], _responses_call=call,
                 send_message=lambda *args: self.fail('Expiry must not trigger a billing notice')).items():

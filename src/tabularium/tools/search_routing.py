@@ -81,19 +81,15 @@ def _openai(agent, query, model, plan_mode):
     if plan_mode:
         key = agent._chatgpt_plan.access_token()
         if not key:
-            raise RuntimeError("ChatGPT plan not connected or its limit is reached")
+            raise RuntimeError("ChatGPT plan not connected")
     else:
         key = agent.OPENAI_API_KEY
         if not key:
             raise RuntimeError("no OpenAI API key configured")
-    try:
-        result, streamed, items, _events = agent._responses_call(
-            OpenAI(api_key=key, timeout=120, max_retries=1), model=model, instructions=INSTRUCTIONS,
-            input_items=[{"role": "user", "content": query}], tools=[{"type": "web_search"}],
-            plan_mode=plan_mode, text_format={})
-    except agent._ChatGPTQuotaReached:
-        agent._chatgpt_plan.mark_quota_exhausted()
-        raise RuntimeError("ChatGPT plan limit reached")
+    result, streamed, items, _events = agent._responses_call(
+        OpenAI(api_key=key, timeout=120, max_retries=0 if plan_mode else 1), model=model, instructions=INSTRUCTIONS,
+        input_items=[{"role": "user", "content": query}], tools=[{"type": "web_search"}],
+        plan_mode=plan_mode, text_format={})
     output = getattr(result, "output", []) or items
     if not any(_attr(item, "type") == "web_search_call" for item in output):
         raise NoEvidence("answered without searching")
@@ -102,8 +98,6 @@ def _openai(agent, query, model, plan_mode):
                for item in output for part in (_attr(item, "content") or [])
                for c in (_attr(part, "annotations") or []) if _attr(c, "url")]
     _record(agent, model, "subscription" if plan_mode else "api", "openai", getattr(result, "usage", None))
-    if plan_mode and hasattr(agent._chatgpt_plan, "mark_plan_available"):
-        agent._chatgpt_plan.mark_plan_available()
     return text + ("\n" + "\n".join(dict.fromkeys(sources)) if sources else "")
 
 

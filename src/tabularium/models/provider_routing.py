@@ -1,5 +1,7 @@
 """Ordered primary-inference routes shared by all agents (no credentials here)."""
 from contextvars import ContextVar
+from email.utils import parsedate_to_datetime
+from tabularium.memory.memory_store import memory_lock
 from pathlib import Path
 import json
 import re
@@ -8,6 +10,7 @@ import uuid
 from tabularium.core.agent_runtime import atomic_json
 
 ACTIVE = ContextVar('primary_route', default=None)
+TURN_STARTED = ContextVar('route_turn_started', default=None)
 KINDS = {'openai_subscription': 'ChatGPT subscription',
          'anthropic_subscription': 'Claude subscription',
          'openai_api': 'OpenAI API (paid)', 'anthropic_api': 'Anthropic API (paid)',
@@ -19,6 +22,30 @@ class Unavailable(RuntimeError):
         super().__init__(reason)
         self.retry_seconds = retry_seconds
         self.quota = quota
+
+
+def retry_after(headers):
+    """HTTP Retry-After is a minimum delay for a request, never an account reset."""
+    value = (headers or {}).get('retry-after') or (headers or {}).get('Retry-After')
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if re.fullmatch(r'[0-9]{1,10}', value):
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is not None:
+            return max(0, when.timestamp() - time.time())
+    except (TypeError, ValueError, OSError, OverflowError):
+        pass
+    return None
+
+
+def subscription_limit(headers=None):
+    """A sharing rejection does not distinguish an app limit from an account limit."""
+    return Unavailable('OpenAI declined this app’s request due to a usage limit. '
+                       'The scope and account balance are unknown. Check ChatGPT Settings → Usage.',
+                       retry_after(headers), quota=True)
 
 
 class Declined(RuntimeError):
@@ -153,8 +180,44 @@ def effective_routes(root):
 
 
 def cooling(record, route):
-    """True while a route's cooldown record still holds for the model it names."""
-    return record.get('model') == route['model'] and record.get('retry_at', 0) > time.time()
+    """Only a matching model and a supported future retry time can pause a route."""
+    if record.get('model') != route['model']:
+        return False
+    # Legacy limit records predate observed timestamps. Their deadlines were guesses.
+    if record.get('quota') and 'updated' not in record:
+        return False
+    started = TURN_STARTED.get()
+    if started is not None and record.get('quota') and record.get('updated', 0) >= started:
+        return True  # Nested tools share the handoff, even when the provider supplied no delay.
+    return (record.get('retry_at') or 0) > time.time()
+
+
+def record_outcome(path, route, previous, rejected=None, *, announce=True):
+    """One route record for all workers and callers. Return whether to notify the owner."""
+    def update():
+        current = read(path)
+        model = route['model']
+        if rejected is None:
+            # A slower success must not erase a rejection observed after it started.
+            if current and current == previous and current.get('model') == model:
+                atomic_json(path, {})
+            return False
+        if current != previous and current.get('retry_at') and cooling(current, route):
+            return False
+        attention = route['kind'].endswith('subscription') and (
+            rejected.quota or any(x in str(rejected).lower() for x in ('sign-in', 'not installed')))
+        announced = (current.get('notified') and current.get('model') == model
+                     and current.get('quota') == bool(rejected.quota))
+        retry = rejected.retry_seconds
+        record = dict(model=model, reason=str(rejected), quota=bool(rejected.quota),
+                      notified=bool((attention and announce) or announced), updated=time.time())
+        if retry is not None:
+            record['retry_at'] = record['updated'] + retry
+        atomic_json(path, record)
+        return announce and attention and not announced
+    if rejected is None and not previous:
+        return False
+    return memory_lock(path)(update)()
 
 
 def override_label(current):
@@ -194,7 +257,7 @@ def failure(exc):
     if status == 401:
         return Unavailable('Sign-in or API key needs attention', 300)
     if status == 429:
-        return Unavailable('Provider rate or usage limit reached', 300)
+        return Unavailable('Provider rate limited this request', retry_after(getattr(getattr(exc, 'response', None), 'headers', None)))
     if status in (500, 502, 503, 529):
         return Unavailable('Provider is temporarily unavailable', 120)
     if isinstance(status, int) and 400 <= status < 500:
@@ -263,6 +326,7 @@ def run(agent, messages, chat, only=None):
     agent._review_counts[chat] = 0
     agent._strip_old_images(messages, chat)
     state_path = agent.RUNTIME_DIR/'task_state'/'routing_state.json'
+    started = time.time()
     for idx, route in enumerate(routes):
         if declined_exc is not None and route['kind'].startswith('anthropic'):
             continue
@@ -271,6 +335,7 @@ def run(agent, messages, chat, only=None):
         if cooling(cooldown, route) and not only:
             reasons.append(KINDS[route['kind']] + ': ' + cooldown.get('reason', 'cooldown'))
             continue
+        turn = TURN_STARTED.set(started)
         token = ACTIVE.set(route)
         rejected = None
         try:
@@ -294,7 +359,7 @@ def run(agent, messages, chat, only=None):
                     else:
                         result = agent.run_turn_openai(messages, chat)
                     atomic_json(state_path, {'route': route, 'status': 'completed', 'updated': time.time()})
-                    atomic_json(cooldown_path, {})
+                    record_outcome(cooldown_path, route, cooldown)
                     return result
                 except Declined as exc:
                     has_non_anthropic = any(not r['kind'].startswith('anthropic') for r in routes[idx + 1:])
@@ -318,31 +383,21 @@ def run(agent, messages, chat, only=None):
             if rejected is None:
                 continue
             reasons.append(KINDS[route['kind']] + ': ' + str(rejected))
-            # A quota already announced and merely re-confirmed when its cooldown lapsed is not
-            # news: the owner was told "limit reached" again five hours after the first notice
-            # (2026-10-05). Announce only when a route newly runs out; success clears the record.
-            subscription = route['kind'].endswith('subscription')
-            # Needs a person: sign-in expired, or the Claude CLI is missing (2026-10-20: a silent two-day fallback).
-            signed_out = subscription and any(x in str(rejected).lower() for x in ('sign-in', 'not installed'))
-            already_announced = (bool(cooldown.get('notified') or cooldown.get('quota'))
-                                 and cooldown.get('model') == route['model'])
-            atomic_json(cooldown_path, {'model': route['model'], 'reason': str(rejected),
-                                      'retry_at': time.time()+rejected.retry_seconds,
-                                      'quota': bool(rejected.quota),
-                                      'notified': bool(rejected.quota or signed_out)})
+            notify = record_outcome(cooldown_path, route, cooldown, rejected, announce=not only or not rejected.quota)
             atomic_json(state_path, {'route': route, 'status': 'unavailable', 'reason': str(rejected), 'updated': time.time()})
-            if (rejected.quota or signed_out) and subscription and not already_announced:
-                more = idx < len(routes) - 1
-                notice = (KINDS[route['kind']] + ' is unavailable: ' + str(rejected) if 'not installed' in str(rejected).lower()
-                          else KINDS[route['kind']] + ' sign-in has expired and needs reconnecting.' if signed_out
-                          else KINDS[route['kind']] + ' usage limit reached.')
-                notice += ' Continuing through your configured fallback sequence.' if more else ' No further fallback is configured.'
+            if notify:
+                notice = (f"{KINDS[kind]}: {rejected}" if rejected.quota
+                          else f"{KINDS[kind]} is unavailable: {rejected}")
+                if rejected.quota and rejected.retry_seconds is None:
+                    notice += ' No retry time was supplied.'
+                notice += ' Continuing through your configured fallback sequence.' if idx < len(routes)-1 else ' No fallback in this run.'
                 try:
                     agent.send_message(chat, notice)
                 except Exception:
                     print('[routing] Quota notice could not be delivered.')
         finally:
             ACTIVE.reset(token)
+            TURN_STARTED.reset(turn)
     if declined_exc is not None:
         raise declined_exc
     if only:

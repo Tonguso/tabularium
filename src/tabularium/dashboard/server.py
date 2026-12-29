@@ -231,9 +231,12 @@ def state():
         # Routes currently skipped and why (route_<kind>.json cooldowns): a fallback must be visible, not silent.
         agent['errors'].extend(routing.side_warnings(folder))
         agent['route_blocks']=[]
-        for kind in routing.KINDS:
+        configured = {r['kind']:r for r in agent['routing'].get('routes', [])}
+        if agent['routing_override']:
+            configured[agent['routing_override']['kind']] = agent['routing_override']
+        for kind, selected in configured.items():
             block=read_json(folder/f'route_{kind}.json')
-            if block.get('retry_at',0)>time.time():
+            if routing.cooling(block, selected):
                 agent['route_blocks'].append({'kind':kind,'reason':block.get('reason',''),'retry_at':block['retry_at']})
                 agent['errors'].append(routing.KINDS.get(kind,kind)+' is being skipped: '+str(block.get('reason',''))[:160])
         # Liveness that means something (2026-10-11): did a real turn complete, did any fail, did the self-test pass.

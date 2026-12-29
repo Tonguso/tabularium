@@ -18,7 +18,8 @@ import json
 import re
 from tabularium.memory.memory_store import current_facts
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+import os
 from pathlib import Path
 from tabularium.core import roster
 
@@ -182,16 +183,29 @@ def core_size(text):
     return len(head.splitlines())
 
 
-def review(text, today=None, chat=None, recall=None, examiner=None):
+def review(text, today=None, chat=None, recall=None, examiner=None, *, agent_dir=None, taste_inducer=None):
     today = today or datetime.now().strftime("%Y-%m-%d")
     dups = duplicates(text)
     facts = expired_facts(text, today)
     stale = stale_active(text, today)
     changed, error = changed_facts(text, chat, recall, examiner) if recall is not None and examiner is not None else ([], "")
+    taste_rules, taste_hypotheses = [], []
+    if agent_dir is not None:
+        try:
+            from tabularium.memory import taste
+
+            training_end = (date.fromisoformat(today) - timedelta(days=14)).isoformat()
+            induced = taste.induce_rules(agent_dir, inducer=taste_inducer, before=training_end if chat else "",
+                                         include_events=not chat or os.getenv("TASTE_EVENTS_APPROVED") == "1")
+            taste_rules = induced.get("rules") or []
+            taste_hypotheses = induced.get("hypotheses") or []
+        except Exception as exc:
+            if not error:
+                error = f"taste induction: {type(exc).__name__}: {exc}"[:200]
     return {"time": time.time(), "today": today, "duplicates": dups, "expired_facts": facts, "stale_active": stale,
-            "changed_facts": changed, "error": error,
+            "changed_facts": changed, "taste_rules": taste_rules, "taste_hypotheses": taste_hypotheses, "error": error,
             "core_lines": core_size(text), "total_lines": len(text.splitlines()),
-            "candidates": len(dups) + len(facts) + len(stale) + len(changed), "shown_at": None}
+            "candidates": len(dups) + len(facts) + len(stale) + len(changed) + len(taste_rules), "shown_at": None}
 
 
 def report_markdown(result, path_hint=""):
@@ -218,6 +232,21 @@ def report_markdown(result, path_hint=""):
             lines += [f"- Fact {f['id']} ({f['said_at']}): {f['content']}",
                       f"        message {f['later_id']}: \"{f['quote']}\" {f['note']}".rstrip()]
         lines.append("")
+    if result.get("taste_rules"):
+        lines += ["## Conditional taste rule candidates (seen on >=2 dates; stage via remember kind=consolidate)", ""]
+        for r in result["taste_rules"]:
+            srcs = ", ".join(r.get("supporting_sources") or ())
+            ce = f" | exception: {r['counterexample']}" if r.get("counterexample") else ""
+            lines.append(
+                f"- [{r['condition']}] {r['preference']}{ce} "
+                f"(dates: {r['first_seen']}..{r['last_seen']}, {r['distinct_dates']} dates; sources: {srcs})"
+            )
+        lines.append("")
+    if result.get("taste_hypotheses"):
+        lines += ["## Single-date taste hypotheses (observation only; not promoted until seen on a second date)", ""]
+        for h in result["taste_hypotheses"][:12]:
+            lines.append(f"- [{h['domain']}, {h.get('first_seen') or '1 date'}] {h['summary']} ({', '.join(h.get('sources') or ())})")
+        lines.append("")
     if result.get("error"):
         lines += [f"The check of sourced facts against later messages stopped early: {result['error']}", ""]
     if not result["candidates"]:
@@ -225,13 +254,13 @@ def report_markdown(result, path_hint=""):
     return "\n".join(lines) + "\n"
 
 
-def run(agent_dir, today=None, chat=None, recall=None, examiner=None):
+def run(agent_dir, today=None, chat=None, recall=None, examiner=None, *, taste_inducer=None):
     """Review <agent_dir>/memory.md and write the report and the json summary under task_state. Returns the summary.
     With `chat`, `recall` and `examiner`, the sourced facts are also read against the owner's later messages."""
     agent_dir = Path(agent_dir)
     memory = agent_dir / "memory.md"
     text = memory.read_text(encoding="utf-8-sig") if memory.exists() else ""
-    result = review(text, today, chat=chat, recall=recall, examiner=examiner)
+    result = review(text, today, chat=chat, recall=recall, examiner=examiner, agent_dir=agent_dir, taste_inducer=taste_inducer)
     state = agent_dir / "task_state"
     state.mkdir(parents=True, exist_ok=True)
     (state / "memory_review.md").write_text(report_markdown(result), encoding="utf-8")

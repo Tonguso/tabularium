@@ -70,7 +70,7 @@ def connect_claude():
 
 def connect_all():
     for name in roster.agents():
-        plan=ChatGPTPlan(name.capitalize())
+        plan=ChatGPTPlan(roster.role(name).display)
         profile=plan.load() or {}
         if 'chatgpt.tokens.use.direct' not in profile.get('scopes',[]):
             report('waiting','Complete OpenAI authorization for '+name+'. Other existing connections are preserved.')

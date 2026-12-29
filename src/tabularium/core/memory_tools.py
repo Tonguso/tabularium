@@ -222,4 +222,4 @@ class MemoryTools:
         return WorkingMemory(self.AGENT_DIR).thread(name, state, done, pinned, owner_asked)
 
     def _load_core_memory(self) -> str:
-        return current_context(self.AGENT_DIR, include_working=not self.BACKGROUND_TASK_ID, snapshot=self._exam_memory)
+        return current_context(self.AGENT_DIR, include_working=not self.BACKGROUND_TASK_ID, snapshot=self._exam_memory, include_rules=True)

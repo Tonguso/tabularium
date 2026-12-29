@@ -165,7 +165,7 @@ def memory_path(root):
     return Path(trials.overridden(p) or p)
 
 
-def current_context(root, include_working=True, *, snapshot=None):
+def current_context(root, include_working=True, *, snapshot=None, include_rules=False):
     if snapshot is None:
         p = memory_path(root)
         text = p.read_text(encoding='utf-8-sig') if p.exists() else ''
@@ -173,9 +173,10 @@ def current_context(root, include_working=True, *, snapshot=None):
         text = snapshot
         include_working = False
     prefix=text.split(MARKER)[0] if MARKER in text else text.split('## Detail')[0]
-    core=without_state(prefix,policy=True).strip()
+    from tabularium.memory import taste
+    core=without_state(taste.RULE_SECTION.sub("", prefix),policy=True).strip()
     # Sourced facts below the detail marker are otherwise invisible at session start.
-    prefs, decisions, domain = [], [], []
+    pref_rows, decision_rows, domain = [], [], []
     today=datetime.now().strftime('%Y-%m-%d')
     current=current_facts(text)
     for match in re.finditer(r'(?ms)^### Fact ([0-9a-f]+)\n```json\n(.*?)\n```',current):
@@ -184,17 +185,36 @@ def current_context(root, include_working=True, *, snapshot=None):
         if record.get('valid_from') and record['valid_from']>today: continue
         if record.get('valid_to') and record['valid_to']<today: continue
         src=record.get('evidence',{}).get('source','source unknown')
-        line=f"- {record['content']} [fact {match.group(1)}; {src}]"
+        cond = f"[{record['condition']}] " if record.get('condition') else ''
+        line=f"- {cond}{record['content']} [fact {match.group(1)}; {src}]"
         if record.get('kind') == 'user_preference':
-            prefs.append(line)
+            pref_rows.append((record, line))
         elif record.get('kind') == 'user_decision':
-            decisions.append(line)
+            decision_rows.append((record, line))
         elif record.get('kind') == 'domain_fact':
             domain.append(line)
+    # When live sourced preferences + decisions exceed ALWAYS_ON_THRESHOLD, keep only universal Always-On rules in the
+    # cached opening header (`window[0]`) and let per-turn `work_facts` attach matching situational rules on `window[-1]`.
+    # Offline `memory_exam` (`snapshot is not None`) always receives the full list.
+    filter_situational = snapshot is None and (len(pref_rows) + len(decision_rows) > taste.ALWAYS_ON_THRESHOLD)
+    if filter_situational:
+        prefs = [ln for rec, ln in pref_rows if taste.is_always_on_fact(rec)]
+        omitted_p = len(pref_rows) - len(prefs)
+        if omitted_p > 0:
+            prefs.append(f"- ({omitted_p} task-specific preferences indexed for per-turn retrieval and searchable via read_memory)")
+        decisions = [ln for rec, ln in decision_rows if taste.is_always_on_fact(rec)]
+        omitted_d = len(decision_rows) - len(decisions)
+        if omitted_d > 0:
+            decisions.append(f"- ({omitted_d} task-specific decisions indexed for per-turn retrieval and searchable via read_memory)")
+    else:
+        prefs = [ln for _, ln in pref_rows]
+        decisions = [ln for _, ln in decision_rows]
     if prefs: core+='\n\n## Sourced preferences\n'+'\n'.join(prefs)
     if decisions: core+='\n\n## Sourced decisions\n'+'\n'.join(decisions)
     if domain: core+='\n\n## Sourced domain facts\n'+'\n'.join(domain)
-    return core + ('\n\n' + WorkingMemory(root).render() if include_working else '')
+    context = core + ('\n\n' + WorkingMemory(root).render() if include_working else '')
+    section = taste.RULE_SECTION.search(text) if include_rules else None
+    return context + "\n\n" + section.group().strip() if section else context
 
 def read_view(root, *, snapshot=None):
     if snapshot is None:

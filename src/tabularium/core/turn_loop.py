@@ -10,6 +10,7 @@ The Claude subscription route (subscription_runtime.run_claude) is not a provide
 tool loop inside its own process and hands tools back through MCP, so our loop never sees its steps.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from tabularium.core import roster
 from dataclasses import dataclass, field
 import json
@@ -153,7 +154,9 @@ def run(agent, messages, chat_id, provider):
                 return agent.execute_tool(c_name, c_inputs, chat_id)
 
             with ThreadPoolExecutor(max_workers=min(8, len(exchange.calls))) as pool:
-                outcomes = list(pool.map(_run_one, exchange.calls))
+                # Parallel tools must see the same routing context as serial tools.
+                pending = [pool.submit(copy_context().run, _run_one, call) for call in exchange.calls]
+                outcomes = [job.result() for job in pending]
             for r, out in zip(results, outcomes):
                 r['content'] = out
                 r.pop('is_error', None)
@@ -261,7 +264,7 @@ class AnthropicMessages:
 
 
 class OpenAIResponses:
-    """OpenAI Responses API, on the ChatGPT plan when signed in (falling back to the paid API at quota) or on the API."""
+    """One Responses route. Only the router may choose a different billing route."""
 
     def __init__(self, agent, chat_id):
         self.agent, self.chat_id = agent, chat_id
@@ -291,14 +294,12 @@ class OpenAIResponses:
             print(f"ChatGPT sign-in refresh failed: {e}")
             return "ChatGPT sign-in needs attention. Use /openai connect to reconnect; I did not switch to API billing."
         if (agent._routing.ACTIVE.get() or {}).get("kind") == "openai_subscription" and not plan_token:
-            raise agent._routing.Unavailable("ChatGPT sign-in unavailable or subscription cooling down", 300)
+            raise agent._routing.Unavailable("ChatGPT sign-in unavailable", 300)
         self.plan_mode = bool(plan_token)
         self.client = OpenAIClient(api_key=plan_token or agent.OPENAI_API_KEY, timeout=600.0,
                                    max_retries=0 if self.plan_mode else 2)
-        self.api_model = agent.get_openai_model(chat_id)
-        self.model = agent._routing.model("openai") or (agent.CHATGPT_PLAN_MODEL if self.plan_mode else self.api_model)
-        route = ("GPT-6.1 Sol via the ChatGPT plan; GPT-6.1 Sol via OpenAI API if plan quota is reached."
-                 if self.plan_mode else f"{self.api_model} via OpenAI API; ChatGPT plan access is not active for this turn.")
+        self.model = agent._routing.model("openai") or (agent.CHATGPT_PLAN_MODEL if self.plan_mode else agent.get_openai_model(chat_id))
+        route = f"{self.model} via " + ("the ChatGPT plan" if self.plan_mode else "OpenAI API")
         if agent._routing.ACTIVE.get():
             route = agent._routing.label(agent._routing.ACTIVE.get())
         self.instructions = agent.SYSTEM_PROMPT + (
@@ -326,22 +327,6 @@ class OpenAIResponses:
                     input_items=request_items, tools=self.tools,
                     plan_mode=self.plan_mode)
                 break
-            except agent._ChatGPTQuotaReached:
-                if not self.plan_mode:
-                    raise
-                agent._chatgpt_plan.mark_quota_exhausted()
-                if agent._routing.ACTIVE.get():
-                    raise agent._routing.Unavailable("ChatGPT subscription usage limit reached", 5 * 3600, quota=True)
-                if not agent.OPENAI_API_KEY:
-                    return "ChatGPT usage limit reached, and no OpenAI API key is configured for fallback."
-                print("[billing] ChatGPT plan quota reached; switching this and later calls to GPT-6.1 API.")
-                self.plan_mode = False
-                self.model = self.api_model
-                self.instructions = agent.SYSTEM_PROMPT + (
-                    f"\n\n[Runtime model: {self.model} via OpenAI API; ChatGPT plan quota was reached. "
-                    f"If {roster.owner()} asks which model is answering, state the active model clearly.]")
-                self.client = self.OpenAIClient(api_key=agent.OPENAI_API_KEY, timeout=600.0, max_retries=2)
-                continue  # Same task/history; do not repeat completed tool actions.
             except Exception as e:
                 if self.plan_mode and getattr(e, "status_code", None) == 401 and auth_retries < 1:
                     refreshed = agent._chatgpt_plan.access_token(force_refresh=True)
@@ -356,7 +341,7 @@ class OpenAIResponses:
                     print(f"[context] Request exceeded model window; compacted history to {len(api_messages)} messages and retrying.")
                     continue
                 status = getattr(e, "status_code", None)
-                if status in (429, 500, 502, 503, 504) and attempt < 2:
+                if status in (500, 502, 503, 504) and attempt < 2:
                     wait = 10 * (2 ** attempt)
                     print(f"OpenAI {status}, retrying in {wait}s (attempt {attempt + 1}/3)...")
                     time.sleep(wait)
@@ -364,12 +349,6 @@ class OpenAIResponses:
                     raise
         if response is None:
             raise RuntimeError("Model request could not complete within the bounded retry budget; history is preserved.")
-        if self.plan_mode:
-            try:
-                if agent._chatgpt_plan.mark_plan_available() and not agent._routing.ACTIVE.get():
-                    print("[billing] Subscription request succeeded; returned to ChatGPT plan usage.")
-            except Exception as notice_error:
-                print(f"[billing] Could not record subscription recovery: {type(notice_error).__name__}")
         u = getattr(response, "usage", None)
         agent._inbox.record_event("response", self.model, "subscription" if self.plan_mode else "api", "openai", u)
         if u is not None:

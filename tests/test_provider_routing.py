@@ -20,6 +20,179 @@ class Routing(unittest.TestCase):
                        for k in ['openai_subscription','anthropic_subscription','openai_api']]
         routing.save(self.root, {'enabled': True, 'routes': self.routes})
 
+    def use(self, target, name, **kw):
+        change = patch.object(target, name, **kw)
+        self.addCleanup(change.stop)
+        return change.start()
+
+    def plan_failure(self, event=None, headers=None):
+        from tabularium.core.shared_handlers import SharedHandlers
+        from contextlib import nullcontext
+        client = Mock()
+        self.agent._routing = routing
+        self.agent._inbox = Mock()
+        self.agent._cache_key = lambda: "test"
+        self.agent.OPENAI_REASONING_EFFORT = "low"
+        self.agent._is_context_window_error = lambda error: False
+        code = "subscription_sharing_usage_limit_exceeded"
+        if event:
+            client.responses.create.return_value = nullcontext(iter([event]))
+        else:
+            exc = RuntimeError("sensitive provider body")
+            exc.status_code = 429
+            exc.body = {"error": {"code": code}}
+            exc.response = NS(headers=headers or {})
+            client.responses.create.side_effect = exc
+        return SharedHandlers._responses_call(self.agent, client, model="gpt-test", instructions="",
+                                              input_items=[], tools=[], plan_mode=True)
+
+    def test_usage_rejection_without_time_hands_off_once_then_recovers(self):
+        self.use(routing, 'effective_routes', return_value=[self.routes[0], self.routes[2]])
+        route_file = self.root / 'task_state/route_openai_subscription.json'
+        attempts = []
+        def answer(messages, chat):
+            attempts.append(routing.ACTIVE.get()['kind'])
+            if attempts[-1] == 'openai_subscription' and len(attempts) <= 3:
+                self.plan_failure()
+            return 'done'
+        self.agent.run_turn_openai.side_effect = answer
+        for _ in range(2):
+            self.assertEqual(routing.run(self.agent, [], 1), 'done')
+            record = routing.read(route_file)
+            self.assertTrue(record['quota'])
+            self.assertFalse(record.get('retry_at'))
+            self.assertIn('unknown', record['reason'].lower())
+            self.assertNotIn('sensitive',str(record))
+        self.agent.send_message.assert_called_once()
+        self.assertIn('Settings', self.agent.send_message.call_args.args[1])
+        self.assertEqual(routing.run(self.agent, [], 1), 'done')
+        self.assertEqual(routing.read(route_file), {})
+        self.assertEqual(attempts, ['openai_subscription','openai_api'] * 2 + ['openai_subscription'])
+
+    def test_provider_retry_time_is_honored_and_does_not_cross_models(self):
+        clock = self.use(routing.time, 'time', return_value=100000)
+        self.use(routing, 'effective_routes', return_value=[self.routes[0], self.routes[2]])
+        def answer(messages, chat):
+            if routing.ACTIVE.get()['kind'] == 'openai_api':
+                return 'configured fallback'
+            self.plan_failure(headers={'Retry-After':'73'})
+        self.agent.run_turn_openai.side_effect = answer
+        self.assertEqual(routing.run(self.agent, [], 1), 'configured fallback')
+        record = routing.read(self.root/'task_state/route_openai_subscription.json')
+        self.assertEqual(record['retry_at'], 100073)
+        self.assertFalse(routing.cooling(record, dict(self.routes[0], model='gpt-other')))
+        self.agent.run_turn_openai.side_effect = lambda *args: routing.ACTIVE.get()['kind']
+        self.assertEqual(routing.run(self.agent, [], 1), 'openai_api')
+        clock.return_value = 100073
+        self.assertEqual(routing.run(self.agent, [], 1), 'openai_subscription')
+
+    def test_stream_failures_and_malformed_retry_header_never_create_a_timer(self):
+        code = 'subscription_sharing_usage_limit_exceeded'
+        for event in (NS(type='error',code=code), NS(type='response.failed',response=NS(error=NS(code=code))), None):
+            try:
+                self.plan_failure(event, {'retry-after':'invalid'})
+            except routing.Unavailable as exc:
+                self.assertTrue(exc.quota)
+                self.assertIsNone(exc.retry_seconds)
+            else:
+                self.fail('request rejection was silently accepted')
+
+    def test_legacy_guess_cannot_disable_a_valid_connection_or_route(self):
+        from tabularium.models.openai_chatgpt import ChatGPTPlan, PLAN_SCOPE
+        plan = ChatGPTPlan('test')
+        plan.store = self.root/'connection'
+        profile = dict(scopes=[PLAN_SCOPE], quota_exhausted=True, quota_retry_at=time.time()+18000,
+                       access_token='test', expires_at=time.time()+900)
+        self.use(plan, 'load', return_value=profile)
+        self.assertEqual(plan.access_token(), 'test')
+        self.assertNotIn('limit reached', plan.status())
+        old = dict(model='gpt-test', quota=True, notified=True, retry_at=time.time()+18000,
+                   reason='ChatGPT subscription usage limit reached')
+        self.assertFalse(routing.cooling(old,self.routes[0]))
+        self.assertFalse(routing.cooling(dict(old,reason='localized old message'), self.routes[0]))
+
+    def test_native_search_and_exam_share_the_primary_route_record(self):
+        from tabularium.core.side_call import side_call
+        from tabularium.models import structured
+        routing.save(self.root, {'routes':[self.routes[0], self.routes[2]]})
+        seen = []
+        def invoke(agent, route, role, *args):
+            seen.append(route['kind'])
+            if len(seen) == 1:
+                self.plan_failure(headers={'retry-after':'30'})
+            return 'result'
+        self.use(structured, 'invoke', side_effect=invoke)
+        for role in ('search','examiner'):
+            side_call(self.agent, role, 'system', 'hello')
+        self.assertEqual(seen,['openai_subscription','openai_api','openai_api'])
+        self.assertEqual(routing.run(self.agent, [], 1),'OpenAI')
+        self.assertEqual(self.agent.run_turn_openai.call_count,1)
+        self.assertTrue(routing.read(self.root/'task_state/route_openai_subscription.json')['quota'])
+
+    def test_rejected_route_is_skipped_by_search_in_the_same_turn_only(self):
+        from tabularium.core.side_call import side_call
+        from tabularium.models import structured
+        routing.save(self.root, {'routes': [self.routes[0], self.routes[2]]})
+        seen = []
+        def invoke(agent, route, *args):
+            seen.append(route['kind'])
+            return 'a result'
+        def primary(messages, chat):
+            if routing.ACTIVE.get()['kind'] == 'openai_subscription':
+                raise routing.subscription_limit()
+            return side_call(self.agent, 'search', 'system', 'query')[0]
+        self.use(structured, 'invoke', side_effect=invoke)
+        self.agent.run_turn_openai.side_effect = primary
+        routing.run(self.agent, [], 1)
+        side_call(self.agent, 'search', 'system', 'query')
+        self.assertEqual(seen, ['openai_api','openai_subscription'])
+
+    def test_real_search_and_structured_transport_respect_the_same_limit(self):
+        from tabularium.core.shared_handlers import SharedHandlers
+        from tabularium.core.side_call import side_call
+        from contextlib import nullcontext
+        routing.save(self.root, {'routes': [self.routes[0]]})
+        self.agent._chatgpt_plan = NS(access_token=lambda: 'fake')
+        self.agent._responses_call = SharedHandlers._responses_call.__get__(self.agent)
+        self.agent._routing = routing
+        self.agent._inbox = Mock()
+        self.agent._cache_key = lambda: 'test'
+        self.agent.OPENAI_REASONING_EFFORT = 'low'
+        self.agent._is_context_window_error = lambda e: False
+        client = self.enterContext(patch('openai.OpenAI'))
+        client.return_value.responses.create.return_value = nullcontext(iter([
+            NS(type='error', code='subscription_sharing_usage_limit_exceeded')]))
+        self.assertRaises(routing.Unavailable, side_call, self.agent, 'search', 'system','query')
+        from tabularium.core.side_call import ready
+        self.assertTrue(ready(self.agent, 'search'))
+        self.assertEqual(client.call_args.kwargs['max_retries'], 0)
+        self.assertFalse(routing.read(self.root/'task_state/route_openai_subscription.json')['notified'])
+        client.return_value.responses.create.return_value = nullcontext(iter([
+            NS(type='response.completed', response=NS(output_text='ok', output=[], status='completed'))]))
+        self.assertEqual(side_call(self.agent, 'examiner', 'system','query')[0], 'ok')
+        self.assertEqual(routing.read(self.root/'task_state/route_openai_subscription.json'), {})
+
+    def test_late_success_cannot_erase_a_newer_provider_pause(self):
+        path = self.root/'task_state/route_openai_subscription.json'
+        route = self.routes[0]
+        self.assertTrue(routing.record_outcome(path, route, {}, routing.subscription_limit()))
+        previous = routing.read(path)
+        rejection = routing.subscription_limit({'Retry-After':'91'})
+        self.assertFalse(routing.record_outcome(path, route, previous, rejection))
+        routing.record_outcome(path, route, previous)
+        self.assertTrue(routing.cooling(routing.read(path), route))
+
+    def test_ordinary_429_is_not_a_plan_denial_and_http_dates_are_supported(self):
+        self.use(routing.time, 'time', return_value=100000)
+        exc = RuntimeError('client failure')
+        exc.status_code = 429
+        exc.response = NS(headers={'Retry-After':'Fri, 02 Jan 1970 03:48:00 GMT'})
+        event = routing.failure(exc)
+        self.assertFalse(event.quota)
+        self.assertEqual(event.retry_seconds, 80)
+        from tabularium.models.subscription_runtime import classify_claude_failure
+        self.assertIsNone(classify_claude_failure('', '', 429, '').retry_seconds)
+
     def test_a_turn_asked_of_one_route_runs_on_it_alone_even_while_it_is_skipped(self):
         """The self-test asks each route in turn (2026-12-26): the one named, cooling or not, and nothing behind it."""
         (self.root/'task_state').mkdir(exist_ok=True)
@@ -51,7 +224,8 @@ class Routing(unittest.TestCase):
         self.assertIsNone(routing.ACTIVE.get())
         self.assertEqual(self.agent.send_message.call_count, 2)
         for call in self.agent.send_message.call_args_list:
-            self.assertIn('usage limit reached', call.args[1])
+            self.assertIn('quota', call.args[1])
+            self.assertIn('fallback', call.args[1])
 
     def test_unknown_outcome_never_falls_back(self):
         self.agent.run_turn_openai.side_effect=RuntimeError('tool outcome unknown')

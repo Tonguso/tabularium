@@ -98,33 +98,115 @@ def process_created(pid):
     return 1.0
 
 
-def kill_tree(pid: int) -> None:
-    """Terminate `pid` and all of its descendant processes across Windows and POSIX."""
+def _windows_children():
+    """Take one local parent/child snapshot. No shell, service login or process names."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("usage", w.DWORD), ("pid", w.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", w.DWORD), ("threads", w.DWORD),
+                    ("parent", w.DWORD), ("priority", w.LONG), ("flags", w.DWORD),
+                    ("name", w.WCHAR * 260)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == w.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    handle = w.HANDLE(snapshot)
+    try:
+        children = {}
+        row = Entry(ctypes.sizeof(Entry))
+        more = kernel.Process32FirstW(handle, ctypes.byref(row))
+        while more:
+            children.setdefault(row.parent, []).append(row.pid)
+            more = kernel.Process32NextW(handle, ctypes.byref(row))
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+        return children
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def _stop_windows_tree(pid, started_before):
+    """Keep the handles we validated. A recycled PID must never target a different process."""
+    import time
+    import pywintypes
+    import win32api
+    import win32con
+    import win32event
+    import win32process
+
+    rights = win32con.PROCESS_TERMINATE | win32con.SYNCHRONIZE | 0x1000  # QUERY_LIMITED_INFORMATION
+    handles = {}
+    try:
+        snapshot_time = time.time()
+        children = _windows_children()
+        todo = [(pid, 0)]
+        while todo:
+            current, parent_start = todo.pop()
+            if current in handles:
+                continue
+            if current == os.getpid():
+                return False
+            try:
+                handle = win32api.OpenProcess(rights, False, current)
+            except pywintypes.error as exc:
+                if exc.winerror == 87:  # already gone
+                    continue
+                raise
+            handles[current] = handle
+            created = win32process.GetProcessTimes(handle)["CreationTime"].timestamp()
+            # A child older than its alleged parent belongs to an earlier use of that PID.
+            if created < parent_start or created > snapshot_time or (
+                    current == pid and started_before is not None and created > started_before):
+                handles.pop(current).Close()
+                continue
+            todo.extend((child, created) for child in children.get(current, []))
+
+        for handle in reversed(handles.values()):
+            if win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_OBJECT_0:
+                continue
+            try:
+                win32api.TerminateProcess(handle, 1)
+            except pywintypes.error:
+                if win32event.WaitForSingleObject(handle, 0) != win32event.WAIT_OBJECT_0:
+                    raise
+            if win32event.WaitForSingleObject(handle, 3000) != win32event.WAIT_OBJECT_0:
+                return False
+        return True
+    except (OSError, pywintypes.error) as exc:
+        print(f"Could not stop process tree {pid}: {exc}")
+        return False
+    finally:
+        for handle in handles.values():
+            handle.Close()
+
+
+def kill_tree(pid: int, *, started_before=None) -> bool:
+    """Stop a process tree. A caller cancelling a task must check the outcome."""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
-        return
-    if pid <= 0:
-        return
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
     if sys.platform == "win32":
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                timeout=15,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except Exception:
-            pass
-        return
+        return _stop_windows_tree(pid, started_before)
     try:
         os.killpg(pid, signal.SIGKILL)
-    except Exception:
+    except ProcessLookupError:
         pass
+    except OSError:
+        return False
     try:
         os.kill(pid, signal.SIGKILL)
-    except Exception:
+    except ProcessLookupError:
         pass
+    except OSError:
+        return False
+    return True
 
 
 def _attach_windows_job(proc, *, sandboxed: bool = False):

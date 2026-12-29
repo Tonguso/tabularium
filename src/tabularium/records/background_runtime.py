@@ -85,6 +85,14 @@ STATUS_REPEAT_SECONDS = 300
 class TaskStopped(Exception):
     pass
 
+
+class BudgetPaused(TaskStopped):
+    pass
+
+
+# Register only the worker's budget handoff, not a general stop from queued or waiting.
+lifecycle.OPS['budget_pause'] = ({'running'}, {'capped'})
+
 STALL_GRACE = 300
 
 def worker_stalled(health, now, grace=STALL_GRACE):
@@ -360,24 +368,18 @@ class TaskStore:
     def _kill_watched_pids(self, ident) -> None:
         """Terminate detached child processes recorded in `checkpoint.json` (`wait_for_pids`) when a task is cancelled."""
         cp_path = self.directory(ident) / "checkpoint.json"
-        if not cp_path.is_file():
-            return
         try:
             cp = json.loads(cp_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return
-        pids = [int(p) for p in (cp.get("wait_for_pids") or []) if int(p) > 0 and int(p) != os.getpid()]
-        if not pids:
+        if not cp.get("wait_for_pids"):
             return
+        from tabularium.core import execution_host
+        for pid in self._live_watches(cp):
+            if not execution_host.kill_tree(pid, started_before=cp.get("updated")):
+                raise RuntimeError(f"Could not confirm cancellation of process {pid}. Checkpoint retained.")
         cp["wait_for_pids"] = []
         atomic_json(cp_path, cp)
-        from tabularium.core import execution_host
-        for pid in pids:
-            if self.local_pid_alive(pid):
-                try:
-                    execution_host.kill_tree(pid)
-                except Exception:
-                    pass
 
     def control(self, chat, ident, action, text="", origin="owner"):
         if origin not in ("owner", "coordinator", "runtime"):
@@ -410,8 +412,8 @@ class TaskStore:
                             else f"Cancelled by request (was {task['status']}).")
                     lifecycle.move(db, ident, "cancel", "cancelled", note)
                 from tabularium.records import worktree
-                worktree.discard_task(self, ident)
                 self._kill_watched_pids(ident)
+                worktree.discard_task(self, ident)
             elif action == "resume":
                 if task["status"] == "superseded":
                     raise ValueError("This task was superseded. Follow its recorded successor: " + task["note"])
@@ -903,7 +905,13 @@ class TaskStore:
         blocker = str(data.get("blocker") or "").strip()
         return blocker[len(QUESTION_PREFIX):].strip() if blocker.startswith(QUESTION_PREFIX) else ""
 
-    def _dispatch_staged(self, ident, d, remote_by_id):
+    def force_dispatch_staged(self, ident, request_id):
+        d = next((row for row in self.delegations(ident) if row['request_id'] == request_id), None)
+        if not d or d['status'] != 'staged':
+            return False
+        return self._dispatch_staged(ident, d, {}, force=True)
+
+    def _dispatch_staged(self, ident, d, remote_by_id, *, force=False):
         """Advance a staged downstream delegation once all its `inputs_from` upstreams have completed."""
         safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", d["request_id"]) + ".json"
         staged_path = self.directory(ident) / "staged_delegations" / safe_name
@@ -912,13 +920,22 @@ class TaskStore:
         spec = json.loads(staged_path.read_text(encoding="utf-8"))
         up_ids = spec.get("inputs_from") or []
         by_id = {row["request_id"]: row for row in self.delegations(ident)}
-        for up_id in up_ids:
-            rem = remote_by_id.get(up_id) or self.status_checker((by_id.get(up_id) or {}).get("agent") or getattr(roster.by_role("librarian"), "handle", ""), up_id)
-            if rem in ("blocked", "timed_out", "cancelled", "infeasible"):
-                self.mark_delegation(ident, d["request_id"], "cancelled")
+        holds = []
+        waiting = False
+        for up_id in ([] if force else up_ids):
+            row = by_id.get(up_id, {})
+            rem = remote_by_id.get(up_id) or self.status_checker(row.get('agent') or getattr(roster.by_role('librarian'), 'handle', ''), up_id)
+            if rem in ('blocked', 'timed_out', 'cancelled', 'infeasible'):
+                self.mark_delegation(ident, d['request_id'], 'cancelled')
                 return False
-            if (by_id.get(up_id) or {}).get("status") not in ("returned", "read") or rem not in ("completed", None):
-                return True  # Still waiting on upstream; keep in_flight.
+            if rem in ('partial', 'capped'):
+                holds.append((up_id, rem))
+            if row.get('status') not in ('returned', 'read') or rem not in ('completed', None):
+                waiting = True
+        for up_id, rem in holds:
+            self.relay_staged_hold(ident, d, up_id, rem)
+        if waiting:
+            return True
         upstream = self.extract_upstream_inputs(ident, up_ids)
         req = dict(spec["request"])
         req["upstream_inputs"] = upstream
@@ -976,22 +993,39 @@ class TaskStore:
                 return True
         return False
 
-    def relay_question(self, ident, delegation, question, decision_id=0):
-        """Steer this task with the delegate's question, once per distinct decision; returns True when relayed."""
-        if not question:
-            return False
-        path = self.directory(ident) / "context.json"
+    def _new_relay(self, ident, key):
+        path = self.directory(ident) / 'context.json'
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             data = {}
-        key = (f"{delegation['request_id']}\x00id:{int(decision_id)}" if decision_id
-               else f"{delegation['request_id']}\x00{question}")
         seen = data.setdefault("questions_relayed", [])
         if key in seen:
             return False
         seen.append(key)
         atomic_json(path, data)
+        return True
+
+    def relay_staged_hold(self, ident, d, up_id, rem):
+        rid = d['request_id']
+        if not self._new_relay(ident, f'{rid}\x00held:{up_id}:{rem}'):
+            return False
+        args = f"agent='{d['agent']}', request_id='{rid}'"
+        text = (f"Staged request {rid} ({d['purpose']}) is held because upstream {up_id} ended as {rem}. "
+                f"Use delegate(action='resume', {args}) to dispatch now with whatever the upstream delivered, "
+                f"or delegate(action='cancel', {args}) to drop it if authorized.")
+        task = self.get(ident)
+        self.control(task['chat'], ident, 'steer', text)
+        return True
+
+    def relay_question(self, ident, delegation, question, decision_id=0):
+        """Steer this task with the delegate's question, once per distinct decision; returns True when relayed."""
+        if not question:
+            return False
+        key = (f"{delegation['request_id']}\x00id:{int(decision_id)}" if decision_id
+               else f"{delegation['request_id']}\x00{question}")
+        if not self._new_relay(ident, key):
+            return False
         who = self.delegate_name(delegation["agent"])
         task = self.get(ident)
         tag = f" (decision #{int(decision_id)})" if decision_id else ""
@@ -1055,6 +1089,20 @@ class TaskStore:
         from tabularium.core import execution_host
         return execution_host.pid_alive(pid)
 
+    def _live_watches(self, checkpoint):
+        from tabularium.core import execution_host
+        live = []
+        for pid in dict.fromkeys(int(p) for p in checkpoint.get("wait_for_pids") or []):
+            if pid <= 0:
+                continue
+            if sys.platform == "win32":
+                created = execution_host.process_created(pid)
+                if created is None or (created and created <= (checkpoint.get("updated") or float("inf"))):
+                    live.append(pid)
+            elif self.local_pid_alive(pid):
+                live.append(pid)
+        return live
+
     def waiting_on_live_pids(self, ident) -> list[int]:
         """Live local OS PIDs declared in this task's checkpoint `wait_for_pids`."""
         cp_path = self.directory(ident) / "checkpoint.json"
@@ -1062,8 +1110,7 @@ class TaskStore:
             cp_data = json.loads(cp_path.read_text(encoding="utf-8")) if cp_path.is_file() else {}
         except (OSError, ValueError):
             return []
-        watched = [int(p) for p in (cp_data.get("wait_for_pids") or []) if int(p) > 0]
-        return [p for p in watched if self.local_pid_alive(p)]
+        return self._live_watches(cp_data)
 
     def poll_waiting(self):
         with self.db() as db:
@@ -1288,7 +1335,7 @@ class TaskStore:
         if wait_for_pids is not None:
             value["wait_for_pids"] = [int(p) for p in wait_for_pids if int(p) > 0]
         elif previous.get("wait_for_pids"):
-            alive = [int(p) for p in previous["wait_for_pids"] if self.local_pid_alive(p)]
+            alive = self._live_watches(previous)
             if alive:
                 value["wait_for_pids"] = alive
         # Feasibility estimate and completed items persist across checkpoints unless restated.
@@ -1957,8 +2004,6 @@ def worker(ident, agent_dir, role, attempt=None):
                 # result.txt was written first and the finish move then refused the state, so a queued task carried
                 # the text of a turn that had been cut short.
                 raise TaskStopped()
-            # No budget branch here since 2026-10-08: nothing pauses or caps a worker. Loops end in RunawayStop above;
-            # cost is reported in the result and the awareness line.
             atomic_text(folder / "result.txt", result or "No final answer generated; inspect saved tool records.")
             # The result reaches the owner as the agent wrote it. The runtime's bookkeeping (which route did the work, the
             # delegate's own DONE / OPEN / EVIDENCE / COST lines, a repeated lesson) is a dashboard segment in
@@ -1976,6 +2021,14 @@ def worker(ident, agent_dir, role, attempt=None):
                 if failed and not task_context.get("trial"):     # a failed declared check joins the next diagnosis (2026-10-24)
                     from tabularium.learning import corrections
                     corrections.start_failure(agent, chat, f"Task {ident}: a declared check failed", "; ".join(failed))
+        except BudgetPaused:
+            from tabularium.records import task_cost
+            checkpoint = task_cost.checkpoint(folder)
+            lines = [f"Completed: {checkpoint.get('completed') or 'No progress recorded.'}",
+                     f"Next action: {checkpoint.get('next_action') or 'Not recorded.'}",
+                     'Evidence:', *(checkpoint.get('evidence') or []), task_cost.notice(folder)]
+            atomic_text(folder / 'result.txt', '\n'.join(lines))
+            store.move(ident, 'budget_pause', 'capped', 'Paused at 2x its target; partial result saved.')
         except TaskStopped:
             if store.get(ident)["status"] == "pausing":
                 store.move(ident, "paused", "queued", "Paused for a release; resumes on the new build.", quiet=True)
