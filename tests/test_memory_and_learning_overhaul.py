@@ -339,8 +339,18 @@ class MemoryAndLearningOverhaulTests(unittest.TestCase):
         cal._recall.ingest_saved(1)
 
         from contextlib import closing
-        with closing(sqlite3.connect(cal._recall.path)) as db:
-            bg_id = db.execute("SELECT id FROM messages WHERE speaker='user' AND instr(text, 'Research request contract')>0").fetchone()[0]
+        with closing(sqlite3.connect(cal._recall.path)) as db, db:
+            # ingest_saved no longer imports background worker transcripts into conversation_recall.sqlite3 at all
+            self.assertIsNone(
+                db.execute("SELECT id FROM messages WHERE instr(text, 'Research request contract')>0").fetchone()
+            )
+            # Seed a legacy pre-existing background-source row to verify all downstream defense-in-depth guards hold
+            cur = db.execute(
+                "INSERT INTO messages(fingerprint, chat, speaker, said_at, date_kind, text, source, recorded_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                ("fp-legacy-bg-17", "1", "user", "2026-12-10T10:00:00", "exact", bg_text, str(bg_conv.resolve()), 1797000000.0),
+            )
+            bg_id = cur.lastrowid
 
         # 1. Direct record_fact rejects worker brief as owner decision/preference/domain_fact
         with self.assertRaisesRegex(ValueError, "worker briefs"):

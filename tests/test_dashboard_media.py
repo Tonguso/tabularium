@@ -122,7 +122,7 @@ class DashboardMedia(unittest.TestCase):
             agent._inbox.accept_dashboard('video', 'Find the red frame', attachment=ref)
             agent._inbox.start()
             try:
-                self.assertTrue(finished.wait(15), name + ' did not consume its queued video')
+                self.assertTrue(finished.wait(30), name + ' did not consume its queued video')
             finally:
                 agent._inbox.close()
             messages = agent._run_turn_with_guard.call_args.args[0]

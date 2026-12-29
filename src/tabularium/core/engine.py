@@ -246,6 +246,13 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                 time.sleep(2)
             print("[drain] restart requested; no new messages will be taken")
             self._draining.set()
+            if getattr(self, '_background', None):
+                try:
+                    paused_early = self._background.pause_running()
+                    if paused_early:
+                        print(f"[drain] pausing {len(paused_early)} worker(s) at the next safe point; they resume on the new build")
+                except Exception:
+                    pass
             try:
                 self.bot.stop_polling()
             except Exception:
@@ -572,6 +579,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             p.parent.mkdir(parents=True, exist_ok=True)
             if p.resolve() == self.MEMORY_FILE.resolve():
                 return "Use your memory tool (remember, or append/reconcile where those exist); do not overwrite the memory file."
+            from tabularium.core.tool_storage import check_source
+            check_source(p, content, self.AGENT_DIR)
             atomic_text(p, content)
             return json.dumps(verify_artifact(str(p), agent_dir=self.AGENT_DIR), ensure_ascii=False)
         except Exception as e:
@@ -599,6 +608,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                 return Failed(f"Error: old_string occurs {n} times. Include more surrounding context so it "
                               f"is unique, or set replace_all to true.")
             new_text = text.replace(old_string, new_string) if replace_all else text.replace(old_string, new_string, 1)
+            from tabularium.core.tool_storage import check_source
+            check_source(p, new_text, self.AGENT_DIR)
             atomic_text(p, new_text)
             line = text[:text.index(old_string)].count("\n") + 1
             return (f"Edited {path}: replaced {n if replace_all else 1} occurrence(s) "

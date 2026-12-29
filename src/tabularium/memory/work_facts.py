@@ -253,7 +253,7 @@ def refresh(agent_dir):
         db.close()
 
 
-def search(agent_dir, query: str, limit: int = 5, include_expired: bool = False, query_vector=None) -> list[dict]:
+def search(agent_dir, query: str, limit: int = 5, include_expired: bool = False, query_vector=None, *, exclude_agent: str = "") -> list[dict]:
     """Return top hybrid (bilingual FTS5 full-corpus BM25 + cached vector RRF) active work facts."""
     from datetime import datetime
     import math
@@ -276,6 +276,9 @@ def search(agent_dir, query: str, limit: int = 5, include_expired: bool = False,
                 return []
             active_clause = "" if include_expired else " AND f.superseded_by = '' AND f.valid_from <= ? AND (f.valid_to = '' OR f.valid_to >= ?)"
             active_args = [] if include_expired else [today, today]
+            if exclude_agent:
+                active_clause += " AND f.agent <> ?"
+                active_args.append(str(exclude_agent))
             rows = []
             if expr:
                 rows = db.execute(
@@ -342,12 +345,16 @@ def search(agent_dir, query: str, limit: int = 5, include_expired: bool = False,
         return []
 
 
-def format_block(agent_dir, query: str, limit: int = 5) -> str:
-    """Compact prompt block of verified shared preferences, decisions, and work facts matching `query`, or ''."""
-    hits = search(agent_dir, query, limit=limit)
+def format_block(agent_dir, query: str, limit: int = 5, *, exclude_agent: str = "") -> str:
+    """Compact prompt block distinguishing owner quotes from agent interpretations."""
+    hits = search(agent_dir, query, limit=limit, exclude_agent=exclude_agent)
     if not hits:
         return ""
-    lines = ["[Verified shared preferences, decisions & work facts (provenance-checked):"]
+    lines = [
+        '[Shared preferences, decisions & work facts. For owner entries the quoted words are the rule; '
+        'the text after "paraphrase:" is an agent\'s interpretation (quote source-checked, interpretation not verified). '
+        'Where the paraphrase goes beyond the quote, follow the quote and its context:'
+    ]
     for h in hits:
         src_raw = str(h.get("source") or "")
         src_short = Path(src_raw).name if ("\\" in src_raw or "/" in src_raw) else src_raw
@@ -357,9 +364,9 @@ def format_block(agent_dir, query: str, limit: int = 5) -> str:
             rep = int(h.get("repeat_count") or 1)
             rep_note = f", repeated {rep}x" if rep > 1 else ""
             cond = f"[{h['condition']}] " if h.get("condition") else ""
-            quote_txt = str(h.get("quote") or "").strip()[:220]
-            q_part = f' — "{quote_txt}"' if quote_txt else ""
-            lines.append(f"- ({roster.owner()} {label}, fact {h['id']}, {src_short}{rep_note}) {cond}{h['content']}{q_part}")
+            quote_txt = str(h.get("quote") or "").strip()
+            prefix = f'"{quote_txt}" - paraphrase:' if quote_txt else 'paraphrase (no quote):'
+            lines.append(f"- ({roster.owner()} {label}, fact {h['id']}, {src_short}{rep_note}) {cond}{prefix} {h['content']}")
         else:
             lines.append(f"- ({h['agent']}, fact {h['id']}) {h['content']} [source: {src_short}]")
     lines.append("]")

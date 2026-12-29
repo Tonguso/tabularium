@@ -1217,20 +1217,27 @@ class TaskStore:
             return db.execute("SELECT COALESCE(MAX(id),0) FROM tasks WHERE chat=?", (chat,)).fetchone()[0]
 
     def status(self, chat):
-        """The ten most recent pieces of work in this chat. A measurement the runtime runs on itself (a lesson trial,
-        a benchmark rerun) is listed only while it is in flight: once over, what it showed is in the trial or
-        benchmark record, and it is nobody's work to look at. Until 2026-12-15 it stayed in this list like any task:
-        one benchmark of 36 reruns pushed every real task off the dashboard, and each rerun that ended short stood
-        under "Needs attention"."""
-        rows = []
+        """The ten most recent real pieces of work in this chat, plus at most one in-flight measurement run so
+        the dashboard's Live Now reflects an active trial/benchmark worker without letting a 50-run trial queue
+        evict real owner tasks from the 10-task window."""
+        real_rows = []
+        active_eval = None
+        queued_eval = None
         with self.db() as db:
             for r in db.execute("SELECT * FROM tasks WHERE chat=? ORDER BY id DESC", (chat,)):
                 context = self.task_context(r["id"])
-                if (context.get("trial") or context.get("eval")) and r["status"] not in lifecycle.IN_FLIGHT:
+                if context.get("trial") or context.get("eval"):
+                    if r["status"] in ("starting", "running", "cancelling", "pausing") and active_eval is None:
+                        active_eval = dict(r)
+                    elif r["status"] in lifecycle.IN_FLIGHT and queued_eval is None:
+                        queued_eval = dict(r)
                     continue
-                rows.append(dict(r))
-                if len(rows) == 10:
+                if len(real_rows) < 10:
+                    real_rows.append(dict(r))
+                if len(real_rows) == 10 and active_eval is not None:
                     break
+        chosen_eval = active_eval or queued_eval
+        rows = sorted(real_rows + ([chosen_eval] if chosen_eval else []), key=lambda x: x["id"], reverse=True)
         for row in rows:
             row["for_caller"] = self.for_caller(row["id"])
             row["delegations"] = self.delegations(row["id"])
@@ -1426,6 +1433,41 @@ class TaskStore:
                            "message_count": len(messages), "messages": messages})
         return num, path
 
+    def _recent_owner_chat_block(self, chat, *, limit=8, max_age_seconds=43200) -> str:
+        """Compact read-only excerpt of recent conversational owner turns from `inbox.sqlite3` so background workers
+        never start blind to instructions the owner stated minutes earlier in chat."""
+        inbox_path = Path(self.agent_dir) / "task_state" / "inbox.sqlite3"
+        if not inbox_path.is_file():
+            return ""
+        from tabularium.memory import memory_store
+        cutoff = time.time() - max_age_seconds
+        lines = []
+        try:
+            with closing(sqlite_db.connect(inbox_path, readonly=True, timeout=5)) as db:
+                rows = db.execute(
+                    "SELECT payload, created FROM jobs WHERE chat=? AND created>=? ORDER BY id DESC LIMIT ?",
+                    (int(chat), cutoff, int(limit) * 3),
+                ).fetchall()
+            for r in rows:
+                payload = json.loads(r["payload"] or "{}")
+                if payload.get("channel") == "button":
+                    continue
+                txt = " ".join(str(payload.get("text") or payload.get("caption") or "").split()).strip()
+                if not txt or txt.startswith(("/", "Skill edit lesson-", "Harness edit lesson-", "Harness release lesson-")):
+                    continue
+                if memory_store.contains_secret(txt):
+                    continue
+                ts = time.strftime("%H:%M", time.localtime(float(r["created"] or time.time())))
+                lines.append(f"- [{ts}] {txt[:400]}")
+                if len(lines) >= limit:
+                    break
+        except Exception:
+            return ""
+        if not lines:
+            return ""
+        lines.reverse()
+        return "[Recent owner messages in this chat (verbatim context, oldest first):\n" + "\n".join(lines) + "\n]"
+
     def episode_seed(self, ident, chat, memory_seed=(), *, continuation=False):
         """Build the clean starting message list for an initial or rolled-over worker episode."""
         task = self.get(ident)
@@ -1442,9 +1484,17 @@ class TaskStore:
         lessons = "" if is_isolated else self.lessons(chat, task_type_for(task["request"]), query=task["request"])
         lesson_block = ("\n\nLessons from earlier tasks, each labelled with its status:\n" + lessons) if lessons else ""
         if not is_isolated and not record_only(task["request"], context):
+            recent_chat = self._recent_owner_chat_block(chat)
+            if recent_chat:
+                lesson_block += "\n\n" + recent_chat
             try:
                 from tabularium.memory import work_facts
-                shared_facts = work_facts.format_block(self.agent_dir, task["request"], limit=4)
+                shared_facts = work_facts.format_block(
+                    self.agent_dir,
+                    task["request"],
+                    limit=10,
+                    exclude_agent=Path(self.agent_dir).resolve().name,
+                )
                 if shared_facts:
                     lesson_block += "\n\n" + shared_facts
             except Exception:

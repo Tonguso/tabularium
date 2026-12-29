@@ -7,7 +7,7 @@ Rules, oldest-first, sizes measured before acting:
   throwaway installs (a 2.3 GB document-conversion trial sat under the coordinator's scratch on 2026-10-10), and so are
   smoke_* test folders at any depth under scratch. Older than TRIAL_DAYS: deleted. A tool that is meant to stay
   lives under <agent>/tools or D:\\Agents\\tools, never in scratch.
-- Finished background tasks: <agent>/task_state/background/<id> older than TASK_DAYS (and not active in jobs.sqlite3)
+- Finished background tasks: <agent>/task_state/background/<id> older than TASK_DAYS (and finished, cancelled or superseded in jobs.sqlite3)
   is zipped to <agent>/task_state/background/archive/<id>.zip and the folder removed. The job row stays, so the
   dashboard still lists it; a result file that is gone reads as 'archived'.
 - Context archives: files under <agent>/context_archive older than ARCHIVE_DAYS are zipped per month into
@@ -16,7 +16,7 @@ Nothing here touches memory, skills, reports, logs or code.
 """
 from tabularium.paths import home as _home
 import shutil, sqlite3, time, zipfile
-from contextlib import closing
+import os
 from pathlib import Path
 from tabularium.core import roster
 from tabularium.records import lifecycle
@@ -33,79 +33,134 @@ def _log(line):
         handle.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
 
 
-def _size(path):
-    total = 0
-    for p in Path(path).rglob("*"):
-        try:
-            if p.is_file():
-                total += p.stat().st_size
-        except OSError:
-            pass
-    return total
+def _linked(p):
+    return p.is_symlink() or getattr(p, 'is_junction', lambda: False)()
 
 
+def _inventory(folder):
+    """Do not follow links, enter repositories or silently omit unreadable files."""
+    files = {}
+    todo = [folder]
+    while todo:
+        current = todo.pop()
+        for p in current.iterdir():
+            if p.name.lower() == '.git' or _linked(p):
+                return None
+            if p.is_dir():
+                todo.append(p)
+            elif p.is_file():
+                stat = p.stat()
+                files[p] = stat.st_size, stat.st_mtime_ns
+            else:
+                return None
+    return files
 
-def _newest_mtime(path):
-    newest = 0
-    for p in Path(path).rglob("*"):
-        try:
-            if p.is_file():                      # directories are re-stamped by every listing; files tell the age
-                newest = max(newest, p.stat().st_mtime)
-        except OSError:
-            pass
-    return newest or Path(path).stat().st_mtime
+
+def _old(folder, now, days):
+    if not folder.is_dir() or _linked(folder) or folder.resolve() != folder.absolute():
+        return None
+    files = _inventory(folder)
+    if files is None:
+        return None
+    newest = max((t / 1e9 for _, t in files.values()), default=folder.stat().st_mtime)
+    return files if now - newest > days * 86400 else None
+
+
+def _states(base):
+    jobs = base / 'jobs.sqlite3'
+    if not jobs.is_file():
+        return {}
+    db = sqlite3.connect(jobs.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+    try:
+        return dict(db.execute('SELECT id,status FROM tasks'))
+    finally:
+        db.close()
+
+
+def _trials(scratch):
+    for folder, dirs, _ in os.walk(scratch):
+        here = Path(folder)
+        if (here / '.git').exists():
+            dirs.clear()
+            continue
+        for name in dirs.copy():
+            p = here / name
+            if _linked(p):
+                dirs.remove(name)
+            elif name.startswith('smoke_') or (here == scratch and
+                    (name in TRIAL_NAMES or name.endswith('_venv'))):
+                dirs.remove(name)
+                yield p
+
+
+CLOSED = set(lifecycle.AT_REST) - set(lifecycle.STOPPED)
 
 
 def sweep_trials(root, now, days=TRIAL_DAYS):
     actions = []
     for agent in roster.agents():
-        scratch = Path(root) / agent / "scratch"
-        if not scratch.exists():
+        own = Path(root) / agent
+        scratch = own / 'scratch'
+        if not scratch.is_dir() or _linked(scratch):
             continue
-        # Smoke-test folders (smoke_<agent>_xxxx, left by test runs whose TEMP pointed into scratch: 41 under
-        # the coordinator's scratch/agent_refactor/tmp on 2026-10-11) are trials wherever they sit under scratch.
-        candidates = [d for d in scratch.iterdir()] + [d for d in scratch.rglob("smoke_*") if d.parent != scratch]
-        for d in candidates:
-            if not d.is_dir() or not (d.name in TRIAL_NAMES or d.name.endswith("_venv") or d.name.startswith("smoke_")):
+        try:
+            # Legacy trials have no task id. They cannot be assumed abandoned during open work.
+            if any(s not in CLOSED for s in _states(own / 'task_state/background').values()):
                 continue
-            age = (now - _newest_mtime(d)) / 86400
-            if age > days:
-                size = _size(d)
-                shutil.rmtree(d, ignore_errors=True)
-                actions.append(f"deleted trial {d} ({size // 1_000_000} MB, untouched {age:.0f} days)")
+            for folder in _trials(scratch):
+                files = _old(folder, now, days)
+                if files is not None and _inventory(folder) == files:
+                    shutil.rmtree(folder)
+                    actions.append(f'deleted trial {folder}')
+        except (OSError, sqlite3.Error):
+            continue
     return actions
 
 
 def sweep_tasks(root, now, days=TASK_DAYS):
     actions = []
     for agent in roster.agents():
-        base = Path(root) / agent / "task_state" / "background"
-        jobs = base / "jobs.sqlite3"
-        if not jobs.exists():
-            continue
+        base = Path(root) / agent / 'task_state/background'
+        archive = base / 'archive'
         try:
-            with closing(sqlite3.connect(jobs, timeout=5)) as db:
-                active = {r[0] for r in db.execute(f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(lifecycle.OPEN))})", lifecycle.OPEN)}
+            states = _states(base)
         except sqlite3.Error:
             continue
-        archive = base / "archive"
-        for d in base.iterdir():
-            if not d.is_dir() or not d.name.isdigit() or int(d.name) in active:
+        if not states:
+            continue
+        for folder in base.iterdir():
+            if not folder.name.isascii() or not folder.name.isdecimal():
                 continue
-            if (now - _newest_mtime(d)) / 86400 <= days:
+            number = int(folder.name)
+            state = states.get(number)
+            if state not in CLOSED or str(number) != folder.name:
                 continue
-            archive.mkdir(exist_ok=True)
-            target = archive / f"{d.name}.zip"
-            size = _size(d)
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
-                for f in d.rglob("*"):
-                    if f.is_file():
-                        try:
-                            z.write(f, f.relative_to(d).as_posix())
-                        except OSError:
-                            pass
-            shutil.rmtree(d, ignore_errors=True)
-            actions.append(f"archived task {agent}/{d.name} ({size // 1_000_000} MB -> {target.stat().st_size // 1_000_000} MB zip)")
+            target = archive / f'{number}.zip'
+            temp = target.with_suffix('.zip.tmp')
+            try:
+                files = _old(folder, now, days)
+                if files is None or _linked(archive) or target.exists() or temp.exists():
+                    continue
+                archive.mkdir(exist_ok=True)
+                stream = zipfile.ZipFile(temp, 'x', zipfile.ZIP_DEFLATED)
+                try:
+                    for p in files:
+                        stream.write(p, p.relative_to(folder).as_posix())
+                finally:
+                    stream.close()
+                stream = zipfile.ZipFile(temp)
+                try:
+                    intact = len(stream.infolist()) == len(files) and stream.testzip() is None
+                finally:
+                    stream.close()
+                if not intact or _inventory(folder) != files or _states(base).get(number) != state:
+                    temp.unlink()
+                    continue
+                temp.replace(target)
+                shutil.rmtree(folder)
+                actions.append(f'archived task {agent}/{number} ({target.stat().st_size // 1_000_000} MB zip)')
+            except (OSError, sqlite3.Error, zipfile.BadZipFile) as exc:
+                actions.append(f'kept task archive or source for {agent}/{number}: {type(exc).__name__}')
     return actions
 
 

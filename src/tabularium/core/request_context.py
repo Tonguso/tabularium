@@ -55,7 +55,8 @@ class RequestContext:
         # Atomic replacement keeps the previous complete file if writing is interrupted.
         serialised = self._serialise_messages(self.conversations.get(chat_id, []))
         self.atomic_json(self._conversation_path(chat_id), serialised)
-        self._recall.record(chat_id, serialised, self._conversation_path(chat_id))
+        if not self.BACKGROUND_TASK_ID:
+            self._recall.record(chat_id, serialised, self._conversation_path(chat_id))
 
     def load_conversation(self, chat_id: int) -> list:
         path = self._conversation_path(chat_id)
@@ -140,7 +141,7 @@ class RequestContext:
                         "",
                     )
                     q_txt = f"{trow.get('request', '')[:800]} {last_u[:600]}".strip()
-                    wf_bg = work_facts.format_block(self.AGENT_DIR, q_txt, limit=5)
+                    wf_bg = work_facts.format_block(self.AGENT_DIR, q_txt, limit=10, exclude_agent=Path(self.AGENT_DIR).resolve().name)
                     if wf_bg and wf_bg not in live:
                         live = (live + "\n\n" + wf_bg) if live else wf_bg
             except Exception:
@@ -273,7 +274,12 @@ class RequestContext:
             pass
         try:
             from tabularium.memory import work_facts
-            wf = work_facts.format_block(self.AGENT_DIR, raw_message if (raw_message := own(window[last])) else message, limit=5)
+            wf = work_facts.format_block(
+                self.AGENT_DIR,
+                raw_message if (raw_message := own(window[last])) else message,
+                limit=10,
+                exclude_agent=Path(self.AGENT_DIR).resolve().name,
+            )
             if wf:
                 blocks.append(wf)
         except Exception:

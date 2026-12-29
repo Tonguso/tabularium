@@ -398,6 +398,48 @@ def start_checked(child):
         print(f'[supervisor] could not start {child.name}: {type(exc).__name__}')
 
 
+LESSON_RELEASE_QUIET_SECONDS = 300
+LESSON_RELEASE_MAX_DEFER_SECONDS = 7200
+
+
+def lesson_release_wait_reason(request, root):
+    """Autonomous `lesson_key` releases wait for a brief quiet window in owner chat before writing `drain`,
+    so mid-workday code lessons never sever Telegram polling during an active conversation. Manual restarts never wait."""
+    if not request or not request.get("lesson_key"):
+        return ""
+    now = time.time()
+    requested_at = float(request.get("requested") or request.get("updated") or now)
+    if now - requested_at >= LESSON_RELEASE_MAX_DEFER_SECONDS:
+        return ""
+    import sqlite3
+    from contextlib import closing
+
+    for name in request.get("components", []):
+        if name not in roster.agents():
+            continue
+        health = read_json(Path(root) / name / "task_state" / "health.json")
+        phase = str(health.get("phase") or "")
+        last_prog = float(health.get("last_progress") or 0)
+        if phase not in ("", "idle", "restart_ready") and now - last_prog < 150:
+            return f"{name} active ({phase})"
+        inbox = Path(root) / name / "task_state" / "inbox.sqlite3"
+        if inbox.is_file():
+            try:
+                with closing(sqlite3.connect(inbox.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                    rows = db.execute("SELECT payload, created FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
+                for raw_payload, created in rows:
+                    payload = json.loads(raw_payload or "{}")
+                    if payload.get("channel") == "button":
+                        continue
+                    age = now - float(created or 0)
+                    if 0 <= age < LESSON_RELEASE_QUIET_SECONDS:
+                        return f"{name} recent chat ({int(age)}s ago)"
+                    break
+            except Exception:
+                continue
+    return ""
+
+
 def release_step(children, job, submit):
     """Only the supervisor advances the existing restart-status record."""
     from tabularium.core.agent_runtime import atomic_json
@@ -421,34 +463,39 @@ def release_step(children, job, submit):
                 request['previous'] = {c.name: c.instance for c in children}
                 job = None
         if request['status'] == 'draining':
-            pending = []
-            for child in children:
-                if child.running() and child.instance == request['previous'].get(child.name):
-                    if not child.instance:
-                        pending.append(child.name+': startup identity unavailable')
-                        continue
-                    atomic_json(ROOT/child.name/'task_state/drain',
-                                {'id': request['id'], 'instance': child.instance, 'requested': request.get('requested', 0)})
-                if child.last_exit and child.last_exit['time'] >= child.started and not child.last_exit.get('planned'):
-                    pending.append(child.name+': start/crash failure')
-            request['message'] = '; '.join(pending) or 'Waiting for fresh processes on the tested version'
-            if release_complete(request, live_status(ROOT)['agents'], release.LOADED):
-                request.update(status='complete', message='Every component is healthy on the tested version')
-                try:      # a lesson's release opens its probation; any other moves last-known-good, unless one is open
-                    wd = _load_watchdog(ROOT)
-                    lkg = release.read_lkg(ROOT)
-                    on_probation = wd.read_probation(ROOT).get('active')
-                    lesson_key = request.get('lesson_key')
-                    if not lesson_key and not on_probation and release.REPO is not None and lkg.get('commit'):
-                        _, l_commits = release.inspect_commits_since_lkg(release.REPO, lkg['commit'], request['tested']['commit'])
-                        if l_commits:
-                            lesson_key = l_commits[0]['lesson_key']
-                    if lesson_key and lkg.get('commit'):
-                        wd.start_probation(ROOT, lesson_key=lesson_key, release_target=request['tested'], lkg_target=lkg)
-                    elif not on_probation:
-                        release.record_lkg(ROOT, request['tested'])
-                except Exception as exc:
-                    print(f"[supervisor] probation/lkg update failed: {type(exc).__name__}: {exc}")
+            already_draining = any((ROOT / c.name / 'task_state/drain').exists() for c in children)
+            wait_reason = "" if already_draining else lesson_release_wait_reason(request, ROOT)
+            if wait_reason:
+                request['message'] = f'Certified; waiting for quiet chat before restarting ({wait_reason})'
+            else:
+                pending = []
+                for child in children:
+                    if child.running() and child.instance == request['previous'].get(child.name):
+                        if not child.instance:
+                            pending.append(child.name+': startup identity unavailable')
+                            continue
+                        atomic_json(ROOT/child.name/'task_state/drain',
+                                    {'id': request['id'], 'instance': child.instance, 'requested': request.get('requested', 0)})
+                    if child.last_exit and child.last_exit['time'] >= child.started and not child.last_exit.get('planned'):
+                        pending.append(child.name+': start/crash failure')
+                request['message'] = '; '.join(pending) or 'Waiting for fresh processes on the tested version'
+                if release_complete(request, live_status(ROOT)['agents'], release.LOADED):
+                    request.update(status='complete', message='Every component is healthy on the tested version')
+                    try:      # a lesson's release opens its probation; any other moves last-known-good, unless one is open
+                        wd = _load_watchdog(ROOT)
+                        lkg = release.read_lkg(ROOT)
+                        on_probation = wd.read_probation(ROOT).get('active')
+                        lesson_key = request.get('lesson_key')
+                        if not lesson_key and not on_probation and release.REPO is not None and lkg.get('commit'):
+                            _, l_commits = release.inspect_commits_since_lkg(release.REPO, lkg['commit'], request['tested']['commit'])
+                            if l_commits:
+                                lesson_key = l_commits[0]['lesson_key']
+                        if lesson_key and lkg.get('commit'):
+                            wd.start_probation(ROOT, lesson_key=lesson_key, release_target=request['tested'], lkg_target=lkg)
+                        elif not on_probation:
+                            release.record_lkg(ROOT, request['tested'])
+                    except Exception as exc:
+                        print(f"[supervisor] probation/lkg update failed: {type(exc).__name__}: {exc}")
         request['updated'] = time.time()
     except Exception as exc:
         request.update(status='failed', message=str(exc), updated=time.time())

@@ -16,7 +16,7 @@ SPEC = {"type": "object", "properties": {
     "kind": {"type": "string", "enum": ["command", "contains"]},
     "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1,
               "description": "Absolute delivered file first, then test scripts and dependencies whose changes invalidate proof."},
-    "argv": {"type": "array", "items": {"type": "string"}, "minItems": 2, "description": "Executable and arguments for one assertion-based test. Include {artifact} as an entire argument. Test must exit nonzero on failure; include test scripts in paths."},
+    "argv": {"type": "array", "items": {"type": "string"}, "minItems": 2, "description": "Executable and arguments for one assertion-based test. Include {artifact} as an entire argument. For saved Python tools use a Python test that runs the file with explicit inputs from an empty directory. Test must exit nonzero on failure; include test scripts in paths."},
     "text": {"type": "string", "description": "contains only: exact required text in a UTF-8 file (up to 36000 characters)."}},
     "required": ["kind", "paths"]}
 ITEM = {"type": "object", "properties": {"item": {"type": "string"}, "check": {"type": "string"},
@@ -271,7 +271,9 @@ def _vacuous_command_probe(spec, artifact_path, scratch_dir):
     orig = Path(artifact_path)
     if not orig.is_file() or orig.stat().st_size == 0:
         return False
-    scratch_dir = Path(scratch_dir)
+    import tempfile
+    work = tempfile.TemporaryDirectory() if scratch_dir is None else None
+    scratch_dir = Path(work.name if work else scratch_dir)
     scratch_dir.mkdir(parents=True, exist_ok=True)
     shadow = scratch_dir / f"vacuous_probe_{int(time.time_ns())}{orig.suffix}"
     shadow.write_bytes(b"")
@@ -284,6 +286,8 @@ def _vacuous_command_probe(spec, artifact_path, scratch_dir):
         return False
     finally:
         shadow.unlink(missing_ok=True)
+        if work:
+            work.cleanup()
 
 
 def cold_review_record(agent_dir, delivery_id):
@@ -468,6 +472,9 @@ def status(store, task, request, item):
             return "unverified"
         if not spec:
             return "unverified"
+        from tabularium.core.tool_storage import reusable
+        if reusable(spec["paths"][0], store.agent_dir) and not record.get("durable_tool"):
+            return "unverified"
         if record.get("task") != task or record.get("request") != request or record.get("item") != item:
             return "unverified"
         if record.get("hashes") != hashes(spec["paths"], store, task):
@@ -551,10 +558,28 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
         wt_info = worktree.load_info(store, task)
         actual_paths = [worktree.resolve_for_task(store, task, p) for p in spec["paths"]]
         record["hashes"] = hashes(spec["paths"], store, task)
+        from tabularium.core.tool_storage import reusable, check_source, check_command, temporary
+        durable = reusable(spec["paths"][0], store.agent_dir)
+        if durable:
+            try:
+                if tool != "execute_command" or any(temporary(p) for p in spec["paths"]):
+                    raise ValueError("Reusable tools require a command test and durable dependencies.")
+                for name, actual in zip(spec["paths"], actual_paths):
+                    if reusable(name, store.agent_dir):
+                        check_source(name, Path(actual).read_text(encoding="utf-8-sig"), store.agent_dir)
+            except (ValueError, SyntaxError) as exc:
+                record.update(status="failed", durable_tool=True, reason=str(exc))
+                atomic_json(path, record)
+                return Failed(str(exc))
+            record["durable_tool"] = True
+        probe_spec = spec
         if tool == "execute_command":
             import shlex
             import sys
             argv = [str(Path(spec["paths"][0]).resolve()) if arg == "{artifact}" else arg for arg in spec["argv"]]
+            if durable and Path(actual_paths[0]).suffix.lower() == '.py':
+                probe_spec = dict(spec, argv=check_command(spec["argv"], "{artifact}"))
+                argv = [str(Path(actual_paths[0]).resolve()) if arg == "{artifact}" else arg for arg in probe_spec["argv"]]
             if sys.platform == "win32":
                 quoted = " ".join("'" + arg.replace("'", "''") + "'" for arg in argv)
                 inputs = {"command": "$ErrorActionPreference='Stop'; $global:LASTEXITCODE=0; & " + quoted +
@@ -575,7 +600,8 @@ def execute(agent, chat, task_id, item, request_id="", rerun=False):
                 passed = outcome.get("exit") == 0 and outcome.get("passed") is True and outcome.get("timed_out") is False
                 if (_policy.current(agent).verify_shadow_file and passed
                         and record["hashes"] == hashes(spec["paths"], store, task)
-                        and _vacuous_command_probe(spec, actual_paths[0], store.directory(task) / "scratch")):
+                        and _vacuous_command_probe(probe_spec, actual_paths[0],
+                                                    None if durable else store.directory(task) / "scratch")):
                     passed = False
                     record["vacuous_check"] = True
                     record["reason"] = "Vacuous check: command exited 0 even on an empty shadow file; assert actual contents of {artifact}."

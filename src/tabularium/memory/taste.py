@@ -61,6 +61,12 @@ _ALWAYS_ON_RE = re.compile(
     r"|不要弹窗|共同作者|先说结论)"
 )
 
+_FILE_HANDLING_RE = re.compile(
+    r"(?i)\b(?:in\s+place|(?:original|existing)\s+files?|new\s+(?:files?|documents?|copy|versions?)"
+    r"|copy\b[^;。!?\n]*?\bfiles?|save\s+as|r-versions?)\b"
+    r"|原文件|原文改|在原文|新文件|新文档|新起文档|另存"
+)
+
 _QUESTION_START_RE = re.compile(
     r"(?i)^(?:why|how|what|when|where|which|can\s+we|does\s+it|is\s+there|为什么|怎么|如何|如果|那要是|多少|哪里)"
 )
@@ -145,6 +151,8 @@ def is_always_on_fact(record: dict) -> bool:
     if cond:
         return False
     content = str(record.get("content") or "")
+    if _FILE_HANDLING_RE.search(content):
+        return True
     if content.lower().startswith("when "):
         return False
     return bool(_ALWAYS_ON_RE.search(content))

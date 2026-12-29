@@ -74,7 +74,7 @@ class Config:
     thread_env_limits: bool = False             # The engineer: single-threaded BLAS before anything imports numpy
     activity_interval: int = 10                 # every N text turns, nudge to log recent activity
     reasoning_effort: str = "medium"
-    window: tuple = (12, 20)                     # complete user exchanges; low/high cache hysteresis
+    window: tuple = (60, 90)                     # complete user exchanges; low/high cache hysteresis
     always_skills: tuple = ()
     prefs_model_key: bool = False               # The private agent also honours a legacy 'model' key in model prefs
     ops_slots: dict = field(default_factory=dict)   # per-agent lines inside the shared operational block
@@ -167,6 +167,10 @@ OPS_BLOCK = """Operational reliability:
   exemplars, research it from its own sources (docs, standards, screenshots, papers) before proposing
   options, in the foreground or in a brief. Cite what each option follows; never call a recollection 'the standard',
   and mark anything unsourced as your assumption.
+  A question about what practice exists is answered as information; it does not change the plan by itself.
+  Map what you found onto the scope and the parts {owner} is already discussing. A component that adds
+  a new dependency (a model, a service, an install) is offered as an option with its cost, never written
+  into the plan unasked.
 - Work that can finish in this turn is done in this turn, with your own tools: edit the file, run the
   script, render it, look at it, send it. A picture fix, a figure check or a one-file change never goes
   to a worker; a worker starts blind, re-derives what you already see, and asks {owner} again.
@@ -553,10 +557,12 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
             # Popen + explicit tree kill, not subprocess.run(timeout=): run() kills only the shell, and any grandchild
             # still holding the stdout pipe keeps communicate() blocked. On 2026-09-29 a runaway multiprocessing sweep
             # held the coordinator inside one "60-second" call for sixteen minutes while the machine swapped itself to death.
+            scratch = self.RUNTIME_DIR / 'scratch'
+            scratch.mkdir(parents=True, exist_ok=True)
             out, err, rc, timed_out = execution_host.run_shell(
                 cmd_to_run,
                 cwd=wt_cwd,
-                env=tool_env(),
+                env=dict(tool_env(), TABULARIUM_SCRATCH=str(scratch)),
                 timeout=self.COMMAND_TIMEOUT,
                 popen_fn=subprocess.Popen,
                 sandbox_roots=sb_roots,

@@ -26,7 +26,7 @@ class CommandGuard:
 
     _MASS_DELETE = re.compile(r'(?i)(-recurse\b|/s\b|\*)')
 
-    _DISPOSABLE_DIR = re.compile(r'(?i)\\(?:scratch|temp|tmp|__pycache__|\.pytest_cache|\.ruff_cache|\.mypy_cache)(?:\\|$)'
+    _DISPOSABLE_DIR = re.compile(r'(?i)\\(?:temp|tmp|__pycache__|\.pytest_cache|\.ruff_cache|\.mypy_cache)(?:\\|$)'
                                  r'|^(?:\$env:temp|%temp%)')
 
     _PATH_LITERAL = re.compile(r'''(?i)(?:[a-z]:\\|\$env:temp|%temp%)[^'"\s;|,)}]*''')
@@ -107,7 +107,12 @@ class CommandGuard:
 
     def _disposable(self, path: str) -> bool:
         p = path.replace('/', '\\').rstrip('\\')
-        return '..' not in p and bool(self._DISPOSABLE_DIR.search(p))
+        if '..' in p:
+            return False
+        if 'scratch' in p.lower().split('\\'):
+            owned = str(self.RUNTIME_DIR / 'scratch').replace('/', '\\').lower()
+            return p.lower().startswith(owned + '\\') and p[len(owned)+1:].split('\\')[0] not in ('', '*')
+        return bool(self._DISPOSABLE_DIR.search(p))
 
     def _resolve_dir(self, token: str, variables: dict):
         """Absolute directory for a cd argument, or None if it cannot be known."""

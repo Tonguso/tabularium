@@ -134,7 +134,7 @@ class ToolSchemas:
             },
             {
                 "name": "execute_command",
-                "description": f"Execute a PowerShell command on {roster.owner()}'s machine. Returns exit status and output; verbose logs are archived with excerpts. Search/read the archive for full evidence, not a rerun. Always confirm before destructive operations.",
+                "description": f"Execute a PowerShell command on {roster.owner()}'s machine. Returns exit status and output; verbose logs are archived with excerpts. Search/read the archive for full evidence, not a rerun. Use TABULARIUM_SCRATCH for disposable output only. Put reusable code in scripts and installed dependencies in tools. Always confirm before destructive operations.",
                 "input_schema": {
                     "type": "object",
                     "properties": {"command": {"type": "string", "description": "PowerShell command to run."}},

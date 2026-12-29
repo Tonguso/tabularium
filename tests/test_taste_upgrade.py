@@ -382,8 +382,9 @@ class TasteUpgradeTests(unittest.TestCase):
             _seed_chat_msg(self.coord_dir, 1, msg_seq, "user", txt, f"2026-10-{(i % 28) + 1:02d}T10:00:00+00:00")
             coord.tool_remember(kind="user_preference", content=txt, source=f"message:{msg_seq}", quote=q, chat_id=1)
 
-        # 1. Core header (`window[0]`) keeps universal always-on rules, omits bulk situational rules, and stays
-        #    100% byte-identical across unrelated turns so provider prompt caches never churn!
+        # 1. Core header (`window[0]`) keeps 100% of the agent's own active preferences/decisions with verbatim quotes,
+        #    stays 100% byte-identical across unrelated turns so provider prompt caches never churn, and never
+        #    re-injects the agent's own facts onto `window[-1]`.
         base_conv = coord.load_memory_context()
         turn_library = list(base_conv) + [
             {"role": "user", "content": "[2026-12-28 Monday 14:00] File this new textbook into Pinakes Library"}
@@ -398,17 +399,26 @@ class TasteUpgradeTests(unittest.TestCase):
         w0_txt = json.dumps(wire_library[0]["content"], ensure_ascii=False)
         for full_txt, _ in universals:
             self.assertIn(full_txt, w0_txt)
+        self.assertIn("detail rule #1)", w0_txt)
+        self.assertIn("detail rule #40)", w0_txt)
+        self.assertNotIn("detail rule #1)", json.dumps(wire_library[-1], ensure_ascii=False))
 
-        # Situational rules omitted from window[0] are dynamically retrieved into window[-1] matching the task!
-        self.assertNotIn("detail rule #1)", w0_txt)
-        self.assertIn("preserve original scan", json.dumps(wire_library[-1], ensure_ascii=False))
-        self.assertIn("unit labels in every chart", json.dumps(wire_slides[-1], ensure_ascii=False))
-
-        # Offline memory_exam (`snapshot=...`) still sees every single recorded fact without omission
-        full_snap = coord.MEMORY_FILE.read_text(encoding="utf-8")
-        exam_ctx = memory_context.current_context(self.coord_dir, snapshot=full_snap)
-        self.assertIn("detail rule #1)", exam_ctx)
-        self.assertIn("detail rule #40)", exam_ctx)
+        # 2. Peer agents keep their own `window[0]` 100% byte-identical across turns and retrieve matching
+        #    cross-agent preferences onto `window[-1]`!
+        lib = make_agent(self.lib_role.name, self.lib_dir)
+        lib.MEMORY_FILE.write_text("# Core\n- Librarian base\n\n<!-- MEMORY-DETAIL-BELOW -->\n", encoding="utf-8")
+        lib_base = lib.load_memory_context()
+        lib_wire_1 = lib._attach_current_context(
+            list(lib_base) + [{"role": "user", "content": "[2026-12-28 Monday 14:00] File this new textbook into Pinakes Library"}],
+            1,
+        )
+        lib_wire_2 = lib._attach_current_context(
+            list(lib_base) + [{"role": "user", "content": "[2026-12-28 Monday 14:05] Build a PowerPoint executive deck with three charts"}],
+            1,
+        )
+        self.assertEqual(lib_wire_1[0]["content"], lib_wire_2[0]["content"], "peer window[0] mutated across turns!")
+        self.assertIn("preserve original scan", json.dumps(lib_wire_1[-1], ensure_ascii=False))
+        self.assertIn("unit labels in every chart", json.dumps(lib_wire_2[-1], ensure_ascii=False))
 
 
 if __name__ == "__main__":

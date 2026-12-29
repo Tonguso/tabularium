@@ -149,9 +149,8 @@ class ConversationRecall:
         raise ValueError('Source message or exact quote not found for this chat.')
 
     def ingest_saved(self, chat):
-        """Incremental recovery from retained conversations and durable incoming Telegram requests using watermarks."""
+        """Incremental recovery from retained foreground conversations and durable incoming Telegram requests using watermarks."""
         files = list(self.root.glob(f"conversation_{chat}.json"))
-        files += list((self.root / "task_state" / "background").glob(f"*/conversation_{chat}.json"))
         with closing(self.connect()) as db:
             imported_map = dict(db.execute("SELECT source, stamp FROM imported").fetchall())
         # No tool dumps, browser cookies, configs or other agent's files.

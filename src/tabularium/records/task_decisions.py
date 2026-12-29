@@ -709,9 +709,9 @@ def context(store, chat, task=None):
     try:
         # a worker sees its own task whatever its state; the foreground sees what is in motion, waits on the owner,
         # or stopped since his last message (lifecycle.set_aside)
-        ids = [r[0] for r in db.execute(
-            "SELECT id FROM tasks WHERE chat=? AND status NOT IN ('finished','cancelled','superseded') "
-            "AND (id=? OR (? IS NULL AND set_aside IS NULL)) ORDER BY id", (chat, task, task))]
+        raw_rows = list(db.execute(
+            "SELECT id, status, updated FROM tasks WHERE chat=? AND status NOT IN ('finished','cancelled','superseded') "
+            "AND (id=? OR (? IS NULL AND set_aside IS NULL)) ORDER BY id", (chat, task, task)))
         aside = 0 if task is not None else db.execute(
             "SELECT count(*) FROM tasks WHERE chat=? AND set_aside IS NOT NULL", (chat,)).fetchone()[0]
         outcomes = [dict(r) for r in db.execute(
@@ -744,6 +744,22 @@ def context(store, chat, task=None):
     finally:
         db.close()
     decisions = store.decisions(chat, task)
+    if task is not None:
+        ids = [r["id"] for r in raw_rows]
+    else:
+        decision_tasks = {int(d["task"]) for d in decisions if d.get("task")}
+        recent_cutoff = time.time() - RULING_SECONDS
+        ids = []
+        for r in raw_rows:
+            tid = int(r["id"])
+            ctx = store.task_context(tid)
+            if ctx.get("trial") or ctx.get("eval"):
+                continue
+            upd = float(r["updated"] or 0)
+            if r["status"] in lifecycle.IN_FLIGHT or tid in decision_tasks or upd <= 0 or upd >= recent_cutoff:
+                ids.append(tid)
+            else:
+                aside += 1
     unanswered = len(lapsed(store, chat, since=time.time() - LAPSED_SECONDS)) if task is None else 0
     if not ids and not decisions and not outcomes and not rulings and not unanswered and not aside and not recent_delegations:
         return ""
