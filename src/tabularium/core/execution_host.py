@@ -371,6 +371,29 @@ def spawn_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+def normal_priority() -> None:
+    """Put this process at normal CPU, disk and memory priority; every process it starts inherits that.
+
+    A launcher decides the priority a process starts with, and Windows Task Scheduler starts a task as background
+    work unless told otherwise: below-normal CPU, low disk priority and memory priority 2 of 5. The supervisor is
+    started that way and everything it owns inherited it, so whenever other programs were busy with the disk the
+    agents' memory was the first taken back and their reads to fetch it waited behind everyone else's
+    (2026-12-29: a conversation search of under a second took six minutes, and the supervisor stopped an agent as
+    stalled). The process that owns the agents sets its own priority; how it was launched no longer decides it."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    k32, ntdll = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    ntdll.NtSetInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    me = k32.GetCurrentProcess()
+    k32.SetPriorityClass(me, 0x20)                                      # NORMAL_PRIORITY_CLASS
+    for info_class, value in ((33, 2), (39, 5)):                        # disk priority normal, memory priority normal
+        setting = ctypes.c_uint32(value)
+        ntdll.NtSetInformationProcess(me, info_class, ctypes.byref(setting), ctypes.sizeof(setting))
+
+
 def try_lock_fd(fd: int) -> bool:
     """Acquire an OS-level non-blocking exclusive byte/file lock on `fd` (`msvcrt` on Windows, `fcntl` on POSIX)."""
     if sys.platform == "win32":

@@ -185,6 +185,8 @@ def main(argv=None):
         from tabularium.dashboard import server
         server.main()
     elif command == "supervisor":
+        from tabularium.core import execution_host
+        execution_host.normal_priority()        # before anything is started: the agents inherit it
         code = supervisor_on_the_release(home)
         if code is not None:
             sys.exit(code)
