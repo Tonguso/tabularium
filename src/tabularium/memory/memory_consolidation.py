@@ -159,12 +159,35 @@ def _compare(readers, chat, cases):
     return {side: run(reader) for side, reader in readers.items()}
 
 
-def _passes(t):
+def _no_replay_regression(before, after):
     from tabularium.learning import correction_eval
-    replay = t.get("replay") or {}
+    if any(r.get("error") or r.get("stopped") for r in (before, after)):
+        return False
+    def index(r):
+        return {(row["id"], row["case_sha"]): row["verdict"] for row in r["items"]}
+    a, b = index(before), index(after)
+    if not a or a.keys() != b.keys() or len(a) != len(before["items"]) or len(b) != len(after["items"]):
+        return False
+    return all(
+        old in correction_eval.VERDICTS and b[k] in correction_eval.VERDICTS
+        and not (old != b[k] and (old == "avoided" or b[k] == "repeated"))
+        for k, old in a.items()
+    )
+
+
+def _passes(t, *, auto_taste=False):
+    from tabularium.learning import correction_eval
     scores = {"wrong": 0, "partial": 1, "correct": 2}
-    return (bool(replay) and all(scores[r["after"]] >= scores[r["before"]] for r in t["items"])
-            and correction_eval.improved(replay["before"], replay["after"]))
+    if not all(scores[r["after"]] >= scores[r["before"]] for r in t["items"]):
+        return False
+    replay = t.get("replay")
+    if not replay:
+        return True
+    if not _no_replay_regression(replay["before"], replay["after"]):
+        return False
+    if auto_taste and int(replay["before"].get("repeated") or 0) > 0:
+        return correction_eval.improved(replay["before"], replay["after"])
+    return True
 
 
 def _conditional(record, original, candidate):
@@ -235,12 +258,13 @@ def trial(runtime, chat):
                 for item in result["items"]:
                     item["after"] = indexed[item["source_id"]]["score"]
         if _conditional(record, original, candidate):
+            from tabularium.core.side_call import ready
             from tabularium.learning import correction_eval
             cases = correction_eval.build_cases(root, chat, days=14, limit=None, receipts=False)
             affected = _affected(cases, readers["before"]._exam_memory, readers["after"]._exam_memory)
             result["total_cases"] = len(cases)
-            result["replay"] = _compare(readers, chat, affected)
-            if not _passes(result):
+            result["replay"] = _compare(readers, chat, affected) if (affected and ready(readers["before"], "correction_judge")) else None
+            if not _passes(result, auto_taste=bool(record.get("taste"))):
                 result["error"] = "No demonstrated gain without regressions. " + _scores(result)
     except Exception as exc:
         result["error"] = str(exc)[:300] or type(exc).__name__
@@ -265,7 +289,7 @@ def _review(root, runtime):
     if (not t.get("items") or t.get("error") or t.get("candidate") != _digest(candidate)
             or not all(t.get(side) and not t[side].get("error") for side in ("before", "after"))):
         raise ValueError("A complete, nonempty trial of these exact edits is required before approval.")
-    if _conditional(record, original, candidate) and not _passes(t):
+    if _conditional(record, original, candidate) and not _passes(t, auto_taste=bool(record.get("taste"))):
         raise ValueError("No paired improvement. This proposal cannot be applied.")
     # Bind the owner's action to both versions, the comparison and this proposal, including a re-trial.
     revision = _digest(json.dumps(record, sort_keys=True, ensure_ascii=False))

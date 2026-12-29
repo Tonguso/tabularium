@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 from pathlib import Path
 import tempfile
@@ -175,3 +176,137 @@ class EvidenceTests(unittest.TestCase):
                           source=json.dumps(dict(source_id=source, quote=text)))
             taste.record_choice(self.root, self.recall, record)
         self.assertEqual([row["quote"] for row in taste.list_events(self.root)], ["B"])
+
+    def test_sync_from_memory_reconciles_non_message_fact_sources_without_collision(self):
+        fid = "f66009d9f7c62365"
+        block = (
+            f"### Fact {fid}\n```json\n"
+            + json.dumps({
+                "kind": "user_decision",
+                "content": "Keep market tick storage partitioned by trading month.",
+                "valid_from": "2026-10-08",
+                "evidence": {
+                    "source": "claude_code_session:2026-10-08",
+                    "quote": "partitioned by trading month",
+                    "said_at": "2026-10-08T10:00:00+00:00",
+                },
+            })
+            + "\n```\n"
+        )
+        self.file.write_text(f"# Core\n<!-- MEMORY-DETAIL-BELOW -->\n\n## Sourced facts\n{block}", encoding="utf8")
+        # Pre-existing backfilled row with empty memory_digest and non-message source, plus an independent task receipt
+        work_facts.record(
+            self.root,
+            "Keep market tick storage partitioned by trading month.",
+            "user_decision",
+            "claude_code_session:2026-10-08",
+            "partitioned by trading month",
+            fact_id=fid,
+            valid_from="2026-10-08",
+        )
+        receipt_id = work_facts.record(
+            self.root,
+            "Vendor endpoint /v2/bars requires UTC timestamps.",
+            "observation",
+            "task_receipt:77",
+            "timestamps must be UTC",
+        )
+        hits = work_facts.search(self.other, "market tick trading month")
+        self.assertEqual([h["id"] for h in hits], [fid])
+        self.assertTrue(work_facts.search(self.other, "Vendor endpoint UTC timestamps"))
+        # Once reconciled into memory_digest ownership, deleting the fact from memory.md removes it while keeping task receipts
+        self.file.write_text("# Core\n<!-- MEMORY-DETAIL-BELOW -->\n", encoding="utf8")
+        self.assertEqual(work_facts.search(self.other, "market tick trading month"), [])
+        self.assertEqual([h["id"] for h in work_facts.search(self.other, "Vendor endpoint UTC timestamps")], [receipt_id])
+
+    def test_live_weekly_review_induces_recent_events_and_stages_when_no_recent_corrections(self):
+        from agent_harness import make_agent
+        from tabularium.memory import memory_exam, memory_review
+
+        app = make_agent(self.root.name, self.root)
+        app.send_message = lambda *a: None
+        for idx, day in [(61, "2026-12-23"), (62, "2026-12-26")]:
+            txt = "Library EPUB covers should keep clean serif titles."
+            _seed_chat_msg(self.root, 1, idx, "user", txt, f"{day}T11:00:00+00:00")
+            taste.record_event(
+                self.root,
+                self.recall,
+                1,
+                kind="adopt",
+                domain="library",
+                summary="Adopted clean serif titles on Library EPUB covers.",
+                user_message_id=idx,
+                assistant_message_id=idx + 100,
+                quote="clean serif titles",
+            )
+
+        def fake_inducer(prompt, schema):
+            eids = [e["id"] for e in taste.list_events(self.root, domain="library")]
+            return json.dumps({
+                "rules": [{
+                    "domain": "library",
+                    "condition": "When typesetting Library EPUB covers",
+                    "preference": "use clean serif titles",
+                    "event_ids": eids,
+                    "fact_ids": [],
+                    "counterexample": "",
+                }]
+            })
+
+        rev = memory_review.run(
+            self.root,
+            today="2026-12-28",
+            chat=1,
+            recall=self.recall,
+            examiner=lambda p, s: json.dumps({"changed": False, "message_id": 0, "quote": "", "note": ""}),
+            taste_inducer=fake_inducer,
+        )
+        self.assertEqual(len(rev["taste_rules"]), 1, rev)
+        self.assertTrue(taste.stage_consolidation_candidates(self.root, rev["taste_rules"]))
+
+        q = dict(source_id=61, question="EPUB covers?", expected="Clean serif", said_at="2026-12-23")
+        with (
+            patch.object(memory_exam, "pick_sources", return_value=[]),
+            patch.object(memory_exam, "prepare", return_value=([q], 0)),
+            patch.object(memory_exam, "ask_agent", return_value=("Clean serif", [])),
+            patch.object(memory_exam, "examiner_call", return_value=json.dumps({"score": "correct"})),
+            patch.object(correction_eval, "build_cases", return_value=[]),
+        ):
+            t = memory_consolidation.trial(app, 1)
+        self.assertEqual(t["error"], "", t)
+        self.assertTrue(memory_consolidation.status(self.root))
+        app._park = lambda *args: "asked"
+        self.assertEqual(memory_consolidation.apply(app, 1), "asked")
+
+    def test_record_choice_resolves_inbox_message_id_without_archive_id_collision(self):
+        import sqlite3 as _sq
+
+        # Older archive message id=201 also happens to contain "好"
+        _seed_chat_msg(self.root, 1, 201, "user", "好的，之前那版收到了。", "2026-12-01T09:00:00+00:00")
+        inbox_db = _sq.connect(self.root / "task_state" / "inbox.sqlite3")
+        with inbox_db:
+            inbox_db.execute("CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, chat INTEGER, message INTEGER, payload TEXT, created REAL)")
+            inbox_db.execute("INSERT INTO jobs(id, chat, message, payload, created) VALUES (?,?,?,?,?)",
+                             (9, 1, 201, json.dumps({"text": "好"}), 1798543750.0))
+        inbox_db.close()
+        with closing(_sq.connect(self.root / "task_state" / "conversation_recall.sqlite3")) as rdb, rdb:
+            rdb.execute(
+                "INSERT INTO messages(id, fingerprint, chat, speaker, said_at, date_kind, text, source, recorded_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (202, "inbox:1:9", "1", "user", "2026-12-29T11:28:00+00:00", "exact", "好",
+                 str((self.root / "task_state" / "inbox.sqlite3").resolve()) + "#job=9", 1798543751.0),
+            )
+        record = dict(
+            chat=1,
+            kind="question",
+            question="p.23 两栏文字 A 压成一页，还是 B 拆成两页（1998 与 2000 各配一张图）？",
+            answer="B: split into two pages (1998 page, 2000 page), each with one capex chart.",
+            message_ids="[200]",
+            source=json.dumps({"message_id": 201, "quote": "好"}, ensure_ascii=False),
+        )
+        eid = taste.record_choice(self.root, self.recall, record)
+        self.assertTrue(eid)
+        events = taste.list_events(self.root, kind="choose")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["user_message_id"], 202)
+        self.assertIn("B: split into two pages", events[0]["summary"])

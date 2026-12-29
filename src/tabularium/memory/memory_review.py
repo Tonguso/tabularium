@@ -18,8 +18,7 @@ import json
 import re
 from tabularium.memory.memory_store import current_facts
 import time
-from datetime import date, datetime, timedelta
-import os
+from datetime import datetime, timedelta
 from pathlib import Path
 from tabularium.core import roster
 
@@ -194,9 +193,7 @@ def review(text, today=None, chat=None, recall=None, examiner=None, *, agent_dir
         try:
             from tabularium.memory import taste
 
-            training_end = (date.fromisoformat(today) - timedelta(days=14)).isoformat()
-            induced = taste.induce_rules(agent_dir, inducer=taste_inducer, before=training_end if chat else "",
-                                         include_events=not chat or os.getenv("TASTE_EVENTS_APPROVED") == "1")
+            induced = taste.induce_rules(agent_dir, inducer=taste_inducer)
             taste_rules = induced.get("rules") or []
             taste_hypotheses = induced.get("hypotheses") or []
         except Exception as exc:

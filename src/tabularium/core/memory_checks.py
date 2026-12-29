@@ -42,8 +42,8 @@ class MemoryChecks:
         return (f"\n\n[Weekly memory review: {result['candidates']} candidate clean-up(s) in {path.with_suffix('.md')} "
                 f"({len(result['duplicates'])} near-duplicate bullets, {len(result['expired_facts'])} expired facts, "
                 f"{len(result['stale_active'])} ACTIVE sections without a recent date, {len(result.get('changed_facts', []))} "
-                f"sourced facts his later messages changed). When convenient, read it and propose "
-                f"the edits to {roster.owner()} in one short message; change nothing until he agrees. Clean-ups go through "
+                f"sourced facts his later messages changed, {len(result.get('taste_rules', []))} conditional taste rule candidate(s)). "
+                f"When convenient, read it and propose the edits to {roster.owner()} in one short message; change nothing until he agrees. Clean-ups go through "
                 "remember(kind=consolidate): gather the edits, state=trial, show him the exam before/after, state=apply sends him the exact change for approval.]")
 
     def run_memory_trial(self):

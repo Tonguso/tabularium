@@ -205,10 +205,14 @@ def sync_from_memory(agent_dir, *, db=None):
             if f.get("kind") in {"user_preference", "user_decision", "domain_fact", "observation", "inference"} and (
                     f.get("content") and ev.get("source") and ev.get("quote")):
                 facts[fid] = f
-        # Include legacy sourced rows on migration. Direct task receipts have a separate provenance.
+        # Include legacy sourced rows and any row whose fact id is owned by memory.md. Direct task receipts keep separate ids.
         prior = {r["id"]: r for r in db.execute(
             "SELECT * FROM work_facts WHERE agent=? AND (memory_digest<>'' OR source LIKE 'message:%' "
             "OR kind IN ('observation','inference') AND source LIKE '%.json')", (root.name,))}
+        if facts:
+            marks = ",".join("?" for _ in facts)
+            for r in db.execute(f"SELECT * FROM work_facts WHERE id IN ({marks})", tuple(facts)):
+                prior[r["id"]] = r
         for fid in prior:
             db.execute("DELETE FROM work_facts_fts WHERE fact_id=?", (fid,))
             db.execute("DELETE FROM work_facts WHERE id=?", (fid,))

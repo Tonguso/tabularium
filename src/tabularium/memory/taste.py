@@ -48,7 +48,7 @@ _DOMAIN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("library", re.compile(r"(?i)\b(?:library|pinakes|epub|typeset(?:ting)?|textbooks?|catalog(?:ue)?)\b|书目|入库|排版|电子书|书库|[eE][pP][uU][bB]")),
     ("design", re.compile(r"(?i)\b(?:logos?|seals?|icons?|typography|lockups?|svg|palettes?|ui)\b|印章|配色|版式|图标")),
     ("code", re.compile(r"(?i)\b(?:git|commits?|python|worktrees?|tests?|schemas?|clis?|exes?)\b|代码|脚本|软件包|模块|开发|编程|接口|写个函数|回归测试|packages?|repositories")),
-    ("research", re.compile(r"(?i)\b(?:backtests?|ohlcv|ticks?|filings?|edgar|papers?|baskets?|kabuki)\b|回测|研报|文献|分析|篮子|策略|投资|研究|论文|估值|研究报告|bubbles?|lppls")),
+    ("research", re.compile(r"(?i)\b(?:backtests?|ohlcv|ticks?|filings?|edgar|papers?|baskets?)\b|回测|研报|文献|分析|篮子|策略|投资|研究|论文|估值|研究报告|bubbles?|lppls")),
     ("writing", re.compile(r"(?i)\b(?:docx|word\s+doc|whitepapers?|prose|memos?|emails?)\b|邮件|邮箱|措辞|口语化|文档|摘要|写作|写一段")),
     ("communication", re.compile(r"(?i)\b(?:telegram|voice|status\s+repl(?:y|ies)|concise)\b|汇报|回复|汇总|发我|发送给我")),
 )
@@ -234,22 +234,35 @@ def record_event(
 def record_choice(agent_dir, recall, decision):
     source = json.loads(decision["source"])
     quote = source.get("quote") or ""
-    ident = source.get("source_id") or source.get("message_id")
+    has_source_id = bool(source.get("source_id"))
+    ident = source.get("source_id") if has_source_id else source.get("message_id")
     if not ident or not quote or decision.get("kind") != "question":
         return ""
     ids = json.loads(decision.get("message_ids") or "[]") or []
     question = decision["question"]
-    # A settled question can be a rejection. Only take unambiguous owner selections
-    # directly. Free-form replies belong to the same exchange classifier as other reactions.
-    owner_text = recall.fact_source(decision["chat"], int(ident), quote)["text"].strip()
+    answer = " ".join(str(decision.get("answer") or "").split()).strip()
+    # `source_id` names an archive row id; `message_id` names the chat-local inbox id. Resolve in its own namespace.
+    row = recall.fact_source(
+        decision["chat"],
+        int(ident),
+        quote,
+        inbox_only=not has_source_id,
+        archive_only=has_source_id,
+    )
+    owner_text = row["text"].strip()
     label = re.match(r"(?i)^(?:选|option\s+|format\s+)?([a-z]|\d{1,2})(?:\s|[.。，,、:)）]|$)", owner_text)
     selected = label and re.search(r"(?i)(?<![a-z0-9])" + label[1] + r"(?![a-z0-9])", question)
     confirmed = owner_text.rstrip("。.!！").casefold() in {"yes", "ok", "okay", "可以", "同意", "好"}
-    if not selected and not (confirmed and not re.search(r"(?i)\bor\b|还是|或者", question)):
+    if not selected and not (confirmed and (bool(answer) or not re.search(r"(?i)\bor\b|还是|或者", question))):
         return ""
+    summary = (
+        f"Answered {question[:200]!r} -> {answer[:180]!r} (quote: {quote[:120]!r})"
+        if answer and answer != quote.strip()
+        else f"Answered {question[:260]!r} with {quote[:180]!r}"
+    )
     return record_event(agent_dir, recall, decision["chat"], kind="choose",
-                        summary=f"Answered {question[:260]!r} with {quote[:180]!r}",
-                        user_message_id=ident, quote=quote,
+                        summary=summary,
+                        user_message_id=int(row["id"]), quote=quote,
                         assistant_message_id=ids[-1] if ids else 0, assistant_excerpt=question)
 
 
@@ -377,8 +390,7 @@ def induce_rules(agent_dir: Path | str, *, inducer=None, before="", include_even
                 "AND (valid_to='' OR valid_to>=?)",
                 (today,),
             ).fetchall()
-            facts = [dict(r) for r in rows if not before or
-                     (r["valid_from"] and r["valid_from"] < before and r["last_seen"] < before)]
+            facts = [dict(r) for r in rows if not before or (r["valid_from"] and r["valid_from"] < before)]
 
     by_domain: dict[str, dict] = {}
     for ev in events:
