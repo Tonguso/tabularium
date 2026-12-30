@@ -501,8 +501,14 @@ def completion_evidence(store, ident, result, context, checkpoint):
         except (ValueError, TypeError, KeyError, OSError) as exc:
             reasons.append(f"Dependency {request}: {exc}")
     # Benchmark generation is recorded here; its independent evaluator owns artifact and subjective grading.
+    # The reviewer's receipt for exactly this result (delivery_review): a disproved point is a reason like a failed check.
+    from tabularium.records import delivery_review
+    review = delivery_review.current(store, ident, result) if not reasons and not benchmark else None
+    if delivery_review.reason(review):
+        reasons.append(delivery_review.reason(review))
     verdict = ("recorded" if benchmark else "passed") if not reasons else "unverified"
-    return dict(passed=not reasons and not benchmark, verdict=verdict, reasons=reasons, items=items, gaps=gaps)
+    return dict(passed=not reasons and not benchmark, verdict=verdict, reasons=reasons, items=items, gaps=gaps,
+                review=delivery_review.summary(review))
 
 
 def finish(store, ident, result, *, commit=True, notes=None):
@@ -648,10 +654,20 @@ def completion_feedback(agent, chat, result):
     from tabularium.core.reply_envelope import retry_note
     if not agent.BACKGROUND_TASK_ID or not getattr(result, 'complete', False):
         return None
-    decision = finish(agent._background, int(agent.BACKGROUND_TASK_ID), result, commit=False)
+    store, ident = agent._background, int(agent.BACKGROUND_TASK_ID)
+    seen = agent._completion_feedback.setdefault(chat, [])
+    from tabularium.records import delivery_review
+    review = delivery_review.reviewed(store, ident)
+    if review:
+        delivery_review.set_aside(store, ident, len(seen))      # a receipt from before the last repair turn proves nothing now
+    decision = finish(store, ident, result, commit=False)
+    if review and decision['state'] == 'finished':
+        # Everything the worker can show for itself is in order, so the result is about to go out: someone who did
+        # not do the work reads it first (2026-12-30). What that reader disproves returns below as evidence.
+        if delivery_review.ensure(agent, ident, result, len(seen)):
+            decision = finish(store, ident, result, commit=False)
     if decision['state'] != 'needs_attention' or not decision['reasons']:
         return None
-    seen = agent._completion_feedback.setdefault(chat, [])
     if getattr(result, 'task_outcome', 'none') in ('blocked', 'waiting'):
         # Once: a worker that stops and asks nothing says which of three things it means, or goes on. The runtime
         # used to ask the owner for it, in words that told him nothing (finish).

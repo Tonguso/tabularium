@@ -42,6 +42,7 @@ def load_agent(agent, root):
     env.update({token_env(other, cast): f"{number}:{'abcdefgh'[number - 1]}" for number, other in enumerate(cast.agents, 1)})
     with patch.dict(os.environ, env):
         runtime = build(root, agent)
+    runtime.review_delivery = lambda request: None      # the reviewer is a process and a model call: a test supplies its own
     return {"runtime": runtime}
 
 

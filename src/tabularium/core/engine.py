@@ -485,6 +485,12 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
             inspected.append(info)
         return inspected
 
+    def review_delivery(self, request):
+        """Have a background result read by a reviewer that did not do the work (records/delivery_review). The
+        reviewer is a process of its own; a test replaces this method."""
+        from tabularium.records import delivery_review
+        delivery_review.launch(request)
+
     def tool_specialist_review(self, role, question, evidence, chat_id, proposed_answer="", counterevidence="", delivery_id="", worker_providers=None):
         from tabularium.learning.specialist_review import parse_verdict, prompt
         try:

@@ -142,3 +142,28 @@ Five extensions strengthen verification and action safety across worker delivera
    `JOBOBJECT_BASIC_UI_RESTRICTIONS` (blocking clipboard/UI access) plus a 64-child-process cap. Controlled ablations
    (`--ablate no-shadow-check`, `--ablate no-disprover`, `--ablate no-citation-gate`, `--ablate no-egress-gate`) and
    `tabularium eval <agent> --matrix` measure each rail's contribution independently.
+
+## Independent review of an agent's own result (2026-12-30)
+
+A requirement without a declared check is judged by reading, and until this date the only reader of an agent's own
+background result was the worker that wrote it. `tabularium/records/delivery_review.py` adds a second reader before
+the owner:
+
+1. When a worker's final answer would finish its task (`task_decisions.completion_feedback`, the same place a failed
+   check is fed back), the runtime starts a reviewer in a process of its own: a fresh agent of the same folder that
+   is no worker of any task, with inspection tools only (`delivery_review.TOOLS`), on a route of another provider
+   than the worker's when the routing has one.
+2. The reviewer is given the brief, the instructions added later, the owner's own recent messages, the result and
+   numbered points: the task's requirements, then "every statement in the result is true of the files as they are
+   now" and "the work does what the owner asked in his own words". It sees nothing of the worker's conversation.
+3. Its findings are turned into a verdict per point (`confirmed`, `disproved`, `cannot_tell`) through the provider's
+   structured output and saved as the task's `verification/review.json`.
+4. `completion_evidence` reads that receipt. A disproved point is a completion reason, so it returns to the worker
+   as feedback on its undelivered draft, with the two repair turns any failed check has. Each new answer is reviewed
+   again.
+5. A point still disproved after the repair turns leaves the task in `needs_attention` (the dashboard's Checks
+   segment) and adds one line in the runtime's words under the worker's result.
+
+Not reviewed: the runtime's own records (trials, evaluations, diagnoses) and work that reports to a caller; a
+delegate's work is reviewed by the agent that asked for it. A reviewer that cannot run does not hold the result:
+the receipt says `unavailable` and why.

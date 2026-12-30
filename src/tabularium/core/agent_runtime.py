@@ -64,6 +64,8 @@ RUNTIME_WORDS = {
                   '我刚才做到一半被重启了，所以停在了那里。为了不重复操作，您其他的消息我先保留着。发送 /pending 可以查看，然后告诉我从哪里继续。'),
     'queued': ("I'm still on your earlier messages; this one is queued behind them. /stop cancels current and queued work.",
                '我还在处理您前面的消息，这一条已经排在后面了。发送 /stop 可以取消当前和排队中的工作。'),
+    'review_unconfirmed': ("I had this result checked independently, and the check did not confirm: {findings}",
+                           '这份结果我另外找了独立复核，下面几点没能确认：{findings}'),
     'task_stopped': ("The background work stopped before I could finish. I've kept the request and saved progress, so it can be picked up from there.",
                      '后台工作在我完成之前停下来了。请求和已保存的进度都在，随时可以从那里接着做。'),
     'worker_failed': ("I could not finish '{label}' (background task {task}) and have stopped trying; it is listed under attention on the dashboard.",

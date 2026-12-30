@@ -1254,6 +1254,9 @@ class TaskStore:
             row["worker_alive"] = self.lease_busy(row["id"]) if row["status"] in ("starting", "running", "cancelling", "pausing") else False
             row["evidence_directory"] = str(folder / "task_state" / "actions")
             row["evidence_note"] = "Saved answer is not verified task completion; inspect action outcomes and artifacts."
+            review = (self.completion(row["id"]) or {}).get("review")
+            if review:
+                row["independent_review"] = review
 
             health = self.directory(row["id"]) / "task_state" / "health.json"
             if health.exists():
@@ -1871,7 +1874,14 @@ class TaskStore:
             else:
                 from tabularium.core.agent_runtime import runtime_words
                 text = runtime_words("task_stopped", task.get("request") or "")
-            decision = (self.completion(task['id']) or {}).get('decision_id', 0)
+            verdict = self.completion(task['id']) or {}
+            unconfirmed = (verdict.get('review') or {}).get('unconfirmed')
+            if unconfirmed and task["status"] == "needs_attention":
+                # The runtime's own words under the worker's, and only here: a reviewer who did not do the work
+                # disproved a point and the repair turns did not settle it (delivery_review, 2026-12-30).
+                from tabularium.core.agent_runtime import runtime_words
+                text = text + "\n\n" + runtime_words("review_unconfirmed", text, findings=unconfirmed)
+            decision = verdict.get('decision_id', 0)
             if decision and any(d['id'] == decision for d in self.decisions(task['chat'])):
                 from tabularium.core.reply_envelope import Reply
                 text = Reply(text, decision_id=decision)
