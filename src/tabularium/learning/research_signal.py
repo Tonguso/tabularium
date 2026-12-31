@@ -89,10 +89,16 @@ def answer_text(store, ident):
     """What the rerun wrote, without the runtime's completion verdict or route line: a prose task can never be
     'verified' under the completion rule, so its result arrives as needs_attention with the text after a
     'Completion not verified: ...' paragraph (first signal run, 2026-10-24: all three counted as further unread)."""
-    text = regression._read(store.directory(ident) / "result.txt").strip()
+    folder = store.directory(ident)
+    text = regression._read(folder / "result.txt").strip()
     if text.startswith(("Completion not verified:", "Not complete:")):
         text = text.split("\n\n", 1)[1].strip() if "\n\n" in text else ""
-    return re.sub(r"\n\[Route\][^\n]*$", "", text).strip()
+    text = re.sub(r"\n\[Route\][^\n]*$", "", text).strip()
+    deliverables = regression.collect_deliverables(folder / "trial_output")
+    if deliverables:
+        deliv_txt = json.dumps(deliverables, ensure_ascii=False)
+        text = (text + "\n\n[Deliverables in trial_output]\n" + deliv_txt).strip()
+    return text
 
 
 def run(agent_root, store, chat, judge, sample=3, task_type="research", starter=start, waiter=regression.wait, log=print):

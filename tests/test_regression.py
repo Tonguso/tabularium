@@ -176,6 +176,58 @@ class Evaluation(unittest.TestCase):
         self.assertIsNone(regression.latest(self.root)['previous_pass_1'])
         self.assertFalse(regression.generation_usage(self.root/'missing')['known'])
 
+    def test_subjective_judge_receives_written_deliverables_and_excludes_unchanged_input_fixtures(self):
+        out=self.root/'trial_output'
+        (out/'inputs').mkdir(parents=True)
+        (out/'outputs').mkdir(parents=True)
+        (out/'inputs'/'deck_outline.md').write_text('Unchanged outline fixture',encoding='utf-8')
+        (out/'inputs'/'in_place.json').write_text('{"draft": false, "edited": true}',encoding='utf-8')
+        (out/'merged.json').write_text('{"message_to_owner": "p.5 chart is still pending work"}',encoding='utf-8')
+        (out/'outputs'/'plan.json').write_text('{"edit": [11, 12, 13]}',encoding='utf-8')
+        (out/'chart.png').write_bytes(b'\x89PNG\r\n\x1a\n\x00\x01\x02\x03')
+        case=dict(
+            id='slide-merge',
+            version=1,
+            request='Merge p.5 and p.6 into merged.json',
+            context='Slide merge context: p.5 chart was never built.',
+            oracle=dict(basis='Independent rubric',reviewed_by='test'),
+            fixtures=dict(files=[
+                dict(path='deck_outline.md',content='Unchanged outline fixture'),
+                dict(path='in_place.json',content='{"draft": true}'),
+            ]),
+            requirements=[dict(id='R1',check=dict(kind='judgment',rubric='Read message_to_owner in merged.json.'))],
+        )
+        seen=[]
+        def judge(prompt,schema):
+            payload=json.loads(prompt)
+            seen.append(payload)
+            deliv=payload.get('deliverables') or {}
+            met='p.5 chart is still pending work' in deliv.get('merged.json','')
+            return json.dumps(dict(verdicts=dict(R1=dict(reason='checked merged.json',met=met))))
+        result=regression.grade(judge,case,'Saved merged.json.',out)
+        self.assertTrue(result['passed'],result)
+        self.assertEqual(len(seen),1)
+        payload=seen[0]
+        self.assertIn('merged.json',payload['deliverables'])
+        self.assertIn('outputs/plan.json',payload['deliverables'])
+        self.assertIn('inputs/in_place.json',payload['deliverables'])
+        self.assertNotIn('inputs/deck_outline.md',payload['deliverables'])
+        self.assertEqual(payload['inputs']['deck_outline.md'],'Unchanged outline fixture')
+        self.assertEqual(payload['context'],'Slide merge context: p.5 chart was never built.')
+        self.assertEqual(payload['deliverables']['chart.png']['binary_bytes'],12)
+
+    def test_subjective_judge_grades_deliverable_with_empty_reply_and_rejects_truly_empty_evidence(self):
+        out=self.root/'trial_output_empty_reply'
+        out.mkdir()
+        self.assertFalse(regression.grade(lambda p,s:'{}',subjective(),'',out)['passed'])
+        (out/'slide_final.json').write_text('{"title": "Clean plain-language title"}',encoding='utf-8')
+        def judge(prompt,schema):
+            payload=json.loads(prompt)
+            ok='Clean plain-language title' in (payload.get('deliverables') or {}).get('slide_final.json','')
+            return json.dumps(dict(verdicts=dict(A=dict(reason='ok',met=ok),B=dict(reason='ok',met=ok))))
+        result=regression.grade(judge,subjective(),'',out)
+        self.assertTrue(result['passed'],result)
+
 
 if __name__=='__main__':
     unittest.main()

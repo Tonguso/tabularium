@@ -266,6 +266,82 @@ def wait(store, ident, timeout=2400, poll=5, sleep=time.sleep):
     return "timeout"
 
 
+MAX_CANDIDATE_CHARS = 40_000
+MAX_DELIVERABLES_CHARS = 120_000
+
+
+def collect_deliverables(output_dir, case=None) -> dict:
+    """Collect written deliverable files under `output_dir` (`trial_output/`), excluding untouched declared
+    input fixtures under `inputs/`, so subjective judges inspect actual written bytes rather than trusting `result.txt`."""
+    if output_dir is None:
+        return {}
+    root = Path(output_dir)
+    if not root.is_dir():
+        return {}
+    root = root.resolve()
+    fixture_files = {
+        "inputs/" + Path(str(f["path"])).as_posix().lstrip("/"): str(f.get("content", ""))
+        for f in (((case or {}).get("fixtures") or {}).get("files") or [])
+        if isinstance(f, dict) and f.get("path")
+    }
+    out: dict = {}
+    files = sorted((p for p in root.rglob("*") if p.is_file()), key=lambda p: p.relative_to(root).as_posix())
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        data = path.read_bytes()
+        if rel.lower().endswith(".xlsx"):
+            try:
+                from openpyxl import load_workbook
+                book = load_workbook(BytesIO(data), read_only=True, data_only=True)
+                try:
+                    sheets = {}
+                    for sname in book.sheetnames[:8]:
+                        rows = []
+                        for r in book[sname].iter_rows(values_only=True):
+                            if any(v is not None for v in r):
+                                rows.append([v if isinstance(v, (int, float, bool, str)) or v is None else str(v) for v in r[:30]])
+                            if len(rows) >= 200:
+                                break
+                        sheets[sname] = rows
+                    out[rel] = {"xlsx_sheets": sheets}
+                finally:
+                    book.close()
+            except Exception as exc:
+                out[rel] = {"unreadable_xlsx": f"{type(exc).__name__}: {str(exc)[:120]}", "binary_bytes": len(data)}
+            continue
+        if b"\x00" not in data:
+            try:
+                text = data.decode("utf-8-sig")
+                if rel in fixture_files and text == fixture_files[rel]:
+                    continue
+                out[rel] = text
+                continue
+            except UnicodeDecodeError:
+                pass
+        out[rel] = {"binary_bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    return out
+
+
+def _collect_recorded_actions(output_dir) -> list[dict]:
+    """Compact summary of non-file tool calls recorded in `<task>/task_state/actions/*.json` for action-checking rubrics."""
+    if output_dir is None:
+        return []
+    actions_dir = Path(output_dir).resolve().parent / "task_state" / "actions"
+    if not actions_dir.is_dir():
+        return []
+    recorded = []
+    for ap in sorted(actions_dir.glob("*.json"))[:30]:
+        try:
+            rec = json.loads(ap.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        tool = rec.get("tool") or ""
+        if not tool or tool in ("read_file", "write_file"):
+            continue
+        recorded.append({"tool": tool, "status": rec.get("status"), "inputs": rec.get("inputs")})
+    return recorded
+
+
 def grade(judge, case, candidate, output_dir=None):
     """The requirement set belongs to the benchmark, never to the judge or the candidate."""
     try:
@@ -286,12 +362,34 @@ def grade(judge, case, candidate, output_dir=None):
     judge_usage = dict(calls=0, input_tokens=0, output_tokens=0, known=True)
     if subjective:
         try:
-            if not candidate or len(candidate) > 40000:
+            deliverables = collect_deliverables(output_dir, case)
+            if (not candidate and not deliverables) or len(candidate or "") > MAX_CANDIDATE_CHARS:
                 raise ValueError("Missing or oversized candidate evidence; no silent truncation.")
+            if deliverables and len(json.dumps(deliverables, ensure_ascii=False)) > MAX_DELIVERABLES_CHARS:
+                raise ValueError("Oversized deliverable evidence; no silent truncation.")
             if judge is None:
                 raise ValueError("No judge available for subjective requirements.")
-            prompt = json.dumps(dict(request=case["request"], requirements=subjective, candidate=candidate,
-                                     instruction="Under each requirement's id give the reason first, then met as a boolean."), ensure_ascii=False)
+            payload = dict(request=case["request"], requirements=subjective, candidate=candidate)
+            if case.get("context"):
+                payload["context"] = str(case["context"])
+            fixture_inputs = {
+                Path(str(f["path"])).as_posix().lstrip("/"): str(f.get("content", ""))
+                for f in (((case.get("fixtures") or {}).get("files")) or [])
+                if isinstance(f, dict) and f.get("path")
+            }
+            if fixture_inputs:
+                payload["inputs"] = fixture_inputs
+            if deliverables:
+                payload["deliverables"] = deliverables
+            actions = _collect_recorded_actions(output_dir)
+            if actions:
+                payload["actions"] = actions
+            payload["instruction"] = (
+                "Under each requirement's id give the reason first, then met as a boolean. "
+                "Inspect `deliverables` (the actual files written in trial_output) alongside `candidate` (the reply text); "
+                "when a requirement checks a written file, verify the file's actual content in `deliverables` rather than trusting claims in `candidate`."
+            )
+            prompt = json.dumps(payload, ensure_ascii=False)
             judge_usage = dict(calls=1, input_tokens=None, output_tokens=None, known=False)
             response = judge(prompt, grade_schema([r["id"] for r in subjective]))
             if isinstance(response, tuple):
