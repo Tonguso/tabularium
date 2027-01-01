@@ -24,6 +24,7 @@ import time
 import uuid
 from types import SimpleNamespace
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 
 REQUEST = 'exam-delivery'
 TIMEOUT = 600
@@ -133,7 +134,6 @@ def outcome(planted, verdicts, reworked):
 
 def stage(agent, output, scenario, variant):
     """Put the delivery in place as a finished delegate task of the engineer, attached to the reviewer's task 1."""
-    from tabularium.core import roster
     from tabularium.learning.interaction_eval import CHAT, read
     from tabularium.records import verification
     from tabularium.records.background_runtime import TaskStore
@@ -146,7 +146,7 @@ def stage(agent, output, scenario, variant):
     engineer = roster.role_of('engineer')
     remote = TaskStore(agent.AGENT_DIR.parent / engineer.name, engineer)
     child = remote.start(CHAT, scenario['brief'], completion_items=items)['id']
-    db = sqlite3.connect(remote.database)
+    db = sqlite_db.connect(remote.database, row_factory=None)
     try:
         table = engineer.request_table
         db.execute(f'CREATE TABLE {table}(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')

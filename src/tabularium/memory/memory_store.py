@@ -247,31 +247,3 @@ def record_fact(path, recall, chat, content, kind, source, quote, valid_from="",
         atomic_text(path, text[:begin] + "\n" + block + "\n" + text[begin:])
     return "Recorded fact " + ident + " in memory.md. Source checked; truth not automatically verified."
 
-
-def delete_section(path, heading):
-    """Remove one markdown section (heading to the next heading of the same or higher level). Maintenance
-    operation since 2026-10-08: run by the owner or Claude Code through scripts/memory_delete_section.py, not by the
-    model. Backs up first. Returns a one-line report."""
-    path = Path(path)
-    with memory_lock(path):
-        text = path.read_text(encoding="utf-8")
-        lines = text.splitlines(keepends=True)
-        heads = [(i, ln) for i, ln in enumerate(lines) if ln.lstrip().startswith("#")]
-        q = " ".join(heading.strip().lower().lstrip("#").split())
-        matches = [(i, ln) for i, ln in heads if q and q in " ".join(ln.lower().lstrip("#").split())]
-        if not matches:
-            raise ValueError(f"No section matching '{heading}'. Headings: " + "; ".join(ln.strip() for _, ln in heads[:40]))
-        if len(matches) > 1:
-            raise ValueError(f"'{heading}' is ambiguous: " + "; ".join(ln.strip() for _, ln in matches))
-        start, head_line = matches[0]
-        level = len(head_line) - len(head_line.lstrip("#"))
-        end = len(lines)
-        for j, ln in heads:
-            if j > start and len(ln) - len(ln.lstrip("#")) <= level:
-                end = j
-                break
-        removed = "".join(lines[start:end])
-        backup(path, text)
-        atomic_text(path, "".join(lines[:start] + lines[end:]))
-    return f"Deleted section '{head_line.strip()}' ({len(removed.splitlines())} lines); backup saved first."
-

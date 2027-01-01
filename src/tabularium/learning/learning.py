@@ -32,6 +32,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
+from tabularium.records import sqlite_db
 from tabularium.records.project_store import ProjectStore
 from tabularium.core import roster
 
@@ -94,8 +95,7 @@ def propose(root, chat, content, source, task_type='other'):
 
 def _owner_message_row(recall: Path, chat, source_id: int):
     from tabularium.memory.conversation_recall import is_background_source
-    with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
-        db.row_factory = sqlite3.Row
+    with closing(sqlite_db.connect(recall, readonly=True)) as db:
         row = db.execute('SELECT * FROM messages WHERE id=? AND chat=?', (int(source_id), str(chat))).fetchone()
     if not row or row['speaker'] != 'user':
         return None
@@ -152,30 +152,34 @@ FORBIDDEN_CHECK_IMPORTS = frozenset({
 })
 
 
+def resolve_skill_path(root, method_path):
+    """Resolve `method_path`, transparently mapping legacy `<agent>/skills/<rel>` paths to shared `<home>/skills/<rel>`."""
+    from tabularium.learning import layers
+    return layers.resolve_skill_path(root, method_path)
+
+
 def is_check_script(root, method_path):
-    """True when `method_path` is a deterministic Python validator `<root>/skills/<skill>/checks/<name>.py`."""
+    """True when `method_path` is a deterministic Python validator `<skills>/<skill>/checks/<name>.py`."""
     root = Path(root).resolve()
-    p = Path(method_path)
-    p = (p if p.is_absolute() else root / p).resolve()
-    try:
-        rel = p.relative_to(root / 'skills')
-    except ValueError:
-        return False
-    return (len(rel.parts) == 3 and rel.parts[1] == 'checks' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
-            and (root / 'skills' / rel.parts[0] / 'SKILL.md').is_file())
+    p = resolve_skill_path(root, method_path)
+    for skills_dir in (root / 'skills', root.parent / 'skills'):
+        if p.is_relative_to(skills_dir):
+            rel = p.relative_to(skills_dir)
+            return (len(rel.parts) == 3 and rel.parts[1] == 'checks' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
+                    and (skills_dir / rel.parts[0] / 'SKILL.md').is_file())
+    return False
 
 
 def is_helper_script(root, method_path):
-    """True when `method_path` is a reusable Python skill tool `<root>/skills/<skill>/scripts/<name>.py`."""
+    """True when `method_path` is a reusable Python skill tool `<skills>/<skill>/scripts/<name>.py`."""
     root = Path(root).resolve()
-    p = Path(method_path)
-    p = (p if p.is_absolute() else root / p).resolve()
-    try:
-        rel = p.relative_to(root / 'skills')
-    except ValueError:
-        return False
-    return (len(rel.parts) == 3 and rel.parts[1] == 'scripts' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
-            and (root / 'skills' / rel.parts[0] / 'SKILL.md').is_file())
+    p = resolve_skill_path(root, method_path)
+    for skills_dir in (root / 'skills', root.parent / 'skills'):
+        if p.is_relative_to(skills_dir):
+            rel = p.relative_to(skills_dir)
+            return (len(rel.parts) == 3 and rel.parts[1] == 'scripts' and bool(re.fullmatch(r'[a-z0-9_]+\.py', rel.parts[2]))
+                    and (skills_dir / rel.parts[0] / 'SKILL.md').is_file())
+    return False
 
 
 def validate_helper_script(code: str):
@@ -259,7 +263,18 @@ def overlaps(root, method, anchor):
     if len(words) < 4:
         return []
     root = Path(root).resolve()
-    files = [root / 'SKILL.md'] + (sorted((root / 'skills').glob('*/SKILL.md')) if (root / 'skills').exists() else [])
+    by_name = {}
+    try:
+        include_shared = roster.role(root.name).learns
+    except (KeyError, ValueError):
+        include_shared = True
+    if include_shared and (root.parent / 'skills').is_dir():
+        for sf in sorted((root.parent / 'skills').glob('*/SKILL.md')):
+            by_name[sf.parent.name] = sf
+    if (root / 'skills').is_dir():
+        for sf in sorted((root / 'skills').glob('*/SKILL.md')):
+            by_name[sf.parent.name] = sf
+    files = [root / 'SKILL.md', *by_name.values()]
     out = []
     for f in files:
         if not f.is_file() or f.resolve() == Path(method).resolve():
@@ -358,7 +373,7 @@ def has_receipt(root, chat, d):
     if m:
         recall = root / 'task_state/conversation_recall.sqlite3'
         if not recall.exists(): return False
-        with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
+        with closing(sqlite_db.connect(recall, readonly=True, row_factory=None)) as db:
             return bool(db.execute("SELECT 1 FROM messages WHERE id=? AND chat=? AND speaker='user'", (int(m.group(1)), str(chat))).fetchone())
     m = TASK_SOURCE.search(source)
     return bool(m and (root / 'task_state' / 'background' / m.group(1)).is_dir())
@@ -399,7 +414,7 @@ def check_explains(root, chat, key, method, explains, rewrite=True, current_text
         if k != key and d.get('status') not in OPEN:
             raise ValueError(f'{k} is not an open observation.')
         other = (d.get('proposal') or {}).get('method_path')
-        if other and Path(other).resolve() != method:
+        if other and resolve_skill_path(root, other) != method:
             raise ValueError(f'{k} is about {Path(other).name}, not {method.name}.')
         keys.append(k)
     if len(keys) == 1 and not has_receipt(root, chat, read(root, chat, key)):
@@ -410,7 +425,7 @@ def check_explains(root, chat, key, method, explains, rewrite=True, current_text
     method_text = method.read_text(encoding='utf-8', errors='replace') if method.is_file() else ''
     standing = [k for k, d in _lessons(root, chat, ('proposed',))
                 if k != key and k not in keys and (d.get('proposal') or {}).get('current_text')
-                and Path((d.get('proposal') or {}).get('method_path', '')).resolve() == method
+                and resolve_skill_path(root, (d.get('proposal') or {}).get('method_path', '')) == method
                 and (not current_text or _proposals_conflict(method_text, current_text, (d.get('proposal') or {}).get('current_text', '')))]
     if standing and rewrite:
         raise ValueError(f'{method.name} ({method.parent.name}) already has a pending proposal: {", ".join(standing)}. One '
@@ -514,7 +529,7 @@ def propose_fold(root, chat, method_path, current_text, new_text, keys, source='
     for k in keys:
         d = read(root, chat, k)
         a = d.get('applied') or {}
-        if d.get('status') not in ('applied', 'verified') or not a.get('entry') or Path(a.get('method_path', '')).resolve() != method:
+        if d.get('status') not in ('applied', 'verified') or not a.get('entry') or resolve_skill_path(root, a.get('method_path', '')) != method:
             raise ValueError(f'{k} is not a ledger entry of {method.name}.')
         if not any(not c.get('judgement') for c in checks_of(d)):
             raise ValueError(f'{k} has no measured check; it can be retired, not folded.')
@@ -565,13 +580,18 @@ def proposals(root, chat):
             continue   # unverified code specs never sit on the owner's list; only 4/4-gated releases (or withdrawn releases) do
         revision = d.get('revision') or {}
         if revision.get('task'): continue      # failed the trial his go started: with its author for a different wording
-        method = Path(p.get('method_path', ''))
+        method = resolve_skill_path(root, p['method_path']) if p.get('method_path') else Path('')
         skills = Path(root).resolve() / 'skills'
+        shared_skills = Path(root).resolve().parent / 'skills'
         from tabularium.learning import layers as _layers
         if p.get('code_spec'):
             skill = _layers.normalize_rel_path(method, repo_root=Path(root).resolve().parent)
+        elif method.is_relative_to(skills):
+            skill = method.relative_to(skills).as_posix()
+        elif method.is_relative_to(shared_skills):
+            skill = method.relative_to(shared_skills).as_posix()
         else:
-            skill = method.relative_to(skills).as_posix() if method.is_relative_to(skills) else method.name
+            skill = method.name
         if not p.get('code_spec') and d.get('case_requested') and not trial.get('notified'): continue   # his choice: a case first; back with the trial
         c = d.get('cause') or {}
         layer_name = p.get('layer') or _layers.infer_layer(root, method)
@@ -905,13 +925,13 @@ def resolve_receipt(root, chat, task, receipt, method_sha):
     if kind == 'task' and not (tasks / str(ident) / 'result.txt').exists():
         raise ValueError(f'Task {ident} has no result in the records.')
     if kind == 'verification':
-        with closing(sqlite3.connect((tasks / 'jobs.sqlite3').as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+        with closing(sqlite_db.connect(tasks / 'jobs.sqlite3', readonly=True, timeout=5, row_factory=None)) as db:
             judged = db.execute('SELECT 1 FROM events WHERE task=? AND data IS NOT NULL LIMIT 1', (ident,)).fetchone()
         if not judged:
             raise ValueError(f'Task {ident} has no completion record.')
     if kind == 'message':
         recall = root / 'task_state/conversation_recall.sqlite3'
-        with closing(sqlite3.connect(recall.as_uri() + '?mode=ro', uri=True)) as db:
+        with closing(sqlite_db.connect(recall, readonly=True, row_factory=None)) as db:
             row = db.execute("SELECT 1 FROM messages WHERE id=? AND chat=? AND speaker='user'", (ident, str(chat))).fetchone()
         if not row:
             raise ValueError(f'No owner message {ident} in the conversation record.')
@@ -996,7 +1016,7 @@ def retire(root, chat, key, source_id, quote):
 def _lessons(root, chat, statuses):
     path = Path(root) / 'task_state/projects.sqlite3'
     if not path.exists(): return []
-    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
+    with closing(sqlite_db.connect(path, readonly=True, row_factory=None)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone(): return []
         rows = db.execute("SELECT key,data,updated FROM records WHERE chat=? AND kind='lesson' ORDER BY updated DESC", (chat,)).fetchall()
     out = []
@@ -1272,7 +1292,7 @@ def auto_check_settled(root, now=None, grace_seconds=86400):
     proj_db = root / 'task_state' / 'projects.sqlite3'
     if not jobs_db.exists() or not proj_db.exists():
         return []
-    with closing(sqlite3.connect(proj_db.as_uri() + '?mode=ro', uri=True)) as pdb:
+    with closing(sqlite_db.connect(proj_db, readonly=True, row_factory=None)) as pdb:
         if not pdb.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
             return []
         chats = [r[0] for r in pdb.execute("SELECT DISTINCT chat FROM records WHERE kind='lesson'").fetchall()]
@@ -1283,7 +1303,7 @@ def auto_check_settled(root, now=None, grace_seconds=86400):
     correction_times = []
     if inbox_db.exists():
         try:
-            with closing(sqlite3.connect(inbox_db.as_uri() + '?mode=ro', uri=True)) as idb:
+            with closing(sqlite_db.connect(inbox_db, readonly=True, row_factory=None)) as idb:
                 correction_times = [float(r[0]) for r in idb.execute("SELECT created FROM usage_events WHERE kind='correction'").fetchall()]
         except sqlite3.Error:
             correction_times = []
@@ -1293,8 +1313,7 @@ def auto_check_settled(root, now=None, grace_seconds=86400):
         applied_lessons = _lessons(root, chat, ('applied',))
         if not applied_lessons:
             continue
-        with closing(sqlite3.connect(jobs_db.as_uri() + '?mode=ro', uri=True)) as jdb:
-            jdb.row_factory = sqlite3.Row
+        with closing(sqlite_db.connect(jobs_db, readonly=True)) as jdb:
             tasks = jdb.execute(
                 "SELECT id, request, updated FROM tasks WHERE chat=? AND status='finished' AND updated<=? AND request NOT LIKE '[%' ORDER BY id DESC LIMIT 40",
                 (int(chat), now - grace_seconds),
@@ -1322,7 +1341,7 @@ def auto_check_settled(root, now=None, grace_seconds=86400):
 
         for key, d in applied_lessons:
             app = d.get('applied') or {}
-            mpath = Path(app.get('method_path') or '')
+            mpath = resolve_skill_path(root, app['method_path']) if app.get('method_path') else Path('')
             applied_at = float(app.get('at') or 0)
             if not mpath.is_file():
                 continue

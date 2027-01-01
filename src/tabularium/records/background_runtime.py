@@ -430,7 +430,28 @@ class TaskStore:
                     db.execute("INSERT INTO controls(task,text,origin) VALUES (?,?,?)", (int(ident), text, origin))
             else:
                 raise ValueError("Use steer, cancel or resume.")
-        return self.get(ident)
+        task = self.get(ident)
+        if action == "steer":
+            placeholders = ",".join("?" for _ in TERMINAL)
+            with self.db() as db:
+                siblings = db.execute(
+                    "SELECT id, status, request FROM tasks WHERE chat=? AND id!=? "
+                    f"AND status NOT IN ({placeholders}) ORDER BY id", (chat, int(ident), *TERMINAL)
+                ).fetchall()
+            task["open_elsewhere"] = []
+            lines = []
+            for sibling, status, request in siblings:
+                try:
+                    checkpoint = json.loads((self.directory(sibling) / "checkpoint.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError, RecursionError):
+                    checkpoint = {}
+                step = checkpoint.get("next_action") if isinstance(checkpoint, dict) else None
+                step = step[:400] if isinstance(step, str) else ""
+                task["open_elsewhere"].append({"id": sibling, "status": status, "request": request[:200], "next_action": step})
+                lines.append(f"Task {sibling} ({status}): " + " ".join(step.splitlines()))
+            if lines:
+                task["summary"] = "; ".join(lines) + " Reconcile: carry, close or explicitly drop each pending step that touches the same deliverable before the steered worker acts."
+        return task
 
 
     def pending_controls(self, ident):
@@ -1055,7 +1076,7 @@ class TaskStore:
         database = folder / "task_state" / "background" / "jobs.sqlite3"
         if not database.is_file():
             return None
-        db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=30)
+        db = sqlite_db.connect(database, readonly=True, timeout=30, row_factory=None)
         try:
             table = delegate_role.request_table
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
@@ -1396,16 +1417,13 @@ class TaskStore:
 
     def route_line(self, ident):
         """'[Route] provider/billing N turns; ...' from the task's usage events, so the reader sees which model did the work."""
-        path = self.directory(ident) / "task_state" / "inbox.sqlite3"
-        if not path.exists():
+        from collections import Counter
+        from tabularium.records.task_cost import query_task_usage
+        rows = query_task_usage(self.directory(ident), ("provider", "billing"), kinds=("response",), order_by="")
+        if not rows:
             return ""
-        try:
-            with closing(sqlite3.connect(path)) as db:
-                rows = db.execute("SELECT provider, billing, count(*) FROM usage_events WHERE kind='response' "
-                                  "GROUP BY provider, billing ORDER BY 3 DESC").fetchall()
-        except sqlite3.Error:
-            return ""
-        return "[Route] " + "; ".join(f"{p}/{b} {n} turns" for p, b, n in rows) if rows else ""
+        counts = Counter((p, b) for p, b in rows)
+        return "[Route] " + "; ".join(f"{p}/{b} {n} turns" for (p, b), n in counts.most_common())
 
     def lessons(self, chat, task_type="", skills=(), limit=6, query=""):
         """Open lessons as labelled hints: applied ones to check on this task, proposals awaiting the owner, candidates
@@ -1975,7 +1993,7 @@ def worker(ident, agent_dir, role, attempt=None):
             if task.get("attempt") is not None or task["status"] != "starting":
                 return
             attempt = uuid.uuid4().hex
-            db = sqlite3.connect(store.database, timeout=30)
+            db = sqlite_db.connect(store.database, timeout=30, row_factory=None)
             try:
                 changed = db.execute("UPDATE tasks SET attempt=? WHERE id=? AND attempt IS NULL AND status='starting'",
                                      (attempt, ident)).rowcount

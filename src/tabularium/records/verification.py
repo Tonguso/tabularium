@@ -10,6 +10,7 @@ import time
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.core.outcome import Failed, Refused
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 from tabularium.records.worker_lease import WorkerLease
 
 SPEC = {"type": "object", "properties": {
@@ -114,7 +115,7 @@ def delegate(store, task, request):
     database = folder / "task_state/background/jobs.sqlite3"
     if not database.exists():
         return None                       # historical unmapped contracts remain readable, never acceptable
-    db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=30)
+    db = sqlite_db.connect(database, readonly=True, timeout=30, row_factory=None)
     try:
         table = delegate_role.request_table
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
@@ -132,7 +133,6 @@ def delegate(store, task, request):
 
 def delivery(store, task, request):
     """Identity of the returned result and agreement, not the request's historical read flag."""
-    import sqlite3
     resolved = delegate(store, task, request)
     if not resolved:
         raise ValueError("No mapped delegate task; inspect the legacy result before submitting current work.")
@@ -140,7 +140,7 @@ def delivery(store, task, request):
     state = remote.get(child)
     if state['status'] not in ('finished', 'needs_attention'):
         raise ValueError("The delegate has not returned a delivery for review.")
-    db = sqlite3.connect(remote.database, timeout=30)
+    db = sqlite_db.connect(remote.database, timeout=30, row_factory=None)
     try:
         controls = db.execute("SELECT id,text,applied FROM controls WHERE task=? ORDER BY id", (child,)).fetchall()
         if any(not row[2] for row in controls) or db.execute("SELECT 1 FROM decisions WHERE task=? AND state='pending'", (child,)).fetchone():

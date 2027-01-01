@@ -146,19 +146,6 @@ class SemanticVectorStore:
                 rows,
             )
 
-    def unindexed(self, namespace: str, candidates: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        if not candidates:
-            return []
-        from tabularium.records import sqlite_db
-        with closing(sqlite_db.connect(self.path, readonly=True, timeout=30, row_factory=None)) as db:
-            existing = dict(db.execute("SELECT item_id, sha256 FROM embeddings WHERE namespace=?", (namespace,)).fetchall())
-        missing = []
-        for item_id, text in candidates:
-            sha = hashlib.sha256((text or "").encode("utf-8")).hexdigest()
-            if existing.get(str(item_id)) != sha:
-                missing.append((str(item_id), text))
-        return missing
-
     def search_vectors(self, namespace: str, query_vec: list[float] | np.ndarray, valid_ids: set[str] | None = None, limit: int = 10) -> list[tuple[str, float]]:
         q = self._norm_vec(query_vec)
         dim = int(q.shape[0])

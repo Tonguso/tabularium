@@ -206,11 +206,24 @@ def write_protected_report(
     return report
 
 
+def resolve_skill_path(agent_root: Path | str, method_path: Path | str) -> Path:
+    """Resolve `method_path`, transparently mapping a legacy `<agent>/skills/<rel>` path to shared `<home>/skills/<rel>`
+    when the skill has been consolidated into `<home>/skills/`."""
+    agent_root = Path(agent_root).resolve()
+    p = Path(method_path)
+    resolved = (p if p.is_absolute() else agent_root / p).resolve()
+    if not resolved.exists() and resolved.is_relative_to(agent_root / "skills"):
+        rel = resolved.relative_to(agent_root / "skills")
+        shared = (agent_root.parent / "skills" / rel).resolve()
+        if shared.exists() or shared.parent.is_dir():
+            return shared
+    return resolved
+
+
 def infer_layer(root: Path | str, method_path: Path | str) -> str:
     """Best-effort layer name for an existing stored proposal path without raising."""
     agent_root = Path(root).resolve()
-    p = Path(method_path)
-    method = (p if p.is_absolute() else agent_root / p).resolve()
+    method = resolve_skill_path(agent_root, method_path)
     if method.name.lower() in EXCLUDED_FILENAMES:
         return "excluded"
     if method == agent_root / "SKILL.md":
@@ -218,7 +231,7 @@ def infer_layer(root: Path | str, method_path: Path | str) -> str:
     work_deleg = agent_root / "skills" / "work-delegation"
     if method.is_relative_to(work_deleg):
         return "delegation_contract"
-    if method.is_relative_to(agent_root / "skills"):
+    if method.is_relative_to(agent_root / "skills") or method.is_relative_to(agent_root.parent / "skills"):
         return "skill"
     if is_protected_path(method):
         return "protected"
@@ -249,11 +262,11 @@ def target(
     raw = Path(method_path)
     repo_base = Path(repo_root).resolve() if repo_root is not None else _default_repo_root()
     if raw.is_absolute():
-        method = raw.resolve()
+        method = resolve_skill_path(agent_root, raw)
     elif str(method_path).replace("\\", "/").startswith(("src/tabularium/", "tests/")):
         method = (repo_base / raw).resolve()
     else:
-        method = (agent_root / raw).resolve()
+        method = resolve_skill_path(agent_root, raw)
 
     if method.name.lower() in EXCLUDED_FILENAMES:
         raise ExcludedTargetError(f"{method.name} is excluded from lesson edits.")
@@ -275,15 +288,15 @@ def target(
                 )
         return Layer("identity_ledger", "text", method)
 
-    skills_dir = agent_root / "skills"
-    if method.is_relative_to(skills_dir):
-        work_deleg = skills_dir / "work-delegation"
-        layer_name = "delegation_contract" if method.is_relative_to(work_deleg) else "skill"
-        if allow_new_check and method.suffix.lower() == ".py":
+    for skills_dir in (agent_root / "skills", agent_root.parent / "skills"):
+        if method.is_relative_to(skills_dir):
+            work_deleg = skills_dir / "work-delegation"
+            layer_name = "delegation_contract" if method.is_relative_to(work_deleg) else "skill"
+            if allow_new_check and method.suffix.lower() == ".py":
+                return Layer(layer_name, "text", method)
+            if not method.is_file():
+                raise ValueError(f"method_path {method} must be an existing file under this agent's skills folder.")
             return Layer(layer_name, "text", method)
-        if not method.is_file():
-            raise ValueError(f"method_path {method} must be an existing file under this agent's skills folder.")
-        return Layer(layer_name, "text", method)
 
     rel = normalize_rel_path(method, repo_root=repo_base)
     if rel.startswith("src/tabularium/") and method.is_file():

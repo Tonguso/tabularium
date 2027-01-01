@@ -38,8 +38,14 @@ def tool_env() -> dict:
     every agent's bot token, mail key and model key, so one `Get-ChildItem env:` put them in a transcript and any
     program a command started could read them. The runtime's own children (workers, the dashboard) keep them."""
     from tabularium import config
-    settings = {key.upper() for key in config.settings_keys(home())}
+    root = home()
+    settings = {key.upper() for key in config.settings_keys(root)}
     env = {key: value for key, value in os.environ.items() if key.upper() not in settings}
+    shared_scripts = root / "scripts"
+    if shared_scripts.is_dir():
+        s_str = str(shared_scripts)
+        cur_py = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p and p != s_str]
+        env["PYTHONPATH"] = os.pathsep.join([s_str, *cur_py])
     _prepend_interpreter_path(env)
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("PYTHONUTF8", "1")

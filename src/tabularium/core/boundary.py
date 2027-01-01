@@ -50,8 +50,15 @@ def refusal(agent, value, write=False):
                 return None
             return Refused(f"Outside this task worktree's allowed_paths: {p}.")
     if not write and getattr(getattr(agent.config, "role", None), "learns", False):
-        if p.is_relative_to(home / "src" / "tabularium") or p.is_relative_to(home / "tests"):
+        if (
+            p.is_relative_to(home / "src" / "tabularium")
+            or p.is_relative_to(home / "tests")
+            or p.is_relative_to(home / "skills")
+            or p.is_relative_to(home / "scripts")
+        ):
             return None
+    if write and p.is_relative_to(home / "skills"):
+        return Refused(f"Memory changes go through the memory tool; a skill changes only on {roster.owner()}'s approval of a lesson.")
     roots = [Path(r).resolve() for r in getattr(agent.config, "work_roots", ())]
     if any(p == r or p.is_relative_to(r) for r in roots) and not (p == home or p.is_relative_to(home)):
         return None

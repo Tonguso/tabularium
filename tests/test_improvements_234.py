@@ -22,7 +22,7 @@ from unittest.mock import patch
 from agent_harness import make_agent, put
 from test_delegation_agreement import bind_delegate
 from tabularium.core import roster
-from tabularium.delegation import delegation_contract, work_client
+from tabularium.delegation import delegation_contract, specialist_client
 from tabularium.learning import learning, lesson_cases, specialist_review
 from tabularium.memory.conversation_recall import ConversationRecall
 from tabularium.records import action_evidence, verification
@@ -328,7 +328,7 @@ class GitWorktreeIsolationAndMerge(unittest.TestCase):
             coordinator_dir = home / "coordinator"
             vit_dir.mkdir(parents=True); coordinator_dir.mkdir(parents=True)
 
-            with patch.object(work_client, "ROOT", vit_dir), patch("tabularium.paths.home", return_value=home):
+            with patch("tabularium.paths.home", return_value=home):
                 req = {
                     "request_id": "vit-wt-1", "title": "Update VALUE", "question": "Set VALUE = 2",
                     "scope": "Set VALUE = 2 in calc.py", "allowed_paths": [str(repo)],
@@ -338,7 +338,7 @@ class GitWorktreeIsolationAndMerge(unittest.TestCase):
                                           "verification": {"kind": "contains", "paths": [str(repo / "calc.py")], "text": "VALUE = 2"}}],
                     "budget_effective_tokens": 1000,
                 }
-                res = work_client.call("submit", request=req)
+                res = specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "submit", request=req, agent_name="engineer", root_override=vit_dir)
                 tid = res["task_id"]
                 vit_store = TaskStore(vit_dir, roster.role("engineer"))
                 wt_info = worktree.ensure_task_worktree(vit_store, tid)
@@ -355,11 +355,11 @@ class GitWorktreeIsolationAndMerge(unittest.TestCase):
 
                 # Second task cancelled -> its worktree is discarded cleanly without touching repo.
                 req2 = dict(req, request_id="vit-wt-cancel", title="Bad edit")
-                res2 = work_client.call("submit", request=req2)
+                res2 = specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "submit", request=req2, agent_name="engineer", root_override=vit_dir)
                 tid2 = res2["task_id"]
                 wt2 = worktree.ensure_task_worktree(vit_store, tid2)
                 (Path(wt2["worktree"]) / "calc.py").write_text("VALUE = 999\n", encoding="utf-8")
-                work_client.call("cancel", request_id="vit-wt-cancel")
+                specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "cancel", request_id="vit-wt-cancel", agent_name="engineer", root_override=vit_dir)
                 self.assertFalse(Path(wt2["worktree"]).exists())
                 self.assertEqual((repo / "calc.py").read_text(encoding="utf-8"), "VALUE = 1\n")
 

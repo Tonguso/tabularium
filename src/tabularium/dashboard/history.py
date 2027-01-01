@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import json, sqlite3, re
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 ROOT=_home()
 STAMP=re.compile(r'^\[(\d{4}-\d{2}-\d{2})\s+(?:[A-Za-z]+\s+)?(\d{2}:\d{2})(?::\d{2})?[^\]]*\]\s*')
 def internal():
@@ -32,7 +33,7 @@ def history(agent,chat,date_from='',date_to='',search=''):
     folder=ROOT/agent;rows=[];main=folder/f'conversation_{chat}.json'
     archive=folder/'task_state/conversation_recall.sqlite3'
     if archive.exists():
-        db=sqlite3.connect('file:'+archive.as_posix()+'?mode=ro',uri=True,timeout=3);db.row_factory=sqlite3.Row
+        db=sqlite_db.connect(archive, readonly=True, timeout=3)
         try:
             for r in db.execute('SELECT id,speaker,said_at,date_kind,text,source FROM messages WHERE chat=? ORDER BY id',(str(chat),)):
                 # Background model transcripts and memory seeds are not personal chat history.

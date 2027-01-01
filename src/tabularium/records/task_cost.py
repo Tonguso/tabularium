@@ -12,11 +12,56 @@ import json
 import sqlite3
 from pathlib import Path
 from tabularium.models.usage import aggregate, input_total, decode
+from tabularium.records import sqlite_db
 
 EFFECTIVE_WEIGHTS = {'input_uncached': 1.0, 'cache_write': 1.25, 'cache_read': 0.1, 'output': 5.0}
 TASK_TYPES = ('basket_build', 'basket_verification', 'research', 'engineering', 'probe', 'other')
 PAUSE_MULTIPLE = 2.0
 OVER_ESTIMATE_MULTIPLE = 2.0   # past this x the agent's own estimate the line asks for a value-for-cost decision
+
+
+def query_task_usage(directory, fields, *, kinds=(), order_by="created,id") -> list[tuple]:
+    """Read a task's (or standalone inbox's) `usage_events` rows from the agent's single `task_state/inbox.sqlite3`
+    (`WHERE task = <tid>`), falling back to a legacy or synthetic `<directory>/task_state/inbox.sqlite3` when present."""
+    directory = Path(directory)
+    candidates = []
+    if directory.name.isdecimal() and directory.parent.name == "background":
+        candidates.append((directory.parents[1] / "inbox.sqlite3", int(directory.name)))
+    candidates.append((directory / "task_state" / "inbox.sqlite3", 0 if not (directory.name.isdecimal() and directory.parent.name == "background") else None))
+    for db_path, wanted_task in candidates:
+        if not db_path.is_file():
+            continue
+        con = sqlite_db.connect(db_path, readonly=True, timeout=5, row_factory=None)
+        try:
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='usage_events'").fetchone():
+                continue
+            cols = {r[1] for r in con.execute("PRAGMA table_info(usage_events)")}
+            select_exprs = [f if f in cols else "''" for f in fields]
+            where = []
+            args = []
+            if kinds:
+                where.append(f"kind IN ({','.join('?' for _ in kinds)})")
+                args.extend(kinds)
+            if wanted_task is not None and wanted_task > 0:
+                if "task" not in cols:
+                    continue
+                where.append("task=?")
+                args.append(wanted_task)
+            elif wanted_task == 0 and "task" in cols:
+                where.append("coalesce(task,0)=0")
+            sql = f"SELECT {','.join(select_exprs)} FROM usage_events"
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            if order_by:
+                order_cols = [c for c in order_by.split(",") if c.strip() in cols]
+                if order_cols:
+                    sql += " ORDER BY " + ",".join(order_cols)
+            rows = con.execute(sql, args).fetchall()
+            if rows or wanted_task == 0:
+                return rows
+        finally:
+            con.close()
+    return []
 
 
 def effective_tokens(metrics):
@@ -42,7 +87,7 @@ def contract(directory):
     value = _read(directory / 'context.json').get('contract') or {}
     path = directory.parent / 'jobs.sqlite3'
     if path.exists() and directory.name.isdecimal():
-        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
+        db = sqlite_db.connect(path, readonly=True, timeout=5, row_factory=None)
         try:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='requirements'").fetchone():
                 row = db.execute("SELECT items FROM requirements WHERE task=? AND request=''", (int(directory.name),)).fetchone()
@@ -86,15 +131,7 @@ def reset_estimate(directory):
 
 def spend(directory):
     """Reported counters and heuristic score; unfinished tools are not additional model calls."""
-    path = Path(directory) / 'task_state' / 'inbox.sqlite3'
-    rows = []
-    if path.exists():
-        con = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
-        try:
-            role = "role" if "role" in {r[1] for r in con.execute("PRAGMA table_info(usage_events)")} else "''"
-            rows = con.execute(f"SELECT kind, metrics, {role} FROM usage_events WHERE kind IN ('response','tool_started') ORDER BY created,id").fetchall()
-        finally:
-            con.close()
+    rows = query_task_usage(directory, ("kind", "metrics", "role"), kinds=("response", "tool_started"))
     records, pending = [], 0
     for kind, raw, role in rows:
         if kind == 'tool_started':
@@ -118,14 +155,8 @@ def family(label):
 
 def providers(directory):
     """The model providers that answered in a task, from its usage records."""
-    path = Path(directory) / 'task_state' / 'inbox.sqlite3'
-    if not path.exists():
-        return []
-    con = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=5)
-    try:
-        return sorted({family(row[0]) for row in con.execute("SELECT DISTINCT provider FROM usage_events WHERE kind='response'") if row[0]})
-    finally:
-        con.close()
+    rows = query_task_usage(directory, ("provider",), kinds=("response",), order_by="")
+    return sorted({family(row[0]) for row in rows if row[0]})
 
 
 def status(directory):

@@ -15,7 +15,7 @@ from unittest.mock import patch
 from tests.agent_harness import make_agent
 from tabularium.core import boundary, execution_host, policy, reply_envelope, roster
 from tabularium.core.reply_envelope import Reply
-from tabularium.delegation import work_client
+from tabularium.delegation import specialist_client
 from tabularium.learning import correction_eval, regression
 from tabularium.memory import (
     conversation_recall,
@@ -38,41 +38,40 @@ class FirstPrinciplesFixes(unittest.TestCase):
             eng_dir.mkdir()
             proj = home / "proj"
             proj.mkdir()
-            with patch.object(work_client, "ROOT", eng_dir), patch.object(work_client, "OWNER_CHAT_ID", 1):
-                res = work_client.call("submit", request={
-                    "request_id": "req-long-job",
-                    "title": "Overnight pairs run",
-                    "question": "Compute 15 pairs",
-                    "scope": "pairs",
-                    "allowed_paths": [str(proj)],
-                    "privacy_constraints": "local",
-                    "acceptance_criteria": "saved",
-                    "output_requirements": "json",
-                    "deadline_unix": time.time() - 999999,   # even a past wall-clock timestamp never cancels healthy work
-                    "completion_items": [{"item": "Compute pairs", "check": "Check json", "critical": True}],
-                })
-                self.assertEqual(res["status"], "queued")
-                st = work_client.call("status", request_id="req-long-job")
-                self.assertEqual(st["status"], "queued")
+            res = specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "submit", request={
+                "request_id": "req-long-job",
+                "title": "Overnight pairs run",
+                "question": "Compute 15 pairs",
+                "scope": "pairs",
+                "allowed_paths": [str(proj)],
+                "privacy_constraints": "local",
+                "acceptance_criteria": "saved",
+                "output_requirements": "json",
+                "deadline_unix": time.time() - 999999,   # even a past wall-clock timestamp never cancels healthy work
+                "completion_items": [{"item": "Compute pairs", "check": "Check json", "critical": True}],
+            }, root_override=eng_dir, owner_chat_id=1)
+            self.assertEqual(res["status"], "queued")
+            st = specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "status", request_id="req-long-job", root_override=eng_dir, owner_chat_id=1)
+            self.assertEqual(st["status"], "queued")
 
-                store = rt.TaskStore(eng_dir, roster.role_of("engineer"))
-                tid = st["task_id"]
-                # Runtime wakeup control must NOT become a scope instruction or uncovered requirement
-                store.control(1, tid, "steer", "Watched local process(es) 12345 have exited.", origin="runtime")
-                pending = store.pending_controls(tid)
-                self.assertEqual(pending[-1]["origin"], "runtime")
-                store.acknowledge([c["id"] for c in pending])
-                self.assertEqual(store.scope_updates(tid), [])
-                items = verification.saved_items(store, tid)
-                self.assertEqual(verification.uncovered_sources(store, tid, items), [])
+            store = rt.TaskStore(eng_dir, roster.role_of("engineer"))
+            tid = st["task_id"]
+            # Runtime wakeup control must NOT become a scope instruction or uncovered requirement
+            store.control(1, tid, "steer", "Watched local process(es) 12345 have exited.", origin="runtime")
+            pending = store.pending_controls(tid)
+            self.assertEqual(pending[-1]["origin"], "runtime")
+            store.acknowledge([c["id"] for c in pending])
+            self.assertEqual(store.scope_updates(tid), [])
+            items = verification.saved_items(store, tid)
+            self.assertEqual(verification.uncovered_sources(store, tid, items), [])
 
-                # Coordinator steer DOES enter scope_updates and uncovered_sources
-                work_client.call("steer", request={"note": "Also compute expanding window"}, request_id="req-long-job")
-                coord_pending = store.pending_controls(tid)
-                self.assertEqual(coord_pending[-1]["origin"], "coordinator")
-                store.acknowledge([c["id"] for c in coord_pending])
-                self.assertEqual(len(store.scope_updates(tid)), 1)
-                self.assertEqual(len(verification.uncovered_sources(store, tid, items)), 1)
+            # Coordinator steer DOES enter scope_updates and uncovered_sources
+            specialist_client.run_call(specialist_client.ENGINEERING_SPEC, "steer", request={"note": "Also compute expanding window"}, request_id="req-long-job", root_override=eng_dir, owner_chat_id=1)
+            coord_pending = store.pending_controls(tid)
+            self.assertEqual(coord_pending[-1]["origin"], "coordinator")
+            store.acknowledge([c["id"] for c in coord_pending])
+            self.assertEqual(len(store.scope_updates(tid)), 1)
+            self.assertEqual(len(verification.uncovered_sources(store, tid, items)), 1)
 
     def test_sqlite_wal_and_immediate_tx_prevent_concurrent_writer_lock_errors(self):
         with tempfile.TemporaryDirectory() as tmp:

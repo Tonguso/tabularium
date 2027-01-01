@@ -9,6 +9,7 @@ import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from tabularium.records import sqlite_db
 
 
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
@@ -116,8 +117,7 @@ def decode(payload):
 def read_rows(path, query, args=()):
     if not path.exists():
         return []
-    db = sqlite3.connect(f'file:{path.as_posix()}?mode=ro', uri=True, timeout=3)
-    db.row_factory = sqlite3.Row
+    db = sqlite_db.connect(path, readonly=True, timeout=3)
     try:
         return [dict(row) for row in db.execute(query, args)]
     finally:

@@ -196,26 +196,29 @@ class DelegationAgreement(unittest.TestCase):
         self.assertEqual(verification.status(self.store,self.task,'request',1),'unverified')
 
     def test_real_clients_share_answers_rescope_and_rework_for_both_delegates(self):
-        for short, name, filename in [('vit','engineer','work_client.py'),('cal','librarian','research_client.py')]:
-            spec = importlib.util.spec_from_file_location('synthetic_client_'+short, Path(__file__).resolve().parents[1]/'src'/'tabularium'/'delegation'/filename)
-            client = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(client)
-            client.ROOT = self.root.parent/name
-            client.OWNER_CHAT_ID = 1
-            request_id = 'roundtrip-'+short
-            def runner(argv):
+        from tabularium.delegation import specialist_client
+        for short, name, spec_obj in [
+            ('vit', 'engineer', specialist_client.ENGINEERING_SPEC),
+            ('cal', 'librarian', specialist_client.RESEARCH_SPEC),
+        ]:
+            target_root = self.root.parent / name
+            request_id = 'roundtrip-' + short
+            def runner(argv, _spec=spec_obj, _root=target_root, _name=name):
                 request = json.loads(Path(argv[-1]).read_text()) if '--request-file' in argv else None
-                response = client.call(argv[4], request=request, request_id=None if request else argv[-1])   # argv: python -m module agent action ...
-                return SimpleNamespace(returncode=0,stdout=json.dumps(response),stderr='')
+                response = specialist_client.run_call(
+                    _spec, argv[4], request=request, request_id=None if request else argv[-1],
+                    agent_name=_name, root_override=_root, owner_chat_id=1,
+                )
+                return SimpleNamespace(returncode=0, stdout=json.dumps(response), stderr='')
             from tabularium.delegation import delegation_contract
-            patcher = patch.object(delegation_contract,'CARDS',self.root/'cards')
+            patcher = patch.object(delegation_contract, 'CARDS', self.root / 'cards')
             patcher.start()
             try:
-                response=json.loads(self.agent.tool_delegate(action='submit',agent=short,chat_id=1,task_id=self.task,
-                    request_id=request_id,brief='Explain the tradeoff from supplied evidence',purpose='Synthetic comparison',
-                    completion_condition='Tradeoff explained',completion_items=self.items,budget_tokens=1000,
-                    allowed_paths=[str(client.ROOT)],_runner=runner))
-                remote=TaskStore(client.ROOT,roster.role(name)); child=response['task_id']
+                response = json.loads(self.agent.tool_delegate(action='submit', agent=short, chat_id=1, task_id=self.task,
+                    request_id=request_id, brief='Explain the tradeoff from supplied evidence', purpose='Synthetic comparison',
+                    completion_condition='Tradeoff explained', completion_items=self.items, budget_tokens=1000,
+                    allowed_paths=[str(target_root)], _runner=runner))
+                remote = TaskStore(target_root, roster.role(name)); child = response['task_id']
                 remote.ask(1,child,'Include uncertainty?')
                 self.agent.tool_delegate(action='answer',agent=short,chat_id=1,task_id=self.task,
                     request_id=request_id,note='Yes, explain uncertainty',_runner=runner)

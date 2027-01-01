@@ -313,7 +313,7 @@ def genuine_source(store, chat, source):
 
 def answer_user(store, chat, decision, answer, source_id, quote, recipients=()):
     path = store.agent_dir / "task_state/conversation_recall.sqlite3"
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    db = sqlite_db.connect(path, readonly=True, row_factory=None)
     try:
         row = db.execute("SELECT speaker,text,source,said_at FROM messages WHERE id=? AND chat=?",
                          (int(source_id), str(chat))).fetchone()
@@ -323,7 +323,7 @@ def answer_user(store, chat, decision, answer, source_id, quote, recipients=()):
         raise ValueError("Exact user quote not found in this chat.")
     if not genuine_source(store, chat, row[2]):
         raise ValueError("The quote must come from the user's conversation, not a worker brief or synthetic context.")
-    ledger = sqlite3.connect(store.database, timeout=30)
+    ledger = sqlite_db.connect(store.database, timeout=30, row_factory=None)
     try:
         decision_row = ledger.execute("SELECT created FROM decisions WHERE id=? AND chat=?", (decision, chat)).fetchone()
     finally:

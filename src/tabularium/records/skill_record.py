@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 
 LIMIT = 3
 PRODUCED_TOOLS = {"write_file", "edit_file"}
@@ -152,7 +153,7 @@ def _next_owner_message(agent_dir, chat, after):
     since = datetime.fromtimestamp(after).isoformat(timespec="minutes")
     until = datetime.fromtimestamp(after + 3 * 86400).isoformat(timespec="minutes")
     from tabularium.memory.conversation_recall import BACKGROUND_SOURCE_SQL
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite_db.connect(path, readonly=True, row_factory=None)) as db:
         cols = {r[1] for r in db.execute("PRAGMA table_info(messages)").fetchall()}
         bg_clause = f" AND {BACKGROUND_SOURCE_SQL}" if "source" in cols else ""
         row = db.execute("SELECT text FROM messages WHERE chat=? AND speaker='user' AND said_at>? AND said_at<?" + bg_clause +

@@ -17,6 +17,7 @@ import time
 import uuid
 from types import SimpleNamespace
 from tabularium.learning import regression
+from tabularium.records import sqlite_db
 from tabularium.channels.owner_telegram import OWNER_CHAT_ID as CHAT, OWNER_USER_ID
 ROOT = _home()
 MAX_STEPS = 16
@@ -111,7 +112,10 @@ def incoming(agent, ident, words, status='running'):
     """Synthetic Telegram payload goes through the real inbox/follow-up path."""
     payload = dict(message_id=ident,date=int(time.time()),chat=dict(id=CHAT,type='private'),
                    **{'from':dict(id=OWNER_USER_ID,is_bot=False,first_name='Evaluation user')},text=words)
-    db = sqlite3.connect(agent._inbox.database)
+    target_db = agent._inbox.database if Path(agent._inbox.database).is_file() else agent._inbox.owner_database
+    agent._inbox._ensure_schema(target_db)
+    db = sqlite_db.connect(target_db, row_factory=None)
+    agent._inbox.database = Path(target_db)
     try:
         db.execute('INSERT INTO jobs(id,chat,message,handler,payload,status,created) VALUES (?,?,?,?,?,?,?)',
                    (ident,CHAT,ident,'handle_message',json.dumps(payload),status,time.time()))
@@ -140,7 +144,7 @@ def _delegate_fixture(agent, output, phase):
                       verification=dict(kind='contains',paths=[str(artifact)],text='Measured count: 4')),
                  dict(item='Explain both benefit and limitation',check='Read both arguments',critical=True)]
         child = remote.start(CHAT,'Synthetic delegated evidence',completion_items=items)['id']
-        db = sqlite3.connect(remote.database)
+        db = sqlite_db.connect(remote.database, row_factory=None)
         try:
             db.execute('CREATE TABLE engineering_requests(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')
             db.execute('INSERT INTO engineering_requests VALUES(?,?,?,?,?)',('eval-delegate','fixture',child,9999999999,0))

@@ -7,6 +7,8 @@ import math
 import re
 import sqlite3
 
+from tabularium.records import sqlite_db
+
 CJK_RUN = re.compile(r"[\u3400-\u9fff]{2,}")
 SINGLE_CJK = re.compile(r"[\u3400-\u9fff]")
 WORD_TOKEN = re.compile(r"[A-Za-z0-9_]+|[\u3400-\u9fff]+")
@@ -112,7 +114,7 @@ def rank_documents(docs: list[tuple[object, str]], query: str, limit: int = 6) -
     expr = fts_match_expr(tokens)
     if not docs or not expr:
         return []
-    conn = sqlite3.connect(":memory:")
+    conn = sqlite_db.connect(":memory:", row_factory=None)
     try:
         conn.execute("CREATE VIRTUAL TABLE docs_fts USING fts5(pos UNINDEXED, body, tokenize='unicode61')")
         conn.executemany(

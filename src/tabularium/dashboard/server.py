@@ -144,36 +144,20 @@ def tail(name):
         return clean(stream.read().decode('utf-8','replace'))
 
 
-_USAGE_DB_CACHE: dict[str, tuple[int, int, float, list, list]] = {}
-
-
 def usage(name):
     midnight=datetime.now(ZoneInfo('UTC')).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
-    base=ROOT/name/'task_state'
-    dbs=[base/'inbox.sqlite3']+list((base/'background').glob('*/task_state/inbox.sqlite3'))
+    db=ROOT/name/'task_state'/'inbox.sqlite3'
     groups={}; recent=[]
-    for db in dbs:
-        try:
-            st = db.stat()
-        except OSError:
-            continue
-        key_str = str(db)
-        cached = _USAGE_DB_CACHE.get(key_str)
-        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and cached[2] == midnight:
-            db_recent, db_events = cached[3], cached[4]
-        else:
-            try:
-                db_recent = query(db,"SELECT provider,model,billing,role,created FROM usage_events WHERE kind='response' ORDER BY created DESC LIMIT 1")
-                db_events = query(db,"SELECT model,billing,role,metrics FROM usage_events WHERE kind='response' AND created>=?",(midnight,))
-            except (sqlite3.Error,ValueError):
-                continue
-            _USAGE_DB_CACHE[key_str] = (st.st_mtime_ns, st.st_size, midnight, db_recent, db_events)
-        recent += db_recent
-        for event in db_events:
-            key=(event['model'],event['billing'],event['role'])
-            row=groups.setdefault(key,dict(model=key[0],billing=key[1],role=key[2],calls=0,records=[]))
-            row['calls']+=1; metrics=decode(event['metrics'], event['role'])
-            row['records'].append(metrics)
+    try:
+        recent = query(db,"SELECT provider,model,billing,role,created FROM usage_events WHERE kind='response' ORDER BY created DESC LIMIT 1")
+        db_events = query(db,"SELECT model,billing,role,metrics FROM usage_events WHERE kind='response' AND created>=?",(midnight,))
+    except (sqlite3.Error,ValueError):
+        db_events = []
+    for event in db_events:
+        key=(event['model'],event['billing'],event['role'])
+        row=groups.setdefault(key,dict(model=key[0],billing=key[1],role=key[2],calls=0,records=[]))
+        row['calls']+=1; metrics=decode(event['metrics'], event['role'])
+        row['records'].append(metrics)
     for row in groups.values():
         totals = aggregate(row.pop('records'))
         sub = totals.get('known_subtotals') or {}
@@ -186,7 +170,7 @@ def usage(name):
 
 def state():
     first=primary()
-    data=snapshot(ROOT/first.name,TASKS or task_store(first.name),OWNER_CHAT_ID) if first else {'updated':time.time(),'agents':{}}
+    data=snapshot(ROOT/first.name,TASKS or task_store(first.name),OWNER_CHAT_ID,include_tasks=False) if first else {'updated':time.time(),'agents':{}}
     data['roster']=roster_view()
     for name in roster.agents():
         folder=ROOT/name/'task_state'

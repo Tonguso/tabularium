@@ -16,7 +16,7 @@ import time
 
 from tabularium.channels.owner_telegram import OWNER_CHAT_ID as DEFAULT_OWNER_CHAT_ID
 from tabularium.core import roster
-from tabularium.paths import home as _home
+from tabularium import paths
 from tabularium.records import lifecycle, task_cost, worktree
 from tabularium.records.background_runtime import TaskStore
 
@@ -106,7 +106,7 @@ def run_call(spec: SpecialistSpec, action: str, request=None, request_id=None, a
     if os.environ.get(me.env_var):
         raise ValueError(me.short + ' workers cannot recursively delegate to themselves.')
     request_id = request_id or (request or {}).get('request_id')
-    root = Path(root_override) if root_override is not None else (_home() / me.name)
+    root = Path(root_override) if root_override is not None else (paths.home() / me.name)
     store = TaskStore(root, me)
     with store.db() as db:
         db.execute(f'CREATE TABLE IF NOT EXISTS {spec.table}(request_id TEXT PRIMARY KEY, digest TEXT, task INTEGER, deadline REAL, created REAL)')
@@ -269,8 +269,28 @@ def run_call(spec: SpecialistSpec, action: str, request=None, request_id=None, a
     return output
 
 
-def run_cli(spec: SpecialistSpec, doc: str, call_fn):
+SPECS = {"engineer": ENGINEERING_SPEC, "librarian": RESEARCH_SPEC}
+
+
+def call(role_entry: str, action: str, request=None, request_id=None, agent_name: str = "",
+         root_override=None, owner_chat_id: int | None = None):
+    spec = SPECS.get(role_entry)
+    if spec is None:
+        role = roster.current().by_handle(role_entry) or roster.find(role_entry)
+        spec = SPECS.get(role.entry) if role else None
+        if role and not agent_name:
+            agent_name = role.name
+    if spec is None:
+        raise ValueError(f"Unsupported specialist role: {role_entry}")
+    return run_call(spec, action, request=request, request_id=request_id, agent_name=agent_name,
+                    root_override=root_override,
+                    owner_chat_id=DEFAULT_OWNER_CHAT_ID if owner_chat_id is None else owner_chat_id)
+
+
+def run_cli(spec: SpecialistSpec | None = None, doc: str = __doc__, call_fn=None):
     parser = argparse.ArgumentParser(description=doc)
+    if spec is None:
+        parser.add_argument('role', help='Specialist role key or handle (engineer / librarian)')
     parser.add_argument('action', choices=['submit', 'status', 'result', 'cancel', 'resume', 'steer', 'answer', 'extend', 'rework', 'rescope'])
     parser.add_argument('--request-file', type=Path)
     parser.add_argument('--request-id')
@@ -278,7 +298,12 @@ def run_cli(spec: SpecialistSpec, doc: str, call_fn):
     args = parser.parse_args()
     try:
         request = json.loads(args.request_file.read_text(encoding='utf-8')) if args.request_file else ({'message': args.message} if args.message else None)
-        print(json.dumps(call_fn(args.action, request, args.request_id), ensure_ascii=False, indent=2))
+        fn = call_fn or (lambda act, req, rid: call(args.role, act, req, rid))
+        print(json.dumps(fn(args.action, request, args.request_id), ensure_ascii=False, indent=2))
     except Exception as exc:
         print(json.dumps({'status': 'failed', 'error': str(exc)}, ensure_ascii=False))
         sys.exit(1)
+
+
+if __name__ == '__main__':
+    run_cli()

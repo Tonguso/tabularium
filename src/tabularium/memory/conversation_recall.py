@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 import re
 import sqlite3
 import time
@@ -127,7 +128,7 @@ class ConversationRecall:
         inbox = self.path.with_name('inbox.sqlite3')
         job = None
         if not archive_only and inbox.exists():
-            with closing(sqlite3.connect(inbox.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+            with closing(sqlite_db.connect(inbox, readonly=True, row_factory=None)) as db:
                 job = db.execute('SELECT id FROM jobs WHERE chat=? AND message=? ORDER BY id DESC LIMIT 1', (chat, ident)).fetchone()
         with closing(self.connect()) as db:
             archive = None if inbox_only else db.execute('SELECT * FROM messages WHERE chat=? AND id=?', (str(chat), ident)).fetchone()
@@ -180,7 +181,7 @@ class ConversationRecall:
                 last_id = int(imported_map.get(inbox_wm_key, 0) or 0)
             except ValueError:
                 last_id = 0
-            with closing(sqlite3.connect(f"file:{inbox.as_posix()}?mode=ro", uri=True)) as db:
+            with closing(sqlite_db.connect(inbox, readonly=True, row_factory=None)) as db:
                 saved = db.execute("SELECT id,payload FROM jobs WHERE chat=? AND id>? ORDER BY id", (int(chat), last_id)).fetchall()
             if saved:
                 rows = []

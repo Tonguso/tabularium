@@ -1,7 +1,7 @@
 """The librarian's local evidence archive. Append-only revisions, immutable retained originals."""
 from tabularium.paths import home as _home
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import datetime as dt
 import hashlib
 import json
@@ -10,6 +10,7 @@ import sqlite3
 import uuid
 
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 
 
 def archive():
@@ -166,7 +167,7 @@ def dispatch(action, payload=None):
             destination = backups / ('knowledge-' + dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:6] + '.sqlite3')
             # Read through a separate connection so an open schema transaction cannot stall backup.
             db.commit()
-            with sqlite3.connect(destination) as target:
+            with closing(sqlite_db.connect(destination, row_factory=None)) as target:
                 db.backup(target)
             return {'database_backup':str(destination), 'originals_directory':str(archive()/'originals'),
                     'limitation':'Same-disk database snapshot only. Immutable originals must also be copied for disaster recovery.'}

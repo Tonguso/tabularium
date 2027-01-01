@@ -52,7 +52,12 @@ def make_agent(agent, root, background=False):
     runtime = load_agent(agent, root)["runtime"]
     runtime.BACKGROUND_TASK_ID = "1" if background else ""
     if not background:                                                # the conversation reads the owner from its own inbox
+        root_p = Path(root)
+        runtime._inbox.worker_task = 0
+        runtime._inbox.database = root_p / "task_state" / "inbox.sqlite3"
         runtime._inbox.owner_database = runtime._inbox.database
+        runtime._inbox.usage_database = runtime._inbox.database
+        runtime._inbox._ensure_schema(runtime._inbox.database)
     return runtime
 
 

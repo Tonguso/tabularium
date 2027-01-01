@@ -57,19 +57,32 @@ def week_bounds(now=None, weeks_back=0):
 def _query(path, sql, args=()):
     if not Path(path).exists():
         return []
-    with closing(sqlite3.connect(path, timeout=15)) as db:
-        db.row_factory = sqlite3.Row
+    from tabularium.records import sqlite_db
+    with closing(sqlite_db.connect(path, readonly=True, timeout=15)) as db:
         try:
             return [dict(r) for r in db.execute(sql, args)]
         except sqlite3.OperationalError:          # a table this store never created
             return []
 
 
+def _fg_clause(path) -> str:
+    if not Path(path).exists():
+        return ""
+    from tabularium.records import sqlite_db
+    with closing(sqlite_db.connect(path, readonly=True, timeout=5)) as db:
+        try:
+            cols = {r[1] for r in db.execute("PRAGMA table_info(usage_events)")}
+        except sqlite3.OperationalError:
+            return ""
+    return " AND coalesce(task,0)=0" if "task" in cols else ""
+
+
 def agent_week(root, name, start, end):
     root = Path(root); state = root / name / "task_state"
+    fg_only = _fg_clause(state / "inbox.sqlite3")
     jobs = _query(state / "inbox.sqlite3", f"SELECT status FROM jobs WHERE {OWNER} AND created>=? AND created<?", (start, end))
-    bounces = _query(state / "inbox.sqlite3", f"SELECT model, count(*) n FROM usage_events WHERE kind='bounce' AND {OF_A_TURN} AND created>=? AND created<? GROUP BY model", (start, end))
-    responses = _query(state / "inbox.sqlite3", f"SELECT count(*) n FROM usage_events WHERE kind='response' AND {OF_A_TURN} AND created>=? AND created<?", (start, end))
+    bounces = _query(state / "inbox.sqlite3", f"SELECT model, count(*) n FROM usage_events WHERE kind='bounce' AND {OF_A_TURN}{fg_only} AND created>=? AND created<? GROUP BY model", (start, end))
+    responses = _query(state / "inbox.sqlite3", f"SELECT count(*) n FROM usage_events WHERE kind='response' AND {OF_A_TURN}{fg_only} AND created>=? AND created<?", (start, end))
     corrections = _query(state / "inbox.sqlite3", "SELECT count(*) n FROM usage_events WHERE kind='correction' AND created>=? AND created<?", (start, end))
     tasks = _query(state / "background" / "jobs.sqlite3", "SELECT status, created, updated FROM tasks WHERE created>=? AND created<?", (start, end))
     finished = [t for t in tasks if t["status"] == "finished"]
@@ -84,7 +97,7 @@ def agent_week(root, name, start, end):
         state / "background" / "jobs.sqlite3", "SELECT d.acceptance FROM delegations d JOIN scorecard s ON s.request_id=d.request_id "
         "WHERE s.accepted>=? AND s.accepted<? GROUP BY d.request_id", (start, end))) if isinstance(a, dict)]
     reviews = [p for p in reviews if p and p.get("worker")]
-    usage = _query(state / "inbox.sqlite3", f"SELECT metrics, role, {OF_A_TURN} AS turn FROM usage_events WHERE kind='response' AND created>=? AND created<?", (start, end))
+    usage = _query(state / "inbox.sqlite3", f"SELECT metrics, role, {OF_A_TURN} AS turn FROM usage_events WHERE kind='response'{fg_only} AND created>=? AND created<?", (start, end))
     cost = lambda turn: sum(effective_tokens(decode(u["metrics"], u["role"] or "")) for u in usage if bool(u["turn"]) == turn)
     done = sum(j["status"] == "done" for j in jobs)
     corrected = corrections[0]["n"] if corrections else 0

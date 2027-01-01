@@ -28,6 +28,7 @@ import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from tabularium.records import sqlite_db
 from tabularium.core import roster
 
 CASES = 20
@@ -87,9 +88,7 @@ JUDGE_SCHEMA = {"type": "object", "properties": {"fault": {"type": "string"}, "v
 
 
 def _ro(path):
-    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=10)
-    db.row_factory = sqlite3.Row
-    return db
+    return sqlite_db.connect(path, readonly=True, timeout=10)
 
 
 def transcript(agent_dir, chat, since=0):

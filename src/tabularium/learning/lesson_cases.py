@@ -23,7 +23,7 @@ from pathlib import Path
 from tabularium.learning import learning
 
 from tabularium.learning import regression
-from tabularium.records import lifecycle
+from tabularium.records import lifecycle, sqlite_db
 CASES_FILE = "lesson_cases.json"
 RUNS = 3            # runs per arm in calibration
 CASE_REPAIRS = 2    # times the agent revises a refused case on the owner's go before the edit returns to him
@@ -170,7 +170,7 @@ def _message_request(root, chat, source):
     if not recall.exists():
         return ""
     try:
-        with closing(sqlite3.connect(recall.as_uri() + "?mode=ro", uri=True)) as db:
+        with closing(sqlite_db.connect(recall, readonly=True, row_factory=None)) as db:
             row = db.execute("SELECT text FROM messages WHERE id=? AND chat=? AND speaker='user'", (int(m.group(1)), str(chat))).fetchone()
     except sqlite3.Error:
         return ""

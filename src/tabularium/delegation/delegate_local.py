@@ -6,8 +6,12 @@ python delegate_local.py <delegate> extend --request-file extend.json   ({reques
 python delegate_local.py export --agent <delegate> --request-id ID --date YYYY-MM-DD --out PATH_PREFIX
 Export reads remote evidence without calling clients (status can enforce deadlines).
 """
+from tabularium import paths
 from tabularium.paths import child_env
-from tabularium.paths import home as _home
+
+
+def _home():
+    return paths.home()
 import argparse
 from contextlib import closing
 from datetime import datetime
@@ -23,9 +27,12 @@ import tempfile
 import uuid
 
 from tabularium.core import roster
+from tabularium.delegation import specialist_client
+from tabularium.ops.operations import read_json as _raw_read_json
+from tabularium.records import sqlite_db, task_cost
 
-# The delegate roles and the client module that carries a request to each.
-CLIENTS = {'engineer': 'tabularium.delegation.work_client', 'librarian': 'tabularium.delegation.research_client'}
+# The delegate roles served by `specialist_client`.
+CLIENTS = {'engineer': specialist_client.ENGINEERING_SPEC, 'librarian': specialist_client.RESEARCH_SPEC}
 
 
 def coordinator():
@@ -96,8 +103,7 @@ def invoke_inprocess(agent, action, request=None, request_id=None, message=''):
     operation = record(db, agent, rid, {'phase': 'intent', 'action': action, 'request_raw': raw, 'request': cleaned,
                                         'message': message, 'outcome': 'not_yet_observed'})
     try:
-        mod = importlib.import_module(CLIENTS[target.entry])
-        response = mod.call(action, cleaned, rid, agent_name=target.name)
+        response = specialist_client.run_call(CLIENTS[target.entry], action, request=cleaned, request_id=rid, agent_name=target.name)
         record(db, agent, rid, {'phase': 'return', 'action': action, 'operation_id': operation, 'returncode': 0,
                                 'response': response, 'stderr': '', 'outcome': 'client_returned'})
         return response, 0
@@ -116,7 +122,7 @@ def invoke(agent, action, request_file=None, request_id=None, message=''):
     return invoke_inprocess(agent, action, request=request, request_id=request_id, message=message)
 
 def read_json(path):
-    return safe(json.loads(path.read_text(encoding='utf-8')))
+    return safe(_raw_read_json(path))
 
 def audit_events(agent=None,request_id=None,date=None,max_events=None):
     known=delegates()
@@ -125,7 +131,7 @@ def audit_events(agent=None,request_id=None,date=None,max_events=None):
     database=audit_db()
     if not database.exists():
         return []
-    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as db:
+    with closing(sqlite_db.connect(database, readonly=True, timeout=10, row_factory=None)) as db:
         sql='SELECT payload FROM events WHERE (? IS NULL OR agent=?) AND (? IS NULL OR request_id=?) AND (? IS NULL OR substr(timestamp,1,10)=?) ORDER BY timestamp,id'
         rows=db.execute(sql,(agent,agent,request_id,request_id,date,date))
         events=[]; size=0
@@ -152,7 +158,7 @@ def audit_data(agent=None,request_id=None,date=None,events=None,max_bytes=None,o
         table=known[target].request_table
         snap={'agent':target,'request_id':rid,'observed_at':datetime.now().astimezone().isoformat(),'evidence':[]}
         try:
-            db=sqlite3.connect(database.as_uri()+'?mode=ro',uri=True); db.row_factory=sqlite3.Row
+            db=sqlite_db.connect(database, readonly=True, timeout=10)
             mapping=db.execute('SELECT * FROM '+table+' WHERE request_id=?',(rid,)).fetchone()
             if mapping:
                 task=dict(db.execute('SELECT * FROM tasks WHERE id=?',(mapping['task'],)).fetchone())
@@ -161,11 +167,10 @@ def audit_data(agent=None,request_id=None,date=None,events=None,max_bytes=None,o
                     snapshots.append(snap);db.close();continue
                 snap.update(mapping=safe(dict(mapping)),task=safe(task),controls=safe([dict(r) for r in db.execute('SELECT * FROM controls WHERE task=?',(task['id'],))]))
                 directory=database.parent/str(task['id'])
-                usage=directory/'task_state'/'inbox.sqlite3'
-                if usage.exists():
-                    with closing(sqlite3.connect(usage.as_uri()+'?mode=ro',uri=True)) as usage_db:
-                        usage_db.row_factory=sqlite3.Row
-                        snap['usage_events']=safe([dict(row) for row in usage_db.execute('SELECT * FROM usage_events ORDER BY id')])
+                u_rows = task_cost.query_task_usage(directory, ('id', 'job', 'created', 'kind', 'provider', 'model', 'billing', 'role', 'metrics'), order_by='id')
+                if u_rows:
+                    cols = ('id', 'job', 'created', 'kind', 'provider', 'model', 'billing', 'role', 'metrics')
+                    snap['usage_events'] = safe([dict(zip(cols, r)) for r in u_rows])
                 paths=[directory/name for name in ('context.json','checkpoint.json','result.txt')]
                 paths+=sorted((directory/'task_state'/'actions').glob('*.json'))
                 for path in paths:

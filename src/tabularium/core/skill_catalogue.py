@@ -71,23 +71,30 @@ class SkillCatalogue:
         return meta, body.lstrip("\n")
 
     def discover_skills(self) -> dict:
-        """Scan skills/ and return {name: {description, path, body}}."""
+        """Scan shared `<home>/skills` (for learning work roles) then `<agent>/skills/` and return `{name: {description, path, body}}`."""
         found = {}
-        if not self.SKILLS_DIR.exists():
-            return found
-        for d in sorted(self.SKILLS_DIR.iterdir()):
-            f = d / "SKILL.md"
-            if not (d.is_dir() and f.exists()):
-                continue
-            try:
-                from tabularium.learning.trials import overridden
-                source = Path(overridden(f) or f)                   # a trial arm reads the proposed edit (tabularium.learning.trials)
-                meta, body = self._parse_frontmatter(source.read_text(encoding="utf-8-sig"))   # editors add a BOM; it hid two descriptions (2026-10-10)
-            except Exception as e:
-                print(f"[skills] cannot read {f}: {e}")
-                continue
-            name = meta.get("name") or d.name
-            found[name] = {"description": meta.get("description", ""), "path": f, "body": body}
+        roots = []
+        cfg = getattr(self, "config", None)
+        if getattr(getattr(cfg, "role", None), "learns", False) and hasattr(self, "AGENT_DIR"):
+            shared_dir = Path(self.AGENT_DIR).resolve().parent / "skills"
+            if shared_dir.is_dir():
+                roots.append(shared_dir)
+        if self.SKILLS_DIR.exists():
+            roots.append(self.SKILLS_DIR)
+        for base in roots:
+            for d in sorted(base.iterdir()):
+                f = d / "SKILL.md"
+                if not (d.is_dir() and f.exists()):
+                    continue
+                try:
+                    from tabularium.learning.trials import overridden
+                    source = Path(overridden(f) or f)               # a trial arm reads the proposed edit (tabularium.learning.trials)
+                    meta, body = self._parse_frontmatter(source.read_text(encoding="utf-8-sig"))   # editors add a BOM; it hid two descriptions (2026-10-10)
+                except Exception as e:
+                    print(f"[skills] cannot read {f}: {e}")
+                    continue
+                name = meta.get("name") or d.name
+                found[name] = {"description": meta.get("description", ""), "path": f, "body": body}
         return found
 
     def skills_prompt_block(self) -> str:

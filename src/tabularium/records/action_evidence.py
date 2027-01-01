@@ -34,11 +34,26 @@ _CHECK_RUNNER = (
 def run_skill_checks(path, agent_dir=None):
     """Run all deterministic Python check scripts (`skills/*/checks/*.py`) for `agent_dir` in a bounded subprocess."""
     root = Path(agent_dir).resolve() if agent_dir else (Path(os.environ[CHECKS_ROOT_ENV]).resolve() if os.environ.get(CHECKS_ROOT_ENV) else None)
-    if not root or not (root / "skills").is_dir():
+    if not root:
+        return []
+    try:
+        include_shared = roster.role(root.name).learns
+    except (KeyError, ValueError):
+        include_shared = True
+    skill_roots = []
+    if include_shared and (root.parent / "skills").is_dir():
+        skill_roots.append(root.parent / "skills")
+    if (root / "skills").is_dir():
+        skill_roots.append(root / "skills")
+    if not skill_roots:
         return []
     overrides = json.loads(os.environ.get("AGENT_SKILL_OVERRIDES") or "{}")
+    by_rel = {}
+    for sroot in skill_roots:
+        for sp in sorted(sroot.glob("*/checks/*.py")):
+            by_rel[sp.relative_to(sroot).as_posix()] = sp
     scripts, seen = [], set()
-    for sp in sorted((root / "skills").glob("*/checks/*.py")):
+    for sp in by_rel.values():
         resolved = str(sp.resolve())
         actual = overrides.get(resolved, resolved)
         if actual and Path(actual).is_file() and Path(actual).stat().st_size > 0:

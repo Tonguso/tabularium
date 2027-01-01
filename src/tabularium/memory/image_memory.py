@@ -11,6 +11,7 @@ import tempfile
 import time
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.memory.memory_store import memory_lock
+from tabularium.records import sqlite_db
 
 RECENT_TURNS = 10
 RECENT_IMAGES = 20
@@ -118,7 +119,7 @@ class ImageMemory:
         database=self.agent_dir/"task_state"/"inbox.sqlite3"
         if not database.exists():
             return 0
-        with closing(sqlite3.connect(f"file:{database.as_posix()}?mode=ro",uri=True)) as db:
+        with closing(sqlite_db.connect(database, readonly=True, row_factory=None)) as db:
             rows=db.execute("SELECT message,payload FROM jobs WHERE chat=? ORDER BY id DESC", (int(chat),)).fetchall()
         directory=self.root/str(int(chat))
         directory.mkdir(exist_ok=True)

@@ -15,14 +15,16 @@ Rules, oldest-first, sizes measured before acting:
 Nothing here touches memory, skills, reports, logs or code.
 """
 from tabularium.paths import home as _home
-import shutil, sqlite3, time, zipfile
+import json, shutil, sqlite3, time, zipfile
 import os
 from pathlib import Path
 from tabularium.core import roster
-from tabularium.records import lifecycle
+from tabularium.records import lifecycle, sqlite_db
+from tabularium.records.worker_lease import busy as lease_busy
 
 ROOT = _home()
 TRIAL_DAYS, TASK_DAYS, ARCHIVE_DAYS = 7, 14, 30
+EVAL_TASK_DAYS = 1
 TRIAL_NAMES = ("tools_trial", "trials", "node_modules", ".venv")
 LOG = ROOT / "logs" / "retention.log"
 
@@ -70,7 +72,7 @@ def _states(base):
     jobs = base / 'jobs.sqlite3'
     if not jobs.is_file():
         return {}
-    db = sqlite3.connect(jobs.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+    db = sqlite_db.connect(jobs, readonly=True, timeout=5, row_factory=None)
     try:
         return dict(db.execute('SELECT id,status FROM tasks'))
     finally:
@@ -138,6 +140,28 @@ def sweep_tasks(root, now, days=TASK_DAYS):
             target = archive / f'{number}.zip'
             temp = target.with_suffix('.zip.tmp')
             try:
+                # 1. Clean resurrected zombie directories left behind by pre-0.9.25 `busy()` when archive/<id>.zip already exists
+                if target.exists():
+                    inv = _inventory(folder)
+                    if inv is not None and set(inv) <= {folder / 'worker.lock'} and not lease_busy(folder / 'worker.lock'):
+                        shutil.rmtree(folder)
+                        actions.append(f'removed resurrected lock folder {folder}')
+                    continue
+                # 2. Settled `[Evaluation ...]` / `[Calibration ...]` scratch runs prune after 24h without creating thousands of .zips
+                ctx_file = folder / 'context.json'
+                is_eval_run = False
+                if ctx_file.is_file():
+                    try:
+                        c_obj = json.loads(ctx_file.read_text(encoding='utf-8'))
+                        is_eval_run = bool(isinstance(c_obj, dict) and (c_obj.get('trial') or c_obj.get('eval')))
+                    except (OSError, ValueError):
+                        is_eval_run = False
+                if is_eval_run:
+                    eval_files = _old(folder, now, EVAL_TASK_DAYS)
+                    if eval_files is not None and not lease_busy(folder / 'worker.lock') and _inventory(folder) == eval_files and _states(base).get(number) == state:
+                        shutil.rmtree(folder)
+                        actions.append(f'pruned settled eval task {folder}')
+                    continue
                 files = _old(folder, now, days)
                 if files is None or _linked(archive) or target.exists() or temp.exists():
                     continue

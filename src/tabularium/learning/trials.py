@@ -13,9 +13,8 @@ import time
 import uuid
 from contextlib import closing
 from pathlib import Path
-from tabularium.learning import learning
-from tabularium.learning import regression
-from tabularium.records import lifecycle
+from tabularium.learning import layers, learning, regression
+from tabularium.records import lifecycle, sqlite_db
 from tabularium.core.outcome import Refused
 
 OVERRIDES_ENV = "AGENT_SKILL_OVERRIDES"
@@ -113,7 +112,7 @@ def start(agent_root, chat, key, spec, store):
         raise ValueError("Held-out inputs already exposed by this lesson; use fresh cases.")
     p = lesson["proposal"]
     check_script = bool(p.get("check_script") or p.get("helper_script"))
-    method = Path(p["method_path"]).resolve()
+    method = layers.resolve_skill_path(root, p["method_path"])
     learning.still_applies(method, p)
     baseline = method.read_text(encoding="utf-8") if method.is_file() else ""
     folder = root / "task_state" / "trials" / key / uuid.uuid4().hex
@@ -282,15 +281,23 @@ def overridden(path):
         key = os.path.normcase(str(Path(path).resolve()))
     except OSError:
         return None
-    if thread_map:
-        t_norm = {os.path.normcase(k): v for k, v in thread_map.items()}
-        if key in t_norm:
-            return t_norm[key]
-    local_norm = {os.path.normcase(k): v for k, v in LOCAL.items()}
-    if key in local_norm:
-        return local_norm[key]
-    env_norm = {os.path.normcase(str(Path(k).resolve())): v for k, v in raw.items()}
-    return env_norm.get(key)
+    for mapping in (thread_map, LOCAL, raw):
+        if not mapping:
+            continue
+        for k, v in mapping.items():
+            try:
+                kp = Path(k).resolve()
+            except OSError:
+                continue
+            if os.path.normcase(str(kp)) == key:
+                return v
+            if not kp.exists() and "skills" in kp.parts:
+                idx = kp.parts.index("skills")
+                if idx >= 2:
+                    shared_kp = (Path(*kp.parts[: idx - 1]) / Path(*kp.parts[idx:])).resolve()
+                    if os.path.normcase(str(shared_kp)) == key:
+                        return v
+    return None
 
 
 from contextlib import contextmanager as _contextmanager
@@ -552,7 +559,7 @@ def evaluate_specificity(
     if m_msg:
         recall_db = root / "task_state" / "conversation_recall.sqlite3"
         if recall_db.is_file():
-            with closing(sqlite3.connect(f"file:{recall_db.as_posix()}?mode=ro", uri=True)) as db:
+            with closing(sqlite_db.connect(recall_db, readonly=True, row_factory=None)) as db:
                 row = db.execute("SELECT text FROM messages WHERE id=? AND chat=?", (int(m_msg.group(1)), str(chat))).fetchone()
                 if row and row[0]:
                     origin_texts.append(str(row[0]))

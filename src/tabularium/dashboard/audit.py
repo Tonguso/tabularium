@@ -42,11 +42,11 @@ def acceptance(request_id):
     """The coordinator's side of one request: purpose, source, status, per-item verdicts and the brief lesson (jobs.sqlite3)."""
     import sqlite3
     from contextlib import closing
+    from tabularium.records import sqlite_db
     path=_home()/coordinator().name/'task_state'/'background'/'jobs.sqlite3'
     if not request_id or not path.exists():return None
     try:
-        with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5)) as con:
-            con.row_factory=sqlite3.Row
+        with closing(sqlite_db.connect(path, readonly=True, timeout=5)) as con:
             d=con.execute('SELECT task,agent,purpose,source,status,acceptance,created,updated FROM delegations WHERE request_id=? ORDER BY created DESC LIMIT 1',(request_id,)).fetchone()
             card=con.execute('SELECT task_type,spent,items_total,items_met,critical_total,critical_met,reworks,brief_lesson,reason FROM scorecard WHERE request_id=?',(request_id,)).fetchone()
     except sqlite3.Error:

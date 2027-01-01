@@ -28,6 +28,7 @@ from pathlib import Path
 from tabularium.core import roster
 from tabularium.core.agent_runtime import atomic_json
 from tabularium.learning import layers, learning, replay, trials
+from tabularium.records import sqlite_db
 from tabularium.ops import release
 from tabularium.records import worktree
 
@@ -899,7 +900,7 @@ def poll_builds(home_dir: Path | str, coord_dir: Path | str) -> list[dict]:
     proj_db = coord_p / "task_state" / "projects.sqlite3"
     if not proj_db.is_file():
         return []
-    with closing(sqlite3.connect(proj_db.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite_db.connect(proj_db, readonly=True, row_factory=None)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
             return []
         chats = [r[0] for r in db.execute("SELECT DISTINCT chat FROM records WHERE kind='lesson'").fetchall()]

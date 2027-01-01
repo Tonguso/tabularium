@@ -95,14 +95,17 @@ class DurableInbox:
     is not a new task: it continues that turn (follow_ups, taken by engine._background_boundary at the next tool
     boundary), and bubbles typed within FOLLOW_UP_SECONDS of each other are one message (gather)."""
 
-    def __init__(self, directory, send, bypass=None, tell=None, owner_directory=None):
+    def __init__(self, directory, send, bypass=None, tell=None, owner_directory=None, *, worker_task: int = 0):
         self.directory = Path(directory) / 'task_state'
-        self.directory.mkdir(exist_ok=True)
+        self.directory.mkdir(parents=True, exist_ok=True)
         self.database = self.directory / 'inbox.sqlite3'
-        # A worker's inbox holds its own brief, not the conversation. What the owner wrote is read from the agent's
-        # own inbox, by the conversation and by every worker alike (2026-12-17: a worker found none of his messages
-        # in its own and refused to email the address he had given in the chat).
+        # A worker's inbox holds no chat messages; both owner messages and model usage accounting live in the agent's
+        # single inbox.sqlite3 (`owner_database`), tagged by `task` so workers never create thousands of per-task DBs.
         self.owner_database = Path(owner_directory) / 'task_state' / 'inbox.sqlite3' if owner_directory else self.database
+        if not worker_task and owner_directory and Path(directory).name.isdecimal() and Path(directory).parent.name == 'background':
+            worker_task = int(Path(directory).name)
+        self.worker_task = int(worker_task or 0)
+        self.usage_database = self.owner_database
         self.send, self.bypass = send, bypass
         self.handlers = {}
         self.tell = tell              # tell(message, note): a turn about a file the owner sent that could not be read
@@ -114,15 +117,83 @@ class DurableInbox:
         self.health_lock = threading.Lock()
         self.health = {"pid": os.getpid(), "phase": "starting", "task": None,
                        "instance": os.environ.get('AGENT_LAUNCH_ID') or uuid.uuid4().hex, "release": release.LOADED, "messaging": 2}
-        self.owner_database.parent.mkdir(parents=True, exist_ok=True)
-        for database in {self.database, self.owner_database}:        # a home whose conversation never ran holds no messages
-            with self.db(database) as db:
+        self._ensure_schema(self.owner_database)
+
+    @staticmethod
+    def _ensure_schema(database):
+        from tabularium.records import sqlite_db
+        database = Path(database)
+        database.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite_db.connect(database, timeout=30, row_factory=None)
+        try:
+            with db:
                 db.execute('CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, chat INTEGER, '
                            'message INTEGER, handler TEXT, payload TEXT, status TEXT, created REAL, '
                            'UNIQUE(chat, message))')
-        with self.db() as db:
-            db.execute('CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY, job INTEGER, created REAL, kind TEXT, provider TEXT, model TEXT, billing TEXT, role TEXT, metrics TEXT)')
-            db.execute('CREATE INDEX IF NOT EXISTS usage_job ON usage_events(job)')
+                db.execute('CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY, job INTEGER, created REAL, '
+                           'kind TEXT, provider TEXT, model TEXT, billing TEXT, role TEXT, metrics TEXT, task INTEGER DEFAULT 0)')
+                cols = {r[1] for r in db.execute('PRAGMA table_info(usage_events)')}
+                if 'task' not in cols:
+                    db.execute('ALTER TABLE usage_events ADD COLUMN task INTEGER DEFAULT 0')
+                db.execute('CREATE INDEX IF NOT EXISTS usage_job ON usage_events(job)')
+                db.execute('CREATE INDEX IF NOT EXISTS usage_task ON usage_events(task)')
+                db.execute('CREATE INDEX IF NOT EXISTS usage_created ON usage_events(created)')
+        finally:
+            db.close()
+
+    @classmethod
+    def consolidate_worker_usage(cls, agent_dir) -> int:
+        """Import any legacy `<agent>/task_state/background/<tid>/task_state/inbox.sqlite3` rows into the agent's
+        single `task_state/inbox.sqlite3` (`task = <tid>`) and delete the obsolete per-task SQLite files."""
+        from tabularium.records import sqlite_db
+        agent_dir = Path(agent_dir)
+        owner_db = agent_dir / 'task_state' / 'inbox.sqlite3'
+        bg_root = agent_dir / 'task_state' / 'background'
+        if not bg_root.is_dir():
+            return 0
+        legacy_files = sorted(bg_root.glob('*/task_state/inbox.sqlite3'))
+        if not legacy_files:
+            return 0
+        cls._ensure_schema(owner_db)
+        moved = 0
+        for lpath in legacy_files:
+            tname = lpath.parents[1].name
+            if not tname.isdecimal():
+                continue
+            tid = int(tname)
+            try:
+                src = sqlite_db.connect(lpath, readonly=True, timeout=5, row_factory=None)
+                try:
+                    if not src.execute("SELECT 1 FROM sqlite_master WHERE name='usage_events'").fetchone():
+                        rows = []
+                    else:
+                        cols = {r[1] for r in src.execute('PRAGMA table_info(usage_events)')}
+                        sel = [c if c in cols else "NULL" for c in ('job', 'created', 'kind', 'provider', 'model', 'billing', 'role', 'metrics')]
+                        rows = src.execute(f"SELECT {','.join(sel)} FROM usage_events ORDER BY id").fetchall()
+                finally:
+                    src.close()
+                if rows:
+                    with sqlite_db.write_tx(owner_db, timeout=30, row_factory=None) as dst:
+                        existing = set(dst.execute(
+                            'SELECT coalesce(created,0), coalesce(kind,\'\'), coalesce(model,\'\') FROM usage_events WHERE task=?',
+                            (tid,),
+                        ).fetchall())
+                        to_add = [
+                            (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], tid)
+                            for r in rows
+                            if (r[1] or 0, r[2] or '', r[4] or '') not in existing
+                        ]
+                        if to_add:
+                            dst.executemany(
+                                'INSERT INTO usage_events(job,created,kind,provider,model,billing,role,metrics,task) VALUES (?,?,?,?,?,?,?,?,?)',
+                                to_add,
+                            )
+                            moved += len(to_add)
+                for ext in ('', '-wal', '-shm'):
+                    Path(str(lpath) + ext).unlink(missing_ok=True)
+            except Exception:
+                continue
+        return moved
 
     def record_event(self, kind, model='', billing='', provider='', usage=None, role='worker', details=None, event_id=None, partial=False):
         """Best-effort accounting. Never let a metrics failure interrupt the task."""
@@ -140,10 +211,12 @@ class DurableInbox:
         db = None
         try:
             from tabularium.records import sqlite_db
-            db = sqlite_db.connect(self.database, timeout=30, row_factory=None)
+            target_db = getattr(self, 'usage_database', self.database)
+            self._ensure_schema(target_db)
+            db = sqlite_db.connect(target_db, timeout=30, row_factory=None)
             if event_id is None:
-                saved_id = db.execute('INSERT INTO usage_events(job,created,kind,provider,model,billing,role,metrics) VALUES (?,?,?,?,?,?,?,?)',
-                           ((getattr(self.local, 'job', None) or self.active_job), time.time(), kind, provider, model, billing, role, json.dumps(payload))).lastrowid
+                saved_id = db.execute('INSERT INTO usage_events(job,created,kind,provider,model,billing,role,metrics,task) VALUES (?,?,?,?,?,?,?,?,?)',
+                           ((getattr(self.local, 'job', None) or self.active_job), time.time(), kind, provider, model, billing, role, json.dumps(payload), int(getattr(self, 'worker_task', 0) or 0))).lastrowid
             else:
                 saved_id = event_id
                 changed = db.execute('UPDATE usage_events SET metrics=?,created=? WHERE id=? AND kind=? AND provider=? AND model=? AND role=?',
@@ -219,9 +292,11 @@ class DurableInbox:
         # Short-lived WAL connections with 30s busy_timeout so parallel workers and UI polls never collide.
         from contextlib import contextmanager
         from tabularium.records import sqlite_db
+        target = database or self.database
+        self._ensure_schema(target)
         @contextmanager
         def connection():
-            db = sqlite_db.connect(database or self.database, timeout=30, row_factory=None)
+            db = sqlite_db.connect(target, timeout=30, row_factory=None)
             try:
                 with db:
                     yield db
@@ -344,8 +419,11 @@ class DurableInbox:
 
     def destination(self, chat, message_id=None, modality=None):
         message_id = message_id or self.answering()
+        db_path = self.database if self.database.is_file() else self.owner_database
+        if not db_path.is_file():
+            return 'telegram'
         from tabularium.records import sqlite_db
-        db = sqlite_db.connect(self.database, readonly=True, timeout=30, row_factory=None)
+        db = sqlite_db.connect(db_path, readonly=True, timeout=30, row_factory=None)
         try:
             row = db.execute('SELECT payload FROM jobs WHERE chat=? AND message=?', (chat, message_id)).fetchone()
             payload = json.loads(row[0]) if row else {}
@@ -379,10 +457,17 @@ class DurableInbox:
 
     def turn_sources(self, chat):
         """Real inbox payloads selected for this turn, including exact Telegram reply references."""
-        db = sqlite3.connect(self.database, timeout=30)
+        turns = self.turn_messages()
+        if not turns:
+            return []
+        db_path = self.database if self.database.is_file() else self.owner_database
+        if not db_path.is_file():
+            return []
+        from tabularium.records import sqlite_db
+        db = sqlite_db.connect(db_path, readonly=True, timeout=30, row_factory=None)
         try:
             sources = []
-            for ident, text in self.turn_messages():
+            for ident, text in turns:
                 row = db.execute('SELECT payload FROM jobs WHERE chat=? AND message=?', (chat, ident)).fetchone()
                 if row:
                     source = json.loads(row[0])

@@ -24,6 +24,7 @@ from pathlib import Path
 
 from tabularium.core import policy, roster
 from tabularium.core.outcome import Failed
+from tabularium.records import sqlite_db
 
 MAX_WORKERS = 8
 CALIBRATION_MIN_AGREEMENT = 0.70
@@ -131,9 +132,7 @@ def verify_tool_classifications(tools: list[dict]) -> None:
 
 
 def _ro(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, timeout=10)
-    db.row_factory = sqlite3.Row
-    return db
+    return sqlite_db.connect(path, readonly=True, timeout=10)
 
 
 def _replay_root(agent_dir: Path | str) -> Path:

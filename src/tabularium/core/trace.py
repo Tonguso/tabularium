@@ -27,23 +27,17 @@ def events(store, ident, limit=400):
         out.append({"t": t, "kind": "tool", "name": r.get("tool", "?"), "detail": _inputs(r.get("inputs")),
                     "status": r.get("status", "?"), "size": len(result), "archive": archive,
                     "error": str(r.get("error", ""))[:200]})
-    db = folder / "task_state" / "inbox.sqlite3"
-    if db.exists():
+    from tabularium.records.task_cost import query_task_usage
+    rows = query_task_usage(folder, ("created", "kind", "model", "billing", "role", "metrics"), kinds=("response", "bounce"), order_by="id")
+    for created, kind, model, billing, role, metrics in rows:
         try:
-            with closing(sqlite3.connect(db, timeout=5)) as con:
-                rows = con.execute("SELECT created, kind, model, billing, role, metrics FROM usage_events "
-                                   "WHERE kind IN ('response','bounce') ORDER BY id").fetchall()
-        except sqlite3.Error:
-            rows = []
-        for created, kind, model, billing, role, metrics in rows:
-            try:
-                m = decode(metrics, role)
-            except ValueError:
-                m = {}
-            tokens = reported_tokens(m)
-            out.append({"t": created, "kind": "model" if kind == "response" else "bounce", "name": model or "",
-                        "detail": (role or "") + (f" · {billing}" if billing else ""), "status": kind, "size": tokens,
-                        "cache_read": m.get("cache_read"), "archive": "", "error": ""})
+            m = decode(metrics, role)
+        except ValueError:
+            m = {}
+        tokens = reported_tokens(m)
+        out.append({"t": created, "kind": "model" if kind == "response" else "bounce", "name": model or "",
+                    "detail": (role or "") + (f" · {billing}" if billing else ""), "status": kind, "size": tokens,
+                    "cache_read": m.get("cache_read"), "archive": "", "error": ""})
     for e in store.history(ident):                      # every status change, from the task's journal
         out.append({"t": e["at"], "kind": "state", "name": e["op"], "status": e["status"],
                     "detail": f"{e['op']} -> {e['status']}" + (f": {str(e['note'])[:300]}" if e["note"] else ""),

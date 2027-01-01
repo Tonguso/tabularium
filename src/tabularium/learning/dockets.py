@@ -22,6 +22,7 @@ import json
 import sqlite3
 import time
 from pathlib import Path
+from tabularium.records import sqlite_db
 
 from tabularium.learning import learning
 from tabularium.records import lifecycle
@@ -89,7 +90,7 @@ def dockets(root, chat, statuses=None):
     path = Path(root) / "task_state/projects.sqlite3"
     if not path.exists():
         return []
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(sqlite_db.connect(path, readonly=True, row_factory=None)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
             return []
         rows = db.execute("SELECT key,data FROM records WHERE chat=? AND kind='docket' ORDER BY updated DESC", (chat,)).fetchall()

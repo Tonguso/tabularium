@@ -177,7 +177,7 @@ def active_worker_activity(agent_dir):
     worker.lock), or (None, None) when no worker holds a lease."""
     from contextlib import closing
     import sqlite3
-    from tabularium.records import lifecycle
+    from tabularium.records import lifecycle, sqlite_db
     from tabularium.records.worker_lease import busy
     bg = Path(agent_dir) / 'task_state/background'
     db_path = bg / 'jobs.sqlite3'
@@ -185,7 +185,7 @@ def active_worker_activity(agent_dir):
         return None, None
     placeholders = ','.join('?' for _ in lifecycle.WORKING)
     try:
-        with closing(sqlite3.connect('file:' + db_path.as_posix() + '?mode=ro', uri=True, timeout=1)) as db:
+        with closing(sqlite_db.connect(db_path, readonly=True, timeout=1, row_factory=None)) as db:
             rows = db.execute(f'SELECT id, status FROM tasks WHERE status IN ({placeholders}) ORDER BY id',
                               lifecycle.WORKING).fetchall()
     except sqlite3.Error:
@@ -281,11 +281,7 @@ def agent_pid(child):
     return getattr(child, "python_pid", None)
 
 
-def read_json(path):
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+from tabularium.ops.operations import read_json
 
 
 def start(child):
@@ -384,8 +380,8 @@ def release_allows_start(name, request, root):
     except (RuntimeError, OSError) as exc:
         print(f'[supervisor] cannot export the tested release: {type(exc).__name__}: {exc}')
         return False
-    from tabularium.records.worker_lease import busy
-    return not any(busy(path) for path in (root/name/'task_state/background').glob('*/worker.lock'))
+    from tabularium.records.worker_lease import active_lock_count
+    return active_lock_count(root / name) == 0
 
 
 def start_checked(child):
@@ -425,7 +421,8 @@ def lesson_release_wait_reason(request, root):
         inbox = Path(root) / name / "task_state" / "inbox.sqlite3"
         if inbox.is_file():
             try:
-                with closing(sqlite3.connect(inbox.resolve().as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+                from tabularium.records import sqlite_db
+                with closing(sqlite_db.connect(inbox, readonly=True, timeout=2, row_factory=None)) as db:
                     rows = db.execute("SELECT payload, created FROM jobs ORDER BY id DESC LIMIT 5").fetchall()
                 for raw_payload, created in rows:
                     payload = json.loads(raw_payload or "{}")

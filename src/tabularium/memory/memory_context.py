@@ -10,6 +10,7 @@ from pathlib import Path
 from tabularium.core import roster
 import re
 from tabularium.memory.memory_store import current_facts
+from tabularium.records import sqlite_db
 import sqlite3
 
 MARKER = '<!-- MEMORY-DETAIL-BELOW'
@@ -142,7 +143,7 @@ class WorkingMemory:
             lines.append(f"- {'[P] ' if t['pinned'] else ''}[{t['name']}] {t['state']} ({t['date']})")
         if v['blocked']: lines.append('- NOT TRACKING: '+', '.join(v['blocked']))
         lines+=['\n## Recent Activity']+[line[:240] for line in v['activity']]
-        with closing(sqlite3.connect(self.path)) as db:
+        with closing(sqlite_db.connect(self.path, readonly=True, row_factory=None)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='records'").fetchone():
                 projects=[]
                 for key,raw in db.execute("SELECT key,data FROM records WHERE kind='project' ORDER BY updated DESC"):

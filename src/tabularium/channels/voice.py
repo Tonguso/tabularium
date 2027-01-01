@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from tabularium.core import roster
+from tabularium.records import sqlite_db
 
 _CJK_RE = re.compile(r'[\u4e00-\u9fff]')
 _URL_RE = re.compile(r'https?://|www\.', re.IGNORECASE)
@@ -239,8 +240,7 @@ class VoiceBridge:
         path = self.home / self.agent / ('task_state/' + database + '.sqlite3')
         if not path.exists():
             return []
-        db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=3)
-        db.row_factory = sqlite3.Row
+        db = sqlite_db.connect(path, readonly=True, timeout=3)
         try:
             return [dict(r) for r in db.execute(sql, args)]
         finally:

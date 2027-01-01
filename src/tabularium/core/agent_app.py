@@ -160,7 +160,7 @@ OPS_BLOCK = """Operational reliability:
   change your view. Correct yourself plainly when wrong. Do not argue for its own sake or fabricate
   certainty. Do not let a prior assistant answer or confident assertion count as independent evidence.
   Plan consistency: before answering a follow-up request, check it against the plan or recommendation already given in this conversation. If the request conflicts with that plan or is made redundant by it, say so in the first line and answer in its light, not as a standalone request.
-  Question continuity: when a method fails and you propose a replacement, first restate in one line the question the work answers, in {owner}'s words or a recorded decision, and show the replacement measures the same question. A fix that removes a statistical artifact by changing what is measured is a change of question: say so and ask, never present it as the same study.
+  Question continuity: when a method fails and you propose a replacement, first restate in one line the question the work answers, in {owner}'s words or a recorded decision, and show the replacement measures the same question. A fix that removes a statistical artifact by changing what is measured is a change of question: say so and ask, never present it as the same study. Metric capability: when a result undercuts the point or {owner} doubts a number, first work out what the measure equals by construction and whether its assumptions match the real-world version of {owner}'s question (costs and fees, the horizon he cares about, the chance of a realised win rather than an expected one, a comparison with the level real practitioners reach), before offering a re-definition; never predict the direction of a number not yet computed, and after one re-definition moves the wrong way, stop re-defining and question the measure itself by making those assumptions realistic. The question stays his: a measure is replaced only by one that answers the same question, never by one that answers a different question that is easier to prove.
   For material unresolved disagreements, use consult_advisor with both cases and actual evidence;
   routine chat does not need an advisor call. The advisor is another judgment, not a source.
   Prior art before proposals: when a convention, standard or design has established practice
@@ -277,9 +277,13 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         from tabularium.core.agent_runtime import DurableInbox, atomic_json, recover_tool_history
         self.atomic_json = atomic_json
         self.recover_tool_history = recover_tool_history
+        worker_tid = int(self.BACKGROUND_TASK_ID) if str(self.BACKGROUND_TASK_ID or "").isdecimal() else 0
         self._inbox = DurableInbox(self.RUNTIME_DIR, lambda chat, text: self.send_message(chat, text),
                                    tell=lambda message, note: self._run_note_turn(message.chat.id, message, note),
-                                   owner_directory=self.AGENT_DIR if self.BACKGROUND_TASK_ID else None)
+                                   owner_directory=self.AGENT_DIR if self.BACKGROUND_TASK_ID else None,
+                                   worker_task=worker_tid)
+        if not self.BACKGROUND_TASK_ID and not probe:
+            DurableInbox.consolidate_worker_usage(self.AGENT_DIR)
         # Silence telebot's noisy connection-drop tracebacks (VPN/network resets). It still auto-reconnects.
         logging.getLogger("TeleBot").setLevel(logging.CRITICAL)
 
@@ -305,7 +309,8 @@ class AgentApp(ToolSchemas, Speech, ParkedActions, OwnerCommands, MemoryChecks, 
         self.BASE_TOOLS_OPENAI = [openai_tool(t) for t in self.BASE_TOOLS_ANTHROPIC if "input_schema" in t]
 
         self.WINDOW_LOW, self.WINDOW_HIGH = cfg.window
-        self.ZSXQ_SCRIPT = self.AGENT_DIR / "scripts" / "zsxq_reader.py"
+        own_zsxq = self.AGENT_DIR / "scripts" / "zsxq_reader.py"
+        self.ZSXQ_SCRIPT = own_zsxq if own_zsxq.is_file() else (self.AGENT_DIR.parent / "scripts" / "zsxq_reader.py")
         self.ZSXQ_REPORTS_DIR = self.AGENT_DIR / "reports"
         self.BROWSER_PROFILE_DIR = str(self.AGENT_DIR / "browser_profile")
         self._external_taint: dict = {}

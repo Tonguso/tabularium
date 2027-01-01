@@ -125,10 +125,7 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
     _CJK = re.compile(r'[一-鿿]')
     LATE_MESSAGE_SECONDS = 120
     STT_MODEL = "gpt-transcribe"
-    _STT_JUNK = (
-        "请不吝点赞", "订阅 转发 打赏", "明镜与点点栏目", "字幕由", "字幕志愿者",
-        "Subtitles by", "Amara.org", "感谢观看", "谢谢观看", "请点赞订阅",
-    )
+    from tabularium.channels.voice_livekit import _STT_JUNK_SUBSTRINGS as _STT_JUNK
     VOICE_REPLY_HINT = (
         "\n\n[You are replying to a live voice message (one ongoing conversation shared across Telegram, the Tabularium "
         "dashboard, and local voice). Choose `modality` by delivery fit:\n"
@@ -217,9 +214,9 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
                 busy = db.execute("SELECT count(*) FROM jobs WHERE status IN ('pending','running')").fetchone()[0]
             store = getattr(self, '_background', None)
             if store is not None:
-                from tabularium.records.worker_lease import busy as lease_busy
+                from tabularium.records.worker_lease import active_lock_count
                 busy += sum(proc.poll() is None for proc in store.processes.values())
-                busy += sum(lease_busy(path) for path in (store.agent_dir/'task_state/background').glob('*/worker.lock'))
+                busy += active_lock_count(store.agent_dir)
             if not busy:
                 return True
             time.sleep(poll)
@@ -414,7 +411,8 @@ class AgentRuntime(CommandGuard, WebTools, MediaTools, ResearchReports, SelfChec
         t = (text or "").strip()
         if not t:
             return ""
-        if any(j in t for j in self._STT_JUNK):
+        t_low = t.casefold()
+        if any(j.casefold() in t_low for j in self._STT_JUNK):
             print(f"[stt] Discarded hallucinated transcript: {t[:80]!r}")
             return ""
         return t
